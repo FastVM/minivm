@@ -125,7 +125,7 @@ void mx_str_flatten(mx_str_t *buf);
 
 void mx_str_format(mx_str_t *buf, const char *fmt, ...);
 void mx_str_vformat(mx_str_t *buf, const char *fmt, va_list ap);
-void mx_str_append(mx_str_t *buf, const char *data, uint32_t len);
+bool mx_str_append(mx_str_t *buf, const char *data, uint32_t len);
 void mx_str_append_byte(mx_str_t *buf, char c);
 uint32_t mx_str_int_digits(char *tmp, int64_t v);
 void mx_str_append_int(mx_str_t *buf, int64_t v);

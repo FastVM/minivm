@@ -765,11 +765,13 @@ bool mx_ffi_base_next_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     } else {
         key = mx_obj_of_nil();
     }
-    mx_table_step_t step = mx_table_next_into(vm, mx_obj_get_table(args[0]), key, args);
-    if (step == MX_TABLE_STEP_PAIR) {
+    mx_table_next_t next = mx_table_next(vm, mx_obj_get_table(args[0]), key);
+    if (next.step == MX_TABLE_STEP_PAIR) {
+        args[0] = next.key;
+        args[1] = next.val;
         vm->rets.len = 2;
         return true;
-    } else if (step == MX_TABLE_STEP_END) {
+    } else if (next.step == MX_TABLE_STEP_END) {
         args[0] = mx_obj_of_nil();
         vm->rets.len = 1;
         return true;

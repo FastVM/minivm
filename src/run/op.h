@@ -41,19 +41,17 @@ MX_RUN_OP void mx_run_op_table_init(mx_t *vm, mx_val_t *base, const uintptr_t *i
     mx_obj_table_t *tbl = mx_ref_obj(base[ip[1]].ref);
     mx_obj_t k = mx_run_arg(ip + 2, base);
     mx_obj_t v = mx_run_arg(ip + 4, base);
-    if (k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL) {
-        uint64_t at = (uint64_t)k.val.i64 - 1;
-        if (at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
-            mx_gc_write_barrier_slot(vm, tbl, v);
-            tbl->array[at] = v;
-            tbl->array_len += 1;
-            if (tbl->len == (uint32_t)at) {
-                tbl->len = tbl->array_len;
-            }
-            return;
+    uint64_t at = (uint64_t)k.val.i64 - 1;
+    if (k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
+        mx_gc_write_barrier_slot(vm, tbl, v);
+        tbl->array[at] = v;
+        tbl->array_len += 1;
+        if (tbl->len == (uint32_t)at) {
+            tbl->len = tbl->array_len;
         }
+    } else {
+        mx_run_set_raw(vm, tbl, k, v, NULL);
     }
-    mx_run_set_raw(vm, tbl, k, v, NULL);
 }
 
 MX_RUN_OP void mx_run_op_table_init_ik(mx_t *vm, mx_val_t *base, const uintptr_t *ip) {
@@ -66,29 +64,32 @@ MX_RUN_OP void mx_run_op_table_init_ik(mx_t *vm, mx_val_t *base, const uintptr_t
         if (tbl->len == (uint32_t)at) {
             tbl->len = tbl->array_len;
         }
-        return;
+    } else {
+        mx_run_set_raw(vm, tbl, mx_obj_of_int((int64_t)ip[2]), v, NULL);
     }
-    mx_run_set_raw(vm, tbl, mx_obj_of_int((int64_t)ip[2]), v, NULL);
 }
 
 MX_RUN_OP void mx_run_op_table_init_sk(mx_t *vm, mx_val_t *base, uintptr_t *ip) {
     mx_obj_table_t *tbl = mx_ref_obj(base[ip[1]].ref);
     mx_obj_t v = mx_run_arg(ip + 3, base);
     size_t at = (size_t)ip[5];
+    bool is_fast = false;
     if (v.kind != MX_KIND_NIL && tbl->entries != NULL && at < mx_table_hash_cap(tbl)) {
         mx_table_entry_t *e = &tbl->entries[at];
         size_t cap = mx_table_hash_cap(tbl);
         uint32_t hash = ((mx_str_t *)(uintptr_t)ip[2])->hash;
         bool is_room = (tbl->used + 1) * MX_TABLE_LOAD_DEN <= cap * MX_TABLE_LOAD_NUM || cap <= MX_TABLE_HASH_MIN_CAP;
-        if (e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && is_room) {
+        is_fast = e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && is_room;
+        if (is_fast) {
             mx_gc_write_barrier(vm, tbl, v);
             tbl->used += 1;
             mx_table_entry_set_key(e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[2] }), hash);
             mx_table_entry_set_val(e, v);
-            return;
         }
     }
-    mx_run_set_raw(vm, tbl, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[2] }), v, &ip[5]);
+    if (!is_fast) {
+        mx_run_set_raw(vm, tbl, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[2] }), v, &ip[5]);
+    }
 }
 
 MX_RUN_OP bool mx_run_op_unpack(mx_t *vm, mx_val_t *base, const uintptr_t *ip) {

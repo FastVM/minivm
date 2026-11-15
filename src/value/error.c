@@ -16,8 +16,8 @@ const char *const mx_varhint_names[] = {
 };
 
 uint32_t mx_source_scan(const char *src, uint32_t len, uint32_t *lines) {
+    uint32_t n = 1;
     if (memchr(src, '\r', len) == NULL) {
-        uint32_t n = 1;
         const char *end = src + len;
         const char *at = memchr(src, '\n', len);
         while (at != NULL) {
@@ -28,21 +28,20 @@ uint32_t mx_source_scan(const char *src, uint32_t len, uint32_t *lines) {
             n += 1;
             at = memchr(at, '\n', (size_t)(end - at));
         }
-        return n;
-    }
-    uint32_t n = 1;
-    uint32_t i = 0;
-    while (i < len) {
-        char c = src[i];
-        i += 1;
-        if (c == '\n' || c == '\r') {
-            if (i < len && (src[i] == '\n' || src[i] == '\r') && src[i] != c) {
-                i += 1;
+    } else {
+        uint32_t i = 0;
+        while (i < len) {
+            char c = src[i];
+            i += 1;
+            if (c == '\n' || c == '\r') {
+                if (i < len && (src[i] == '\n' || src[i] == '\r') && src[i] != c) {
+                    i += 1;
+                }
+                if (lines != NULL) {
+                    lines[n] = i;
+                }
+                n += 1;
             }
-            if (lines != NULL) {
-                lines[n] = i;
-            }
-            n += 1;
         }
     }
     return n;
@@ -133,11 +132,6 @@ mx_error_t *mx_error_new(mx_t *vm, mx_obj_t payload) {
     *err = (mx_error_t) {
         .head = (mx_obj_head_t) { .kind = MX_KIND_ERROR },
         .payload_kind = payload.kind,
-        .operand = MX_ERROR_OPERAND_NONE,
-        .is_raw = false,
-        .is_handled = false,
-        .is_hint_inline = false,
-        .is_in_handler = false,
         .payload = payload.val,
     };
     return err;

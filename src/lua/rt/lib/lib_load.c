@@ -15,16 +15,14 @@ mx_std_text_t mx_std_read_stream(FILE *file) {
     size_t cap = 4096;
     size_t len = 0;
     char *buf = mx_mem_alloc(cap);
-    while (true) {
+    size_t got = 1;
+    while (got != 0) {
         if (len == cap) {
             cap *= 2;
             buf = mx_mem_realloc(buf, cap);
         }
-        size_t got = fread(buf + len, 1, cap - len, file);
+        got = fread(buf + len, 1, cap - len, file);
         len += got;
-        if (got == 0) {
-            break;
-        }
     }
     if (ferror(file) != 0) {
         mx_mem_free(buf);
@@ -187,7 +185,8 @@ int32_t mx_std_base_load(mx_std_state_t *ls) {
         return 0;
     }
     mx_str_t *buf = mx_str_new();
-    while (true) {
+    bool is_reading = true;
+    while (is_reading) {
         mx_std_pushvalue(ls, 1);
         if (mx_std_pcall(ls, 0, 1, 0) != MX_STD_OK) {
             mx_str_free(buf);
@@ -196,18 +195,17 @@ int32_t mx_std_base_load(mx_std_state_t *ls) {
             return 2;
         } else if (mx_std_isnil(ls, -1)) {
             mx_std_pop(ls, 1);
-            break;
+            is_reading = false;
         } else if (!mx_std_isstring(ls, -1)) {
             mx_str_free(buf);
             mx_std_pushnil(ls);
             mx_std_pushstring(ls, "reader function must return a string");
             return 2;
-        }
-        mx_std_str_t piece = mx_std_tostring(ls, -1);
-        mx_str_append(buf, piece.ptr, (uint32_t)piece.len);
-        mx_std_pop(ls, 1);
-        if (piece.len == 0) {
-            break;
+        } else {
+            mx_std_str_t piece = mx_std_tostring(ls, -1);
+            mx_str_append(buf, piece.ptr, (uint32_t)piece.len);
+            mx_std_pop(ls, 1);
+            is_reading = piece.len != 0;
         }
     }
     int32_t n = mx_std_load_chunk(ls, buf->buf, buf->len, name, mode, env);
@@ -528,7 +526,8 @@ int32_t mx_std_package_require(mx_std_state_t *ls) {
         return mx_std_error(ls, "'package.searchers' must be a table");
     }
     mx_str_t *msg = mx_str_new();
-    for (int64_t i = 1; true; i++) {
+    bool is_found = false;
+    for (int64_t i = 1; !is_found; i++) {
         if (mx_std_rawgeti(ls, 4, i) == MX_LUA_TYPE_NIL) {
             mx_std_error(ls, "module '%s' not found:%s", name, msg->buf);
             mx_str_free(msg);
@@ -540,13 +539,15 @@ int32_t mx_std_package_require(mx_std_state_t *ls) {
             mx_str_free(msg);
             return 0;
         } else if (mx_std_isfunction(ls, 5)) {
-            break;
-        } else if (mx_std_isstring(ls, 5)) {
-            mx_std_str_t s = mx_std_tostring(ls, 5);
-            mx_str_format(msg, "\n\t");
-            mx_str_append(msg, s.ptr, (uint32_t)s.len);
+            is_found = true;
+        } else {
+            if (mx_std_isstring(ls, 5)) {
+                mx_std_str_t s = mx_std_tostring(ls, 5);
+                mx_str_format(msg, "\n\t");
+                mx_str_append(msg, s.ptr, (uint32_t)s.len);
+            }
+            mx_std_pop(ls, 2);
         }
-        mx_std_pop(ls, 2);
     }
     mx_str_free(msg);
     mx_std_pushvalue(ls, 5);

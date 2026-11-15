@@ -84,9 +84,26 @@ static int run_checks(void) {
     return failures != 0;
 }
 
+static int run_oom(void) {
+    lua_State *kept = luaL_newstate();
+    lua_State *gone = luaL_newstate();
+    luaL_openlibs(kept);
+    luaL_openlibs(gone);
+    lua_close(gone);
+    check(luaL_dostring(kept, "local keep = nil local ok, err = pcall(function() while true do keep = { keep } end end) keep = nil collectgarbage() return err") == LUA_OK, "script runs after another state closed");
+    check(strcmp(lua_tostring(kept, -1), "not enough memory") == 0, "out of memory is an error in the surviving state");
+    lua_close(kept);
+    if (failures == 0) {
+        printf("ok\n");
+    }
+    return failures != 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "panic") == 0) {
         return run_panic();
+    } else if (argc > 1 && strcmp(argv[1], "oom") == 0) {
+        return run_oom();
     } else {
         return run_checks();
     }

@@ -10,6 +10,12 @@
 
 #define MX_LOWER_CHAIN_MAX 16
 
+typedef uint8_t mx_lower_step_t;
+enum {
+    MX_LOWER_STEP_FINISH,
+    MX_LOWER_STEP_CHAIN,
+};
+
 typedef struct mx_lower_t mx_lower_t;
 typedef struct mx_lower_snap_t mx_lower_snap_t;
 
@@ -71,6 +77,7 @@ mx_kind_t mx_lower_arith_kind(mx_ir_instr_opcode_t op, mx_kind_t a, mx_kind_t b)
 mx_hop_t mx_lower_binop_hop(mx_ir_instr_opcode_t op, mx_kind_t want);
 mx_ir_arg_t mx_lower_as_float(mx_lower_t *l, mx_ir_arg_t arg, uint32_t scratch);
 void mx_lower_arith(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want);
+void mx_lower_arith_mixed(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want);
 mx_obj_t mx_lower_lit_string(mx_lower_t *l, mx_obj_t v);
 mx_ir_arg_t mx_lower_to_string(mx_lower_t *l, mx_ir_arg_t arg, uint32_t scratch);
 bool mx_lower_is_int_reg(mx_lower_t *l, mx_ir_arg_t arg);
@@ -95,6 +102,7 @@ bool mx_lower_chain(mx_lower_t *l, mx_ir_block_t *target);
 bool mx_lower_guard(mx_lower_t *l, mx_ir_branch_t *br);
 void mx_lower_try_fuse(mx_lower_t *l, uintptr_t *br_at);
 void mx_lower_finish(mx_lower_t *l);
+mx_lower_step_t mx_lower_block(mx_lower_t *l);
 void mx_lower_version(mx_t *vm, mx_version_t *rb);
 
 #endif

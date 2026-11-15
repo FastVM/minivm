@@ -82,6 +82,7 @@ typedef struct mx_ir_step_t mx_ir_step_t;
 typedef struct mx_ir_uv_t mx_ir_uv_t;
 typedef struct mx_ir_range_read_t mx_ir_range_read_t;
 typedef struct mx_ir_blocks_t mx_ir_blocks_t;
+typedef struct mx_ir_branch_args_t mx_ir_branch_args_t;
 
 struct mx_ir_local_t {
     const char *name;
@@ -191,6 +192,11 @@ struct mx_ir_blocks_t {
     mx_ir_block_t **ptr;
     uint32_t len;
     uint32_t cap;
+};
+
+struct mx_ir_branch_args_t {
+    mx_ir_arg_t args[MX_IR_BRANCH_MAX_ARGS + 1];
+    uint16_t n;
 };
 
 extern const char *const mx_ir_branch_names[];
@@ -308,7 +314,7 @@ mx_ir_step_t mx_ir_block_next(const mx_ir_block_t *block, uint32_t limit, mx_ir_
 void mx_ir_block_set_branch(mx_t *vm, mx_ir_block_t *block, mx_ir_branch_t branch);
 mx_ir_branch_t mx_ir_block_branch(const mx_ir_block_t *block);
 mx_location_range_t mx_ir_block_range(const mx_ir_block_t *block, uint32_t at);
-uint16_t mx_ir_branch_args(const mx_ir_branch_t *br, mx_ir_arg_t *out_args);
+mx_ir_branch_args_t mx_ir_branch_args(const mx_ir_branch_t *br);
 void mx_ir_blocks_seal(mx_t *vm, mx_ir_blocks_t *blocks, uint32_t from);
 
 void mx_ir_live_use_arg(uint64_t *uevar, const uint64_t *kill, mx_ir_arg_t arg, uint32_t nregs);

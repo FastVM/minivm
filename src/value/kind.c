@@ -50,7 +50,7 @@ void mx_kind_unsupported(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 mx_kind_info_t mx_kind_base(const char *name) {
-    mx_kind_info_t info = {
+    mx_kind_info_t info = (mx_kind_info_t) {
         .name = name,
         .get_methods = mx_obj_of_nil(),
     };

@@ -9,43 +9,120 @@
 #include "../value/kind.h"
 #include "../version/version.h"
 
-void mx_fatal(const char *msg) {
-    fprintf(stderr, "minivm: %s\n", msg);
-    fflush(stderr);
-    exit(EXIT_FAILURE);
+typedef struct mx_mem_state_t mx_mem_state_t;
+
+struct mx_mem_state_t {
+    void *reserve[MX_MEM_RESERVE_CHUNKS];
+    mx_t *vms;
+};
+
+static _Thread_local mx_mem_state_t mx_mem_state;
+
+bool mx_mem_refill(void) {
+    bool is_full = true;
+    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
+        if (mx_mem_state.reserve[i] == NULL) {
+            mx_mem_state.reserve[i] = malloc(MX_MEM_RESERVE_BYTES);
+        }
+        is_full = is_full && mx_mem_state.reserve[i] != NULL;
+    }
+    return is_full;
+}
+
+static void mx_mem_release(void) {
+    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
+        free(mx_mem_state.reserve[i]);
+        mx_mem_state.reserve[i] = NULL;
+    }
+}
+
+void mx_mem_attach(mx_t *vm) {
+    vm->mem_next = mx_mem_state.vms;
+    mx_mem_state.vms = vm;
+    mx_mem_refill();
+}
+
+void mx_mem_detach(mx_t *vm) {
+    mx_t **link = &mx_mem_state.vms;
+    while (*link != NULL && *link != vm) {
+        link = &(*link)->mem_next;
+    }
+    if (*link == vm) {
+        *link = vm->mem_next;
+    }
+    vm->mem_next = NULL;
+    if (mx_mem_state.vms == NULL) {
+        mx_mem_release();
+    }
+}
+
+static void mx_mem_flag_low(void) {
+    for (mx_t *vm = mx_mem_state.vms; vm != NULL; vm = vm->mem_next) {
+        vm->is_mem_low = true;
+        vm->interrupt |= 1;
+    }
+}
+
+void mx_mem_exhausted(void) {
+    fputs("minivm: not enough memory\n", stderr);
+    abort();
+}
+
+void *mx_mem_recover(void *ptr, size_t size, bool is_zeroed) {
+    void *out = NULL;
+    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS && out == NULL; i++) {
+        if (mx_mem_state.reserve[i] != NULL) {
+            free(mx_mem_state.reserve[i]);
+            mx_mem_state.reserve[i] = NULL;
+            mx_mem_flag_low();
+            if (is_zeroed) {
+                out = calloc(1, size);
+            } else {
+                out = realloc(ptr, size);
+            }
+        }
+    }
+    if (out == NULL) {
+        mx_mem_exhausted();
+    }
+    return out;
 }
 
 void *mx_mem_alloc(size_t size) {
     void *ptr = malloc(size);
     if (ptr == NULL && size != 0) {
-        mx_fatal("not enough memory");
+        return mx_mem_recover(NULL, size, false);
+    } else {
+        return ptr;
     }
-    return ptr;
 }
 
 void *mx_mem_calloc(size_t size) {
     void *ptr = calloc(1, size);
     if (ptr == NULL && size != 0) {
-        mx_fatal("not enough memory");
+        return mx_mem_recover(NULL, size, true);
+    } else {
+        return ptr;
     }
-    return ptr;
 }
 
 void *mx_mem_realloc(void *ptr, size_t size) {
     void *out = realloc(ptr, size);
     if (out == NULL && size != 0) {
-        mx_fatal("not enough memory");
+        return mx_mem_recover(ptr, size, false);
+    } else {
+        return out;
     }
-    return out;
 }
 
 bool mx_mem_fits(size_t size) {
     if (size < ((size_t)1 << 20)) {
         return true;
+    } else {
+        void *ptr = malloc(size);
+        free(ptr);
+        return ptr != NULL;
     }
-    void *ptr = malloc(size);
-    free(ptr);
-    return ptr != NULL;
 }
 
 void mx_mem_free(void *ptr) {
@@ -125,7 +202,7 @@ const char *mx_arena_strdup(mx_arena_t *arena, const char *str) {
 
 mx_arena_mark_t mx_arena_mark(const mx_arena_t *arena) {
     if (arena->chunks == NULL) {
-        return (mx_arena_mark_t) { .chunk = NULL, .used = 0 };
+        return (mx_arena_mark_t) {0};
     } else {
         return (mx_arena_mark_t) { .chunk = arena->chunks, .used = arena->chunks->used };
     }
@@ -144,7 +221,7 @@ void mx_arena_release(mx_arena_t *arena, mx_arena_mark_t mark) {
 }
 
 void mx_arena_free(mx_arena_t *arena) {
-    mx_arena_release(arena, (mx_arena_mark_t) { .chunk = NULL, .used = 0 });
+    mx_arena_release(arena, (mx_arena_mark_t) {0});
     mx_arena_chunk_t *chunk = arena->spare;
     while (chunk != NULL) {
         mx_arena_chunk_t *next = chunk->next;
@@ -154,8 +231,13 @@ void mx_arena_free(mx_arena_t *arena) {
     arena->spare = NULL;
 }
 
+bool mx_gc_verify_failed(const mx_t *vm) {
+    return vm->gc->stats.verify_failures != 0;
+}
+
 mx_t *mx_vm_new(void) {
     mx_t *vm = mx_mem_calloc(sizeof(mx_t));
+    mx_mem_attach(vm);
     vm->arenas.ir = mx_arena_new(true);
     vm->arenas.code = mx_arena_new(false);
     vm->arenas.scratch = mx_arena_new(true);
@@ -165,7 +247,7 @@ mx_t *mx_vm_new(void) {
     mx_kind_init(vm);
     mx_run_body(vm, &(mx_run_entry_t) { .start = MX_RUN_START_INIT });
     mx_jit_init(vm);
-    vm->main =mx_thread_new(vm, mx_obj_of_raw(MX_KIND_NIL, (mx_val_t) { .bits = 0 }));
+    vm->main = mx_thread_new(vm, mx_obj_of_raw(MX_KIND_NIL, (mx_val_t) {0}));
     vm->main->status = MX_THREAD_RUNNING;
     vm->thread = vm->main;
     mx_vm_rets_reserve(vm, 1);
@@ -202,6 +284,7 @@ void mx_vm_free(mx_t *vm) {
     mx_arena_free(&vm->arenas.scratch);
     mx_arena_free(&vm->arenas.code);
     mx_arena_free(&vm->arenas.ir);
+    mx_mem_detach(vm);
     mx_mem_free(vm);
 }
 
@@ -287,19 +370,23 @@ mx_obj_t mx_vm_release(mx_t *vm) {
 }
 
 void mx_vm_keep(mx_t *vm, mx_obj_t v) {
+    mx_str_t *str;
     if (v.kind == MX_KIND_STRING) {
-        mx_str_t *str = mx_ref_obj(v.val.ref);
-        if (str->is_kept) {
-            return;
+        str = mx_ref_obj(v.val.ref);
+    } else {
+        str = NULL;
+    }
+    if (str == NULL || !str->is_kept) {
+        if (str != NULL) {
+            str->is_kept = true;
         }
-        str->is_kept = true;
+        if (vm->consts.len == vm->consts.cap) {
+            vm->consts.cap = vm->consts.cap * 2 + 64;
+            vm->consts.ptr = mx_mem_realloc(vm->consts.ptr, sizeof(mx_obj_t) * vm->consts.cap);
+        }
+        vm->consts.ptr[vm->consts.len] = v;
+        vm->consts.len += 1;
     }
-    if (vm->consts.len == vm->consts.cap) {
-        vm->consts.cap = vm->consts.cap * 2 + 64;
-        vm->consts.ptr = mx_mem_realloc(vm->consts.ptr, sizeof(mx_obj_t) * vm->consts.cap);
-    }
-    vm->consts.ptr[vm->consts.len] = v;
-    vm->consts.len += 1;
 }
 
 mx_obj_t *mx_vm_pending_args(mx_t *vm, uint32_t n) {

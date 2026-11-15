@@ -524,15 +524,13 @@ void mx_gen_to_next(mx_parse_t *d, mx_parse_exp_t *e) {
 
 void mx_gen_to_any(mx_parse_t *d, mx_parse_exp_t *e) {
     mx_gen_discharge(d, e);
-    if (e->kind == MX_PARSE_EXP_VALUE && e->arg.type == MX_IR_ARG_TYPE_REG) {
-        if (!mx_gen_has_jumps(e)) {
-            return;
-        } else if (e->arg.reg >= mx_gen_nactive_regs(d)) {
-            mx_gen_to_reg(d, e, (uint32_t)e->arg.reg);
-            return;
-        }
+    bool is_reg = e->kind == MX_PARSE_EXP_VALUE && e->arg.type == MX_IR_ARG_TYPE_REG;
+    bool has_jumps = is_reg && mx_gen_has_jumps(e);
+    if (has_jumps && e->arg.reg >= mx_gen_nactive_regs(d)) {
+        mx_gen_to_reg(d, e, (uint32_t)e->arg.reg);
+    } else if (!is_reg || has_jumps) {
+        mx_gen_to_next(d, e);
     }
-    mx_gen_to_next(d, e);
 }
 
 void mx_gen_to_arg(mx_parse_t *d, mx_parse_exp_t *e) {
@@ -639,7 +637,7 @@ mx_ir_arg_t mx_gen_call_prim(mx_parse_t *d, mx_ffi_t *fn, mx_ir_arg_t *args, uin
     for (uint32_t i = 0; i < nargs; i++) {
         call->args[i + 1] = args[i];
     }
-    mx_parse_exp_t e = {
+    mx_parse_exp_t e = (mx_parse_exp_t) {
         .call = call,
         .t = MX_PARSE_NO_HOLE,
         .f = MX_PARSE_NO_HOLE,

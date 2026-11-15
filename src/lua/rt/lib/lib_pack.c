@@ -201,109 +201,106 @@ int32_t mx_std_string_pack(mx_std_state_t *ls) {
     mx_std_buf_init(ls, &b);
     while (*h.fmt != '\0' && !ls->vm->std_error.is_set) {
         mx_std_pack_det_t det = mx_std_pack_getdetails(&h, totalsize);
-        if (ls->vm->std_error.is_set) {
-            break;
-        }
         size_t size = det.size;
         int32_t ntoalign = det.pad;
         mx_std_pack_opt_t opt = det.opt;
-        if (size + (size_t)ntoalign > (size_t)INT64_MAX - totalsize) {
+        if (!ls->vm->std_error.is_set && size + (size_t)ntoalign > (size_t)INT64_MAX - totalsize) {
             mx_std_argerror(ls, arg, "result too long");
-            break;
-        }
-        totalsize += (size_t)ntoalign + size;
-        for (int32_t i = 0; i < ntoalign; i++) {
-            mx_std_buf_addchar(&b, 0);
-        }
-        arg += 1;
-        switch (opt) {
-            case MX_STD_PACK_INT: {
-                int64_t n = mx_std_checkinteger(ls, arg);
-                bool fits;
-                if (size > 0 && size < MX_STD_PACK_INTSIZE) {
-                    int64_t lim = (int64_t)1 << ((size * 8) - 1);
-                    fits = -lim <= n && n < lim;
-                } else {
-                    fits = true;
-                }
-                if (!fits) {
-                    mx_std_argerror(ls, arg, "integer overflow");
-                } else {
-                    mx_std_pack_packint(&b, (uint64_t)n, h.is_little, (int32_t)size, n < 0);
-                }
-                break;
-            }
-            case MX_STD_PACK_UINT: {
-                int64_t n = mx_std_checkinteger(ls, arg);
-                if (size < MX_STD_PACK_INTSIZE && (uint64_t)n >= ((uint64_t)1 << (size * 8))) {
-                    mx_std_argerror(ls, arg, "unsigned overflow");
-                } else {
-                    mx_std_pack_packint(&b, (uint64_t)n, h.is_little, (int32_t)size, false);
-                }
-                break;
-            }
-            case MX_STD_PACK_FLOAT: {
-                mx_std_pack_f32_t f = (mx_std_pack_f32_t) { .f32 = (float)mx_std_checkfloat(ls, arg) };
-                mx_std_pack_packint(&b, f.bits, h.is_little, (int32_t)size, false);
-                break;
-            }
-            case MX_STD_PACK_NUMBER:
-            case MX_STD_PACK_DOUBLE: {
-                mx_val_t f = mx_val_f64(mx_std_checkfloat(ls, arg));
-                mx_std_pack_packint(&b, f.bits, h.is_little, (int32_t)size, false);
-                break;
-            }
-            case MX_STD_PACK_CHAR: {
-                mx_std_str_t sv = mx_std_checkstring(ls, arg);
-                const char *s = sv.ptr;
-                size_t len = sv.len;
-                if (len > (size_t)size) {
-                    mx_std_argerror(ls, arg, "string longer than given size");
-                } else {
-                    mx_std_buf_addlstring(&b, s, len);
-                    char *pad = mx_std_buf_prep(&b, size - len);
-                    if (pad != NULL) {
-                        memset(pad, 0, size - len);
-                        b.len += size - len;
-                    }
-                }
-                break;
-            }
-            case MX_STD_PACK_STRING: {
-                mx_std_str_t sv = mx_std_checkstring(ls, arg);
-                const char *s = sv.ptr;
-                size_t len = sv.len;
-                if (size < MX_STD_PACK_SIZET && len >= ((size_t)1 << (size * 8))) {
-                    mx_std_argerror(ls, arg, "string length does not fit in given size");
-                } else {
-                    mx_std_pack_packint(&b, (uint64_t)len, h.is_little, (int32_t)size, false);
-                    mx_std_buf_addlstring(&b, s, len);
-                    totalsize += len;
-                }
-                break;
-            }
-            case MX_STD_PACK_ZSTR: {
-                mx_std_str_t sv = mx_std_checkstring(ls, arg);
-                const char *s = sv.ptr;
-                size_t len = sv.len;
-                if (strlen(s) != len) {
-                    mx_std_argerror(ls, arg, "string contains zeros");
-                } else {
-                    mx_std_buf_addlstring(&b, s, len);
-                    mx_std_buf_addchar(&b, '\0');
-                    totalsize += len + 1;
-                }
-                break;
-            }
-            case MX_STD_PACK_PADDING: {
+        } else if (!ls->vm->std_error.is_set) {
+            totalsize += (size_t)ntoalign + size;
+            for (int32_t i = 0; i < ntoalign; i++) {
                 mx_std_buf_addchar(&b, 0);
-                arg -= 1;
-                break;
             }
-            case MX_STD_PACK_PADDALIGN:
-            case MX_STD_PACK_NOP: {
-                arg -= 1;
-                break;
+            arg += 1;
+            switch (opt) {
+                case MX_STD_PACK_INT: {
+                    int64_t n = mx_std_checkinteger(ls, arg);
+                    bool fits;
+                    if (size > 0 && size < MX_STD_PACK_INTSIZE) {
+                        int64_t lim = (int64_t)1 << ((size * 8) - 1);
+                        fits = -lim <= n && n < lim;
+                    } else {
+                        fits = true;
+                    }
+                    if (!fits) {
+                        mx_std_argerror(ls, arg, "integer overflow");
+                    } else {
+                        mx_std_pack_packint(&b, (uint64_t)n, h.is_little, (int32_t)size, n < 0);
+                    }
+                    break;
+                }
+                case MX_STD_PACK_UINT: {
+                    int64_t n = mx_std_checkinteger(ls, arg);
+                    if (size < MX_STD_PACK_INTSIZE && (uint64_t)n >= ((uint64_t)1 << (size * 8))) {
+                        mx_std_argerror(ls, arg, "unsigned overflow");
+                    } else {
+                        mx_std_pack_packint(&b, (uint64_t)n, h.is_little, (int32_t)size, false);
+                    }
+                    break;
+                }
+                case MX_STD_PACK_FLOAT: {
+                    mx_std_pack_f32_t f = (mx_std_pack_f32_t) { .f32 = (float)mx_std_checkfloat(ls, arg) };
+                    mx_std_pack_packint(&b, f.bits, h.is_little, (int32_t)size, false);
+                    break;
+                }
+                case MX_STD_PACK_NUMBER:
+                case MX_STD_PACK_DOUBLE: {
+                    mx_val_t f = mx_val_f64(mx_std_checkfloat(ls, arg));
+                    mx_std_pack_packint(&b, f.bits, h.is_little, (int32_t)size, false);
+                    break;
+                }
+                case MX_STD_PACK_CHAR: {
+                    mx_std_str_t sv = mx_std_checkstring(ls, arg);
+                    const char *s = sv.ptr;
+                    size_t len = sv.len;
+                    if (len > (size_t)size) {
+                        mx_std_argerror(ls, arg, "string longer than given size");
+                    } else {
+                        mx_std_buf_addlstring(&b, s, len);
+                        char *pad = mx_std_buf_prep(&b, size - len);
+                        if (pad != NULL) {
+                            memset(pad, 0, size - len);
+                            b.len += size - len;
+                        }
+                    }
+                    break;
+                }
+                case MX_STD_PACK_STRING: {
+                    mx_std_str_t sv = mx_std_checkstring(ls, arg);
+                    const char *s = sv.ptr;
+                    size_t len = sv.len;
+                    if (size < MX_STD_PACK_SIZET && len >= ((size_t)1 << (size * 8))) {
+                        mx_std_argerror(ls, arg, "string length does not fit in given size");
+                    } else {
+                        mx_std_pack_packint(&b, (uint64_t)len, h.is_little, (int32_t)size, false);
+                        mx_std_buf_addlstring(&b, s, len);
+                        totalsize += len;
+                    }
+                    break;
+                }
+                case MX_STD_PACK_ZSTR: {
+                    mx_std_str_t sv = mx_std_checkstring(ls, arg);
+                    const char *s = sv.ptr;
+                    size_t len = sv.len;
+                    if (strlen(s) != len) {
+                        mx_std_argerror(ls, arg, "string contains zeros");
+                    } else {
+                        mx_std_buf_addlstring(&b, s, len);
+                        mx_std_buf_addchar(&b, '\0');
+                        totalsize += len + 1;
+                    }
+                    break;
+                }
+                case MX_STD_PACK_PADDING: {
+                    mx_std_buf_addchar(&b, 0);
+                    arg -= 1;
+                    break;
+                }
+                case MX_STD_PACK_PADDALIGN:
+                case MX_STD_PACK_NOP: {
+                    arg -= 1;
+                    break;
+                }
             }
         }
     }
@@ -374,68 +371,67 @@ int32_t mx_std_string_unpack(mx_std_state_t *ls) {
     mx_std_pack_t h = (mx_std_pack_t) { .ls = ls, .fmt = fmt_arg, .max_align = 1, .is_little = true };
     while (*h.fmt != '\0' && !ls->vm->std_error.is_set) {
         mx_std_pack_det_t det = mx_std_pack_getdetails(&h, pos);
-        if (ls->vm->std_error.is_set) {
-            break;
-        }
         size_t size = det.size;
         int32_t ntoalign = det.pad;
         mx_std_pack_opt_t opt = det.opt;
-        if (!((size_t)ntoalign + size <= ld - pos)) {
-            return mx_std_argerror(ls, 2, "data string too short");
-        }
-        pos += (size_t)ntoalign;
-        if (!mx_std_checkstack(ls, 2)) {
-            return mx_std_error(ls, "too many results");
-        }
-        n += 1;
-        switch (opt) {
-            case MX_STD_PACK_INT:
-            case MX_STD_PACK_UINT: {
-                int64_t res = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, opt == MX_STD_PACK_INT);
-                mx_std_pushinteger(ls, res);
-                break;
+        if (!ls->vm->std_error.is_set) {
+            if (!((size_t)ntoalign + size <= ld - pos)) {
+                return mx_std_argerror(ls, 2, "data string too short");
             }
-            case MX_STD_PACK_FLOAT: {
-                int64_t bits = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
-                mx_std_pushfloat(ls, (double)((mx_std_pack_f32_t) { .bits = (uint32_t)bits }).f32);
-                break;
+            pos += (size_t)ntoalign;
+            if (!mx_std_checkstack(ls, 2)) {
+                return mx_std_error(ls, "too many results");
             }
-            case MX_STD_PACK_NUMBER:
-            case MX_STD_PACK_DOUBLE: {
-                int64_t bits = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
-                mx_std_pushfloat(ls, mx_val_i64(bits).f64);
-                break;
-            }
-            case MX_STD_PACK_CHAR: {
-                mx_std_pushlstring(ls, data + pos, size);
-                break;
-            }
-            case MX_STD_PACK_STRING: {
-                size_t len = (size_t)mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
-                if (!(len <= ld - pos - size)) {
-                    return mx_std_argerror(ls, 2, "data string too short");
+            n += 1;
+            switch (opt) {
+                case MX_STD_PACK_INT:
+                case MX_STD_PACK_UINT: {
+                    int64_t res = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, opt == MX_STD_PACK_INT);
+                    mx_std_pushinteger(ls, res);
+                    break;
                 }
-                mx_std_pushlstring(ls, data + pos + size, len);
-                pos += len;
-                break;
-            }
-            case MX_STD_PACK_ZSTR: {
-                size_t len = strlen(data + pos);
-                if (!(pos + len < ld)) {
-                    return mx_std_argerror(ls, 2, "unfinished string for format 'z'");
+                case MX_STD_PACK_FLOAT: {
+                    int64_t bits = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
+                    mx_std_pushfloat(ls, (double)((mx_std_pack_f32_t) { .bits = (uint32_t)bits }).f32);
+                    break;
                 }
-                mx_std_pushlstring(ls, data + pos, len);
-                pos += len + 1;
-                break;
+                case MX_STD_PACK_NUMBER:
+                case MX_STD_PACK_DOUBLE: {
+                    int64_t bits = mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
+                    mx_std_pushfloat(ls, mx_val_i64(bits).f64);
+                    break;
+                }
+                case MX_STD_PACK_CHAR: {
+                    mx_std_pushlstring(ls, data + pos, size);
+                    break;
+                }
+                case MX_STD_PACK_STRING: {
+                    size_t len = (size_t)mx_std_pack_unpackint(ls, data + pos, h.is_little, (int32_t)size, false);
+                    if (!(len <= ld - pos - size)) {
+                        return mx_std_argerror(ls, 2, "data string too short");
+                    }
+                    mx_std_pushlstring(ls, data + pos + size, len);
+                    pos += len;
+                    break;
+                }
+                case MX_STD_PACK_ZSTR: {
+                    size_t len = strlen(data + pos);
+                    if (!(pos + len < ld)) {
+                        return mx_std_argerror(ls, 2, "unfinished string for format 'z'");
+                    }
+                    mx_std_pushlstring(ls, data + pos, len);
+                    pos += len + 1;
+                    break;
+                }
+                case MX_STD_PACK_PADDALIGN:
+                case MX_STD_PACK_PADDING:
+                case MX_STD_PACK_NOP: {
+                    n -= 1;
+                    break;
+                }
             }
-            case MX_STD_PACK_PADDALIGN:
-            case MX_STD_PACK_PADDING:
-            case MX_STD_PACK_NOP: {
-                n -= 1;
-                break;
-            }
+            pos += size;
         }
-        pos += size;
     }
     mx_std_pushinteger(ls, (int64_t)pos + 1);
     return n + 1;

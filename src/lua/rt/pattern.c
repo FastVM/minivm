@@ -13,25 +13,27 @@ void mx_pattern_set_escape(mx_pattern_cache_t *cache, uint64_t *set, uint8_t cl)
     int32_t lower = tolower(cl);
     if (!mx_pattern_is_class(lower)) {
         mx_pattern_set_add(set, cl);
-        return;
-    }
-    uint32_t index = (uint32_t)(lower - 'a');
-    uint64_t *cached = cache->sets[index];
-    if ((cache->ready & ((uint32_t)1 << index)) == 0) {
-        memset(cached, 0, sizeof(cache->sets[index]));
-        for (int32_t c = 0; c < 256; c++) {
-            if (mx_pattern_class_test(lower, c)) {
-                mx_pattern_set_add(cached, (uint8_t)c);
+    } else {
+        uint32_t index = (uint32_t)(lower - 'a');
+        uint64_t *cached = cache->sets[index];
+        if ((cache->ready & ((uint32_t)1 << index)) == 0) {
+            for (size_t w = 0; w < 4; w++) {
+                cached[w] = 0;
             }
+            for (int32_t c = 0; c < 256; c++) {
+                if (mx_pattern_class_test(lower, c)) {
+                    mx_pattern_set_add(cached, (uint8_t)c);
+                }
+            }
+            cache->ready |= (uint32_t)1 << index;
         }
-        cache->ready |= (uint32_t)1 << index;
-    }
-    bool is_negated = isupper(cl) != 0;
-    for (size_t w = 0; w < 4; w++) {
-        if (is_negated) {
-            set[w] |= ~cached[w];
-        } else {
-            set[w] |= cached[w];
+        bool is_negated = isupper(cl) != 0;
+        for (size_t w = 0; w < 4; w++) {
+            if (is_negated) {
+                set[w] |= ~cached[w];
+            } else {
+                set[w] |= cached[w];
+            }
         }
     }
 }
@@ -512,7 +514,7 @@ mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_p
         choices = choices_buf;
         undos = undos_buf;
     }
-    mx_pattern_run_t r = {
+    mx_pattern_run_t r = (mx_pattern_run_t) {
         .prog = prog,
         .src = (const uint8_t *)src,
         .len = src_len,
@@ -520,7 +522,7 @@ mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_p
         .choices = choices,
         .undos = undos,
     };
-    mx_pattern_result_t res = { .status = MX_PATTERN_NOMATCH };
+    mx_pattern_result_t res = (mx_pattern_result_t) { .status = MX_PATTERN_NOMATCH };
     const uint64_t *first_set;
     if (prog->lead >= 0 && !anchored) {
         first_set = prog->items[prog->lead].set;

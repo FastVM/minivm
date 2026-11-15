@@ -56,11 +56,9 @@ void mx_x64_rm(mx_x64_t *a, uint32_t enc, uint32_t reg, mx_x64_reg_t base, int32
     if (low == 4) {
         mx_x64_u8(a, 0x24);
     }
-    if (disp == 0 && low != 5) {
-        return;
-    } else if (disp >= -128 && disp <= 127) {
+    if ((disp != 0 || low == 5) && disp >= -128 && disp <= 127) {
         mx_x64_u8(a, (uint8_t)disp);
-    } else {
+    } else if (disp != 0 || low == 5) {
         mx_x64_u32(a, (uint32_t)disp);
     }
 }
@@ -384,7 +382,7 @@ void mx_x64_jcc(mx_x64_t *a, mx_x64_cc_t cc, const uint8_t *target) {
 }
 
 void mx_x64_patch(uint8_t *site, const uint8_t *target) {
-    mx_x64_t a = { .p = site - 4 };
+    mx_x64_t a = (mx_x64_t) { .p = site - 4 };
     mx_x64_u32(&a, (uint32_t)(target - site));
 }
 

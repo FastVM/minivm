@@ -512,17 +512,16 @@ void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_num_t num = mx_meta_coerce_num(vm, v);
     if (num.is_num && mx_obj_is_int(num.value)) {
         mx_meta_result(vm, mx_obj_of_int(mx_num_neg(mx_obj_get_int(num.value))));
-        return;
     } else if (num.is_num) {
         mx_meta_result(vm, mx_obj_of_number(-mx_obj_get_float(num.value)));
-        return;
-    }
-    mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_UNM]);
-    if (mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm)) {
-        mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
     } else {
-        mx_obj_t pair[2] = {v, v};
-        mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
+        mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_UNM]);
+        if (mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm)) {
+            mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
+        } else {
+            mx_obj_t pair[2] = {v, v};
+            mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
+        }
     }
 }
 
@@ -531,18 +530,18 @@ void mx_meta_op_bnot(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_int_t iv = mx_obj_to_int(v);
     if (iv.is_int) {
         mx_meta_result(vm, mx_obj_of_int(~iv.value));
-        return;
-    }
-    mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_BNOT]);
-    if (!mx_obj_is_nil(handler)) {
-        mx_obj_t pair[2] = {v, v};
-        mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
-    } else if (mx_obj_is_float(v)) {
-        mx_obj_t err = mx_error_raw_operand(vm, MX_ERROR_OPERAND_LHS, "number has no integer representation");
-        mx_obj_get_error(err)->is_hint_inline = true;
-        mx_meta_result(vm, err);
     } else {
-        mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform bitwise operation on a %s value", v));
+        mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_BNOT]);
+        if (!mx_obj_is_nil(handler)) {
+            mx_obj_t pair[2] = {v, v};
+            mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
+        } else if (mx_obj_is_float(v)) {
+            mx_obj_t err = mx_error_raw_operand(vm, MX_ERROR_OPERAND_LHS, "number has no integer representation");
+            mx_obj_get_error(err)->is_hint_inline = true;
+            mx_meta_result(vm, err);
+        } else {
+            mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform bitwise operation on a %s value", v));
+        }
     }
 }
 
@@ -580,52 +579,52 @@ void mx_meta_op_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (mx_obj_is_nil(handler)) {
         args[0] = mx_meta_typed_error(vm, "attempt to call a %s value", v);
         vm->rets.len = 1;
-        return;
+    } else {
+        mx_obj_t next = mx_run_call_handler(vm, handler);
+        if (mx_obj_is_nil(next)) {
+            mx_meta_call_with(vm, handler, (uint32_t)nargs, args);
+        } else {
+            mx_obj_t *tmp = mx_vm_tmp_reserve(vm, (uint32_t)nargs + 15);
+            memmove(tmp + 15, args, sizeof(mx_obj_t) * nargs);
+            uint32_t at = 15;
+            mx_obj_t fn = handler;
+            while (!mx_obj_is_nil(next) && at > 1) {
+                at -= 1;
+                tmp[at] = fn;
+                fn = next;
+                next = mx_run_call_handler(vm, fn);
+            }
+            if (!mx_obj_is_nil(next)) {
+                args[0] = mx_error_raw(vm, "'__call' chain too long");
+                vm->rets.len = 1;
+            } else {
+                mx_meta_call_with(vm, fn, (uint32_t)nargs + 15 - at, tmp + at);
+            }
+        }
     }
-    mx_obj_t next = mx_run_call_handler(vm, handler);
-    if (mx_obj_is_nil(next)) {
-        mx_meta_call_with(vm, handler, (uint32_t)nargs, args);
-        return;
-    }
-    mx_obj_t *tmp = mx_vm_tmp_reserve(vm, (uint32_t)nargs + 15);
-    memmove(tmp + 15, args, sizeof(mx_obj_t) * nargs);
-    uint32_t at = 15;
-    mx_obj_t fn = handler;
-    while (!mx_obj_is_nil(next) && at > 1) {
-        at -= 1;
-        tmp[at] = fn;
-        fn = next;
-        next = mx_run_call_handler(vm, fn);
-    }
-    if (!mx_obj_is_nil(next)) {
-        args[0] = mx_error_raw(vm, "'__call' chain too long");
-        vm->rets.len = 1;
-        return;
-    }
-    mx_meta_call_with(vm, fn, (uint32_t)nargs + 15 - at, tmp + at);
 }
 
 void mx_meta_call_with(mx_t *vm, mx_obj_t handler, uint32_t cn, mx_obj_t *cargs) {
     if (vm->pending.is_ok && mx_obj_is_closure(handler)) {
         mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, handler, mx_obj_of_nil(), NULL, cn, cargs);
-        return;
+    } else {
+        mx_obj_t got = mx_call(vm, handler, cn, cargs);
+        if (mx_obj_is_error(got)) {
+            mx_meta_result(vm, got);
+        } else {
+            uint32_t n = vm->rets.len;
+            mx_obj_t *out = mx_call_results(vm, n + 1);
+            if (out == NULL) {
+                mx_meta_result(vm, mx_error_raw(vm, "too many results"));
+            } else {
+                memcpy(out, vm->rets.vals, sizeof(mx_obj_t) * n);
+                if (n == 0) {
+                    out[0] = mx_obj_of_nil();
+                }
+                vm->rets.len = n;
+            }
+        }
     }
-    mx_obj_t got = mx_call(vm, handler, cn, cargs);
-    if (mx_obj_is_error(got)) {
-        mx_meta_result(vm, got);
-        return;
-    }
-    uint32_t n = vm->rets.len;
-    mx_obj_t *out = mx_call_results(vm, n + 1);
-    if (out == NULL) {
-        mx_meta_result(vm, mx_error_raw(vm, "too many results"));
-        return;
-    }
-    memcpy(out, vm->rets.vals, sizeof(mx_obj_t) * n);
-    if (n == 0) {
-        out[0] = mx_obj_of_nil();
-    }
-    vm->rets.len = n;
 }
 
 bool mx_meta_run_finalizers(mx_t *vm) {

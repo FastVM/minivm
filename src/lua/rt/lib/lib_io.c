@@ -94,10 +94,14 @@ bool mx_std_io_checkmode(const char *mode) {
     if (*mode != 'r' && *mode != 'w' && *mode != 'a') {
         return false;
     } else {
-        const char *plus = mode + 1;
-        const char *bin = plus + (*plus == '+');
-        const char *end = bin + (*bin == 'b');
-        return *end == '\0';
+        const char *bin = mode + 1;
+        if (*bin == '+') {
+            bin += 1;
+        }
+        if (*bin == 'b') {
+            bin += 1;
+        }
+        return *bin == '\0';
     }
 }
 
@@ -271,15 +275,19 @@ void mx_std_io_read_all(mx_std_state_t *ls, FILE *fp) {
     mx_std_buf_t b;
     mx_std_buf_init(ls, &b);
     size_t nr = MX_STD_IO_READ_CHUNK;
-    while (nr == MX_STD_IO_READ_CHUNK) {
+    bool is_failed = false;
+    while (nr == MX_STD_IO_READ_CHUNK && !is_failed) {
         char *p = mx_std_buf_prep(&b, MX_STD_IO_READ_CHUNK);
         if (p == NULL) {
-            return;
+            is_failed = true;
+        } else {
+            nr = fread(p, 1, MX_STD_IO_READ_CHUNK, fp);
+            b.len += nr;
         }
-        nr = fread(p, 1, MX_STD_IO_READ_CHUNK, fp);
-        b.len += nr;
     }
-    mx_std_buf_push(&b);
+    if (!is_failed) {
+        mx_std_buf_push(&b);
+    }
 }
 
 bool mx_std_io_read_chars(mx_std_state_t *ls, FILE *fp, size_t n) {

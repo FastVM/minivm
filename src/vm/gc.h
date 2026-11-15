@@ -85,9 +85,18 @@ enum {
     MX_GC_PARAM_COUNT,
 };
 
+typedef uint8_t mx_gc_pool_class_t;
+
 typedef struct mx_gc_block_t mx_gc_block_t;
 typedef struct mx_gc_large_t mx_gc_large_t;
 typedef struct mx_gc_weak_t mx_gc_weak_t;
+
+typedef struct mx_gc_fate_t mx_gc_fate_t;
+
+struct mx_gc_fate_t {
+    mx_obj_t slot;
+    bool is_dead: 1;
+};
 
 struct mx_gc_weak_t {
     bool is_weak_keys: 1;
@@ -254,6 +263,7 @@ struct mx_gc_stats_t {
     size_t collections;
     size_t peak_blocks;
     size_t peak_live_bytes;
+    size_t verify_failures;
 };
 
 struct mx_gc_t {
@@ -293,6 +303,7 @@ struct mx_gc_t {
     bool is_finalizing: 1;
     bool is_closing: 1;
     bool is_marking: 1;
+    bool is_emergency: 1;
 };
 
 mx_gc_t *mx_gc_new(void);
@@ -324,7 +335,7 @@ bool mx_gc_is_heap(mx_gc_t *gc, void *ptr);
 void mx_gc_dirty_block(mx_gc_t *gc, mx_gc_block_t *b);
 void mx_gc_card_set(mx_gc_block_t *b, void *ptr);
 bool mx_gc_card_test(const uint8_t *cards, mx_gc_block_t *b, void *ptr);
-int32_t mx_gc_pool_class(size_t bytes);
+mx_gc_pool_class_t mx_gc_pool_class_of(size_t bytes);
 size_t mx_gc_large_index_slot(mx_gc_t *gc, uintptr_t payload);
 void mx_gc_large_index_rebuild(mx_gc_t *gc);
 size_t mx_gc_obj_size(mx_t *vm, mx_obj_head_t *head);
@@ -380,8 +391,8 @@ static inline void *mx_gc_alloc(mx_t *vm, size_t size) {
         block->starts[slot >> 4] |= (uint16_t)(1u << (slot & 15));
         *(mx_obj_head_t *)ret = (mx_obj_head_t) {0};
         gc->cycle.bytes_since_gc += bytes;
-        if (MX_GC_STRESS || gc->cycle.bytes_since_gc >= gc->cycle.threshold) {
-            vm->gc_pending = 1;
+        if (MX_GC_STRESS != 0 || gc->cycle.bytes_since_gc >= gc->cycle.threshold) {
+            vm->is_gc_pending = true;
             vm->interrupt = 1;
         }
         return ret;
@@ -410,7 +421,7 @@ static inline __attribute__((always_inline)) void mx_gc_write_barrier_slot(mx_t 
     }
 }
 
-void *mx_gc_pool_slab_take(mx_gc_t *gc, int32_t cls);
+void *mx_gc_pool_slab_take(mx_gc_t *gc, mx_gc_pool_class_t cls);
 void *mx_gc_pool_alloc(mx_t *vm, size_t bytes);
 void *mx_gc_pool_realloc(mx_t *vm, void *ptr, size_t old_bytes, size_t bytes);
 void mx_gc_pool_free(mx_t *vm, void *ptr, size_t bytes);
@@ -423,6 +434,7 @@ void mx_gc_abort_marking(mx_gc_t *gc);
 void mx_gc_mark_start(mx_t *vm);
 bool mx_gc_mark_step(mx_gc_t *gc, size_t budget);
 bool mx_gc_mark_atomic(mx_t *vm);
+void mx_gc_caches_clear(mx_t *vm);
 size_t mx_gc_step_budget(const mx_gc_t *gc);
 bool mx_gc_tick(mx_t *vm);
 bool mx_gc_collect(mx_t *vm);
@@ -451,14 +463,14 @@ static inline bool mx_gc_kind_is_ref(const mx_t *vm, mx_kind_t kind) {
 void mx_gc_pin(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_mark_obj(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_drain(mx_gc_t *gc);
-void mx_gc_visit_ptr(mx_gc_t *gc, mx_kind_t kind, void **ptr, bool is_old_scan);
-void mx_gc_stack_value(mx_gc_t *gc, mx_kind_t kind, mx_val_t *val, bool is_pin);
+void *mx_gc_visit_obj(mx_gc_t *gc, mx_kind_t kind, void *ptr, bool is_old_scan);
+mx_val_t mx_gc_stack_val(mx_gc_t *gc, mx_kind_t kind, mx_val_t val, bool is_pin);
 void mx_gc_stack_objs(mx_gc_t *gc, mx_val_t *from, mx_val_t *to, bool is_pin);
 void mx_gc_scan_lua_frame(mx_gc_t *gc, mx_val_t *base, const mx_kind_t *kinds, uint32_t nkinds, const mx_version_t *rb, bool is_pin);
 void mx_gc_scan_stack(mx_gc_t *gc, mx_thread_t *th, bool is_pin);
 void mx_gc_scan_obj(mx_gc_t *gc, mx_obj_head_t *head, bool is_old_scan);
-void mx_gc_mark_ref_slow(mx_gc_t *gc, mx_obj_t *slot);
-void mx_gc_mark_entry(mx_gc_t *gc, mx_kind_t kind, mx_val_t *val);
+mx_obj_t mx_gc_mark_slot_slow(mx_gc_t *gc, mx_obj_t slot);
+mx_val_t mx_gc_mark_val(mx_gc_t *gc, mx_kind_t kind, mx_val_t val);
 void mx_gc_mark_holds(mx_gc_t *gc, mx_holds_t *holds);
 void mx_gc_mark_rets(mx_gc_t *gc, mx_rets_t *rets);
 mx_obj_head_t *mx_gc_heap_head(mx_t *vm, mx_obj_t v);
@@ -466,26 +478,28 @@ void mx_gc_pin_roots(mx_t *vm, mx_gc_t *gc, bool is_evac);
 void mx_gc_mark_threads(mx_t *vm, mx_gc_t *gc);
 void mx_gc_mark_precise_roots(mx_t *vm);
 void mx_gc_mark_roots(mx_t *vm);
-void mx_gc_scan_old_child(mx_gc_t *gc, mx_obj_t *slot);
+mx_obj_t mx_gc_scan_old_slot(mx_gc_t *gc, mx_obj_t slot);
 
-static inline __attribute__((always_inline)) void mx_gc_mark_ref(mx_gc_t *gc, mx_obj_t *slot) {
-    mx_obj_head_t *seen = mx_ref_obj(slot->val.ref);
-    if (seen == NULL || !mx_gc_kind_is_ref(gc->vm, slot->kind) || (gc->is_minor && seen->is_old)) {
-        return;
-    } else if (seen->mark == gc->mark_value && !seen->is_forwarded) {
+static inline __attribute__((always_inline)) mx_obj_t mx_gc_mark_slot(mx_gc_t *gc, mx_obj_t slot) {
+    mx_obj_head_t *seen = mx_ref_obj(slot.val.ref);
+    bool is_traced = seen != NULL && mx_gc_kind_is_ref(gc->vm, slot.kind) && !(gc->is_minor && seen->is_old);
+    if (is_traced && seen->mark == gc->mark_value && !seen->is_forwarded) {
         if (gc->is_scanning_dirty && !seen->is_old) {
             gc->has_found_young = true;
         }
-        return;
+        return slot;
+    } else if (is_traced) {
+        return mx_gc_mark_slot_slow(gc, slot);
+    } else {
+        return slot;
     }
-    mx_gc_mark_ref_slow(gc, slot);
 }
 
-static inline __attribute__((always_inline)) void mx_gc_visit(mx_gc_t *gc, mx_obj_t *slot, bool is_old_scan) {
+static inline __attribute__((always_inline)) mx_obj_t mx_gc_visit_slot(mx_gc_t *gc, mx_obj_t slot, bool is_old_scan) {
     if (is_old_scan) {
-        mx_gc_scan_old_child(gc, slot);
+        return mx_gc_scan_old_slot(gc, slot);
     } else {
-        mx_gc_mark_ref(gc, slot);
+        return mx_gc_mark_slot(gc, slot);
     }
 }
 
@@ -494,7 +508,7 @@ void mx_gc_weak_note(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan);
 bool mx_gc_ephemeron_pass(mx_gc_t *gc);
 bool mx_gc_slot_collectable(mx_gc_t *gc, mx_obj_t slot);
-bool mx_gc_slot_is_dead(mx_gc_t *gc, mx_obj_t *slot);
+mx_gc_fate_t mx_gc_slot_fate(const mx_gc_t *gc, mx_obj_t slot);
 void mx_gc_weak_clear_table(mx_gc_t *gc, mx_obj_table_t *table, bool weak_keys, bool weak_vals);
 void mx_gc_weak_clear(mx_gc_t *gc);
 void mx_gc_threads_sweep(mx_gc_t *gc);

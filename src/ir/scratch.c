@@ -20,12 +20,13 @@ uint32_t mx_scratch_hash(const char *str, size_t len) {
 
 void mx_scratch_push(mx_t *vm, mx_arena_t *arena) {
     const char **slots = mx_arena_alloc(arena, sizeof(const char *) * 1024);
-    memset(slots, 0, sizeof(const char *) * 1024);
+    for (uint32_t i = 0; i < 1024; i++) {
+        slots[i] = NULL;
+    }
     vm->scratch->arena = arena;
     vm->scratch->intern = (mx_scratch_intern_t) {
         .slots = slots,
         .hashes = mx_arena_alloc(arena, sizeof(uint32_t) * 1024),
-        .used = 0,
         .cap = 1024,
     };
 }

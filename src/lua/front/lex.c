@@ -144,7 +144,7 @@ uint64_t mx_lex_hex_value(uint8_t c) {
 }
 
 mx_error_t *mx_lex_error_finish(mx_lex_t *lex, mx_str_t *msg, uint32_t at) {
-    mx_location_range_t range = {
+    mx_location_range_t range = (mx_location_range_t) {
         .source = lex->source,
         .start = at,
     };
@@ -474,7 +474,8 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
         expo = "eE";
     }
     bool is_int = true;
-    while (lex->pos < lex->len) {
+    bool is_scanning = true;
+    while (is_scanning && lex->pos < lex->len) {
         uint8_t c = mx_lex_at(lex, lex->pos);
         if (c == (uint8_t)expo[0] || c == (uint8_t)expo[1]) {
             is_int = false;
@@ -489,7 +490,7 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
         } else if (mx_lex_byte_is_digit(c) || (is_hex && mx_lex_byte_is_hex(c))) {
             lex->pos += 1;
         } else {
-            break;
+            is_scanning = false;
         }
     }
     if (lex->pos < lex->len && mx_lex_byte_is_name(mx_lex_at(lex, lex->pos))) {
@@ -654,7 +655,8 @@ mx_lex_type_t mx_lex_keyword(const char *src, uint32_t start, uint32_t stop) {
 
 mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex) {
     const uint8_t *src = (const uint8_t *)lex->src;
-    while (true) {
+    bool is_skipping = true;
+    while (is_skipping) {
         uint32_t pos = lex->pos;
         while ((mx_lex_classes[src[pos]] & MX_LEX_CLASS_SPACE) != 0) {
             pos += 1;
@@ -693,7 +695,7 @@ mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex) {
                 lex->pos = end;
             }
         } else {
-            break;
+            is_skipping = false;
         }
     }
     uint32_t start = lex->pos;
@@ -1027,8 +1029,8 @@ bool mx_lex_is_global(mx_lex_t *lex) {
     }
 }
 
-void mx_lex_init(mx_lex_t *lex, mx_t *vm, const mx_source_t *source, const char *src) {
-    *lex = (mx_lex_t) {
+mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src) {
+    return (mx_lex_t) {
         .vm = vm,
         .source = source,
         .src = src,

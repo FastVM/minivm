@@ -173,17 +173,17 @@ void mx_luaapi_pend_k(mx_std_state_t *ls, mx_run_pending_kind_t kind, int32_t na
     if (!mx_std_grow(ls, 3)) {
         mx_std_error(ls, "stack overflow");
         mx_luaapi_check(ls);
-        return;
+    } else {
+        mx_obj_t *slots = mx_std_slots(ls);
+        mx_call_pend(vm, kind, slots[fn_slot], handler, NULL, (uint32_t)nargs, slots + fn_slot + 1);
+        vm->pending.call.kept = (uint32_t)fn_slot;
+        slots[fn_slot] = mx_obj_of_lightuserdata((void *)(uintptr_t)k);
+        slots[fn_slot + 1] = mx_obj_of_lightuserdata((void *)(intptr_t)ctx);
+        slots[fn_slot + 2] = mx_obj_of_int(nresults);
+        ls->top = fn_slot + 3;
+        mx_std_sync(ls);
+        longjmp(*mx_lua_of(vm)->foreign.jmp, 1);
     }
-    mx_obj_t *slots = mx_std_slots(ls);
-    mx_call_pend(vm, kind, slots[fn_slot], handler, NULL, (uint32_t)nargs, slots + fn_slot + 1);
-    vm->pending.call.kept = (uint32_t)fn_slot;
-    slots[fn_slot] = mx_obj_of_lightuserdata((void *)(uintptr_t)k);
-    slots[fn_slot + 1] = mx_obj_of_lightuserdata((void *)(intptr_t)ctx);
-    slots[fn_slot + 2] = mx_obj_of_int(nresults);
-    ls->top = fn_slot + 3;
-    mx_std_sync(ls);
-    longjmp(*mx_lua_of(vm)->foreign.jmp, 1);
 }
 
 void mx_luaapi_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -194,7 +194,7 @@ void mx_luaapi_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_luaapi_frame_t *home = mx_luaapi_frame_of(vm, th);
     bool is_cont = vm->pending.is_cont;
     vm->pending.is_cont = false;
-    mx_luaapi_frame_t frame = {
+    mx_luaapi_frame_t frame = (mx_luaapi_frame_t) {
         .extra = home->extra,
         .ls = mx_std_state_enter(vm, args, (int32_t)nargs, "?", cfn->std_fn, vm->pending.is_ok),
     };
@@ -219,22 +219,21 @@ void mx_luaapi_push_cfn(mx_std_state_t *ls, mx_std_fn_t *fn, uint32_t nup) {
     if (nup > MX_STD_CFN_MAX_UPVALS) {
         mx_std_error(ls, "too many upvalues (limit is %d)", MX_STD_CFN_MAX_UPVALS);
         mx_luaapi_check(ls);
-        return;
     } else if (nup != 0) {
         mx_obj_t obj = mx_std_cfn_alloc(ls->vm, mx_luaapi_call, fn, NULL, nup, mx_std_slots(ls) + ls->top - (int32_t)nup);
         ls->top -= (int32_t)nup;
         mx_std_push(ls, obj);
-        return;
-    }
-    mx_obj_table_t *cache = mx_obj_get_table(mx_lua_of(ls->vm)->light_cfns);
-    mx_obj_t key = mx_obj_of_lightuserdata((void *)(uintptr_t)fn);
-    mx_obj_t have = mx_table_get(cache, key);
-    if (mx_obj_is_nil(have)) {
-        mx_obj_t obj = mx_std_cfn_alloc(ls->vm, mx_luaapi_call, fn, NULL, 0, NULL);
-        mx_table_set(ls->vm, cache, key, obj);
-        mx_std_push(ls, obj);
     } else {
-        mx_std_push(ls, have);
+        mx_obj_table_t *cache = mx_obj_get_table(mx_lua_of(ls->vm)->light_cfns);
+        mx_obj_t key = mx_obj_of_lightuserdata((void *)(uintptr_t)fn);
+        mx_obj_t have = mx_table_get(cache, key);
+        if (mx_obj_is_nil(have)) {
+            mx_obj_t obj = mx_std_cfn_alloc(ls->vm, mx_luaapi_call, fn, NULL, 0, NULL);
+            mx_table_set(ls->vm, cache, key, obj);
+            mx_std_push(ls, obj);
+        } else {
+            mx_std_push(ls, have);
+        }
     }
 }
 
@@ -256,11 +255,10 @@ int32_t mx_luaapi_load_status(mx_std_state_t *ls, int32_t n, int32_t failed) {
 
 void mx_luaapi_clear(mx_t *vm, mx_obj_table_t *t) {
     uint32_t base = vm->holds.len;
-    mx_obj_t pair[2];
-    mx_table_step_t step = mx_table_next_into(vm, t, mx_obj_of_nil(), pair);
-    while (step == MX_TABLE_STEP_PAIR) {
-        mx_vm_hold(vm, pair[0]);
-        step = mx_table_next_into(vm, t, pair[0], pair);
+    mx_table_next_t next = mx_table_next(vm, t, mx_obj_of_nil());
+    while (next.step == MX_TABLE_STEP_PAIR) {
+        mx_vm_hold(vm, next.key);
+        next = mx_table_next(vm, t, next.key);
     }
     for (uint32_t i = base; i < vm->holds.len; i++) {
         mx_table_set(vm, t, vm->holds.ptr[i], mx_obj_of_nil());
@@ -400,17 +398,16 @@ int lua_checkstack(lua_State *L, int n) {
 void lua_xmove(lua_State *from, lua_State *to, int n) {
     mx_std_state_t *src = (mx_std_state_t *)from;
     mx_std_state_t *dst = (mx_std_state_t *)to;
-    if (src == dst || n <= 0) {
-        return;
+    if (src != dst && n > 0) {
+        mx_obj_t *tmp = mx_mem_alloc(sizeof(mx_obj_t) * (size_t)n);
+        memcpy(tmp, mx_std_slots(src) + src->top - n, sizeof(mx_obj_t) * (size_t)n);
+        mx_std_pop(src, n);
+        for (int32_t i = 0; i < n; i++) {
+            mx_std_push(dst, tmp[i]);
+        }
+        mx_mem_free(tmp);
+        mx_luaapi_check(dst);
     }
-    mx_obj_t *tmp = mx_mem_alloc(sizeof(mx_obj_t) * (size_t)n);
-    memcpy(tmp, mx_std_slots(src) + src->top - n, sizeof(mx_obj_t) * (size_t)n);
-    mx_std_pop(src, n);
-    for (int32_t i = 0; i < n; i++) {
-        mx_std_push(dst, tmp[i]);
-    }
-    mx_mem_free(tmp);
-    mx_luaapi_check(dst);
 }
 
 int lua_isnumber(lua_State *L, int idx) {
@@ -936,14 +933,14 @@ void lua_callk(lua_State *L, int nargs, int nresults, lua_KContext ctx, lua_KFun
     mx_std_state_t *ls = (mx_std_state_t *)L;
     if (k != NULL && mx_luaapi_can_continue(ls) && mx_obj_is_closure(mx_std_slots(ls)[ls->top - nargs - 1])) {
         mx_luaapi_pend_k(ls, MX_RUN_PENDING_KIND_CALLK, nargs, nresults, ctx, k, mx_obj_of_nil());
-        return;
+    } else {
+        mx_luaapi_frame_t *self = mx_luaapi_frame_self(L);
+        mx_luaapi_frame_t *home = mx_luaapi_frame_of(ls->vm, ls->th);
+        home->extra = self->extra;
+        mx_std_call(ls, nargs, nresults);
+        self->extra = home->extra;
+        mx_luaapi_check(ls);
     }
-    mx_luaapi_frame_t *self = mx_luaapi_frame_self(L);
-    mx_luaapi_frame_t *home = mx_luaapi_frame_of(ls->vm, ls->th);
-    home->extra = self->extra;
-    mx_std_call(ls, nargs, nresults);
-    self->extra = home->extra;
-    mx_luaapi_check(ls);
 }
 
 int lua_pcallk(lua_State *L, int nargs, int nresults, int errfunc, lua_KContext ctx, lua_KFunction k) {
@@ -1348,28 +1345,28 @@ void lua_closeslot(lua_State *L, int idx) {
     mx_std_state_t *ls = (mx_std_state_t *)L;
     mx_t *vm = ls->vm;
     mx_obj_t *at = mx_std_at(ls, idx);
-    if (at == NULL) {
-        return;
-    }
-    mx_obj_t v = *at;
-    for (uint32_t i = vm->tbcs.len; i > 0; i--) {
-        mx_tbc_t *tbc = &vm->tbcs.ptr[i - 1];
-        if (tbc->thread == vm->thread && tbc->value.kind == v.kind && tbc->value.val.bits == v.val.bits) {
-            memmove(tbc, tbc + 1, sizeof(mx_tbc_t) * (vm->tbcs.len - i));
-            vm->tbcs.len -= 1;
-            break;
+    if (at != NULL) {
+        mx_obj_t v = *at;
+        bool is_found = false;
+        for (uint32_t i = vm->tbcs.len; i > 0 && !is_found; i--) {
+            mx_tbc_t *tbc = &vm->tbcs.ptr[i - 1];
+            if (tbc->thread == vm->thread && tbc->value.kind == v.kind && tbc->value.val.bits == v.val.bits) {
+                memmove(tbc, tbc + 1, sizeof(mx_tbc_t) * (vm->tbcs.len - i));
+                vm->tbcs.len -= 1;
+                is_found = true;
+            }
         }
-    }
-    *at = mx_obj_of_nil();
-    mx_obj_t handler = mx_prim_close_handler(vm, v);
-    if (mx_obj_is_truthy(v) && !mx_obj_is_nil(handler)) {
-        mx_obj_t got = mx_call(vm, handler, 1, &v);
-        if (mx_obj_is_error(got)) {
-            ls->error = got;
-            mx_std_raise(ls);
+        *at = mx_obj_of_nil();
+        mx_obj_t handler = mx_prim_close_handler(vm, v);
+        if (mx_obj_is_truthy(v) && !mx_obj_is_nil(handler)) {
+            mx_obj_t got = mx_call(vm, handler, 1, &v);
+            if (mx_obj_is_error(got)) {
+                ls->error = got;
+                mx_std_raise(ls);
+            }
         }
+        mx_luaapi_check(ls);
     }
-    mx_luaapi_check(ls);
 }
 
 int lua_getstack(lua_State *L, int level, lua_Debug *ar) {
@@ -1392,7 +1389,7 @@ int lua_getinfo(lua_State *L, const char *what, lua_Debug *ar) {
     bool is_fn = what[0] == '>';
     mx_frame_t f;
     if (is_fn) {
-        f = (mx_frame_t) { .is_valid = false };
+        f = (mx_frame_t) {0};
     } else {
         f = mx_frame_at_level(ls->th, (uint32_t)((uintptr_t)ar->i_ci - 1));
     }
@@ -1470,7 +1467,7 @@ int lua_getinfo(lua_State *L, const char *what, lua_Debug *ar) {
                 if (f.is_valid) {
                     named = mx_trace_namewhat(&f);
                 } else {
-                    named = (mx_trace_name_t) { .what = NULL, .name = NULL };
+                    named = (mx_trace_name_t) {0};
                 }
                 ar->name = named.name;
                 if (named.what == NULL) {
@@ -1668,7 +1665,7 @@ int32_t mx_luaapi_hook_adapter(mx_std_state_t *ls) {
     while (events[event] != NULL && strcmp(events[event], name) != 0) {
         event += 1;
     }
-    lua_Debug ar = {
+    lua_Debug ar = (lua_Debug) {
         .event = event,
         .currentline = (int)mx_std_optinteger(ls, 2, -1),
         .i_ci = (struct CallInfo *)(uintptr_t)2,
@@ -1849,14 +1846,14 @@ lua_Integer luaL_optinteger(lua_State *L, int arg, lua_Integer def) {
 
 void luaL_checkstack(lua_State *L, int sz, const char *msg) {
     mx_std_state_t *ls = (mx_std_state_t *)L;
-    if (mx_std_checkstack(ls, sz)) {
-        return;
-    } else if (msg == NULL) {
-        mx_std_error(ls, "stack overflow");
-    } else {
-        mx_std_error(ls, "stack overflow (%s)", msg);
+    if (!mx_std_checkstack(ls, sz)) {
+        if (msg == NULL) {
+            mx_std_error(ls, "stack overflow");
+        } else {
+            mx_std_error(ls, "stack overflow (%s)", msg);
+        }
+        mx_luaapi_check(ls);
     }
-    mx_luaapi_check(ls);
 }
 
 void luaL_checktype(lua_State *L, int arg, int t) {
@@ -2289,11 +2286,10 @@ int luaopen_base(lua_State *L) {
     mx_lua_t *lua = mx_lua_of(vm);
     mx_obj_table_t *g = mx_obj_get_table(lua->std);
     mx_obj_table_t *base = mx_obj_get_table(mx_table_get(mx_obj_get_table(lua->libs), mx_obj_intern(vm, LUA_GNAME)));
-    mx_obj_t pair[2];
-    mx_table_step_t step = mx_table_next_into(vm, base, mx_obj_of_nil(), pair);
-    while (step == MX_TABLE_STEP_PAIR) {
-        mx_table_set(vm, g, pair[0], pair[1]);
-        step = mx_table_next_into(vm, base, pair[0], pair);
+    mx_table_next_t next = mx_table_next(vm, base, mx_obj_of_nil());
+    while (next.step == MX_TABLE_STEP_PAIR) {
+        mx_table_set(vm, g, next.key, next.val);
+        next = mx_table_next(vm, base, next.key);
     }
     mx_table_set(vm, g, mx_obj_intern(vm, LUA_GNAME), lua->std);
     mx_std_push(ls, lua->std);

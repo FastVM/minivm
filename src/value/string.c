@@ -48,7 +48,7 @@ void mx_str_reserve(mx_str_t *buf, uint32_t need) {
             ncap <<= 1;
         }
         if (ncap > UINT32_MAX) {
-            mx_fatal("string: buffer too large");
+            ncap = UINT32_MAX;
         }
         if (buf->is_tail) {
             mx_str_payload_t got = mx_str_payload_alloc((size_t)ncap);
@@ -124,11 +124,9 @@ void mx_str_vformat(mx_str_t *buf, const char *fmt, va_list ap) {
     va_copy(ap_copy, ap);
     int32_t written = vsnprintf(stage, sizeof(stage), fmt, ap_copy);
     va_end(ap_copy);
-    if (written < 0) {
-        return;
-    } else if ((size_t)written < sizeof(stage)) {
+    if (written >= 0 && (size_t)written < sizeof(stage)) {
         mx_str_append(buf, stage, (uint32_t)written);
-    } else {
+    } else if (written >= 0) {
         mx_str_reserve(buf, buf->len + (uint32_t)written + 1);
         vsnprintf(&buf->buf[buf->len], (size_t)written + 1, fmt, ap);
         buf->len += (uint32_t)written;
@@ -225,17 +223,18 @@ void mx_str_format(mx_str_t *buf, const char *fmt, ...) {
     va_end(ap);
 }
 
-void mx_str_append(mx_str_t *buf, const char *data, uint32_t len) {
+bool mx_str_append(mx_str_t *buf, const char *data, uint32_t len) {
     uint64_t need = (uint64_t)buf->len + (uint64_t)len + 1;
-    if (need > UINT32_MAX) {
-        mx_fatal("string: buffer too large");
+    bool fits = need <= UINT32_MAX;
+    if (fits) {
+        if (need > buf->cap || buf->buf == NULL) {
+            mx_str_reserve(buf, (uint32_t)need);
+        }
+        memcpy(&buf->buf[buf->len], data, len);
+        buf->len += len;
+        buf->buf[buf->len] = '\0';
     }
-    if (need > buf->cap || buf->buf == NULL) {
-        mx_str_reserve(buf, (uint32_t)need);
-    }
-    memcpy(&buf->buf[buf->len], data, len);
-    buf->len += len;
-    buf->buf[buf->len] = '\0';
+    return fits;
 }
 
 void mx_str_append_byte(mx_str_t *buf, char c) {
@@ -378,31 +377,30 @@ void mx_str_obj_debug_table(mx_str_t *out, size_t indent, mx_obj_table_t *tbl, m
     for (size_t i = 0; i < len; i++) {
         mx_obj_t key = mx_table_entry_key(&tbl->entries[i]);
         mx_obj_t val = mx_table_entry_val(&tbl->entries[i]);
-        if (mx_obj_is_nil(val) || mx_obj_is_nil(key)) {
-            continue;
-        }
-        if (mx_obj_is_boolean(key)) {
-            if (mx_obj_get_boolean(key)) {
-                mx_str_obj_debug(out, indent + 1, "[[true]] = ", val, next);
+        if (!mx_obj_is_nil(val) && !mx_obj_is_nil(key)) {
+            if (mx_obj_is_boolean(key)) {
+                if (mx_obj_get_boolean(key)) {
+                    mx_str_obj_debug(out, indent + 1, "[[true]] = ", val, next);
+                } else {
+                    mx_str_obj_debug(out, indent + 1, "[[false]] = ", val, next);
+                }
+            } else if (mx_obj_is_number(key)) {
+                char text[MX_STR_DEBUG_KEY_CAP];
+                snprintf(text, sizeof(text), "[[" "%.14g" "]] = ", mx_obj_get_number(key));
+                mx_str_obj_debug(out, indent + 1, text, val, next);
+            } else if (mx_obj_is_string(key)) {
+                mx_str_t *text = mx_str_new();
+                mx_str_format(text, "%s = ", mx_obj_get_string(key)->buf);
+                mx_str_obj_debug(out, indent + 1, text->buf, val, next);
+                mx_str_free(text);
             } else {
-                mx_str_obj_debug(out, indent + 1, "[[false]] = ", val, next);
+                mx_str_indent(out, indent + 1, "");
+                mx_str_format(out, "pair {\n");
+                mx_str_obj_debug(out, indent + 2, "key = ", key, next);
+                mx_str_obj_debug(out, indent + 2, "val = ", val, next);
+                mx_str_indent(out, indent + 1, "");
+                mx_str_format(out, "}\n");
             }
-        } else if (mx_obj_is_number(key)) {
-            char text[MX_STR_DEBUG_KEY_CAP];
-            snprintf(text, sizeof(text), "[[" "%.14g" "]] = ", mx_obj_get_number(key));
-            mx_str_obj_debug(out, indent + 1, text, val, next);
-        } else if (mx_obj_is_string(key)) {
-            mx_str_t *text = mx_str_new();
-            mx_str_format(text, "%s = ", mx_obj_get_string(key)->buf);
-            mx_str_obj_debug(out, indent + 1, text->buf, val, next);
-            mx_str_free(text);
-        } else {
-            mx_str_indent(out, indent + 1, "");
-            mx_str_format(out, "pair {\n");
-            mx_str_obj_debug(out, indent + 2, "key = ", key, next);
-            mx_str_obj_debug(out, indent + 2, "val = ", val, next);
-            mx_str_indent(out, indent + 1, "");
-            mx_str_format(out, "}\n");
         }
     }
     mx_str_indent(out, indent, "");
@@ -572,7 +570,7 @@ mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap) {
 }
 
 mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
-    mx_str_cache_key_t key = { .words = {0, 0, 0} };
+    mx_str_cache_key_t key = (mx_str_cache_key_t) {0};
     mx_str_copy(key.bytes, bytes, len);
     uint64_t mix = ((key.words[0] * MX_GC_HASH_MULT + key.words[1]) * MX_GC_HASH_MULT + (key.words[2] ^ len)) * MX_GC_HASH_MULT;
     size_t slots = sizeof(vm->str_cache) / sizeof(vm->str_cache[0]);
@@ -627,13 +625,14 @@ mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first)
         ret->len = (uint32_t)total;
         ret->buf[total] = '\0';
         return ret;
-    }
-    mx_str_t *num = mx_str_new_gc(vm);
-    mx_str_append(num, &tmp[at], n);
-    if (is_int_first) {
-        return mx_str_new_rope_gc(vm, num, s);
     } else {
-        return mx_str_new_rope_gc(vm, s, num);
+        mx_str_t *num = mx_str_new_gc(vm);
+        mx_str_append(num, &tmp[at], n);
+        if (is_int_first) {
+            return mx_str_new_rope_gc(vm, num, s);
+        } else {
+            return mx_str_new_rope_gc(vm, s, num);
+        }
     }
 }
 

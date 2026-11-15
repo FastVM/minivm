@@ -47,6 +47,8 @@ struct mx_main_cmd_t {
 void mx_main_usage(const char *prog, const mx_main_cmd_t *cmd);
 mx_main_cmd_t mx_main_parse(int32_t argc, char **argv);
 void mx_main_report(mx_t *vm, const char *prog, mx_obj_t err);
+mx_obj_t mx_main_msgh_meta(mx_t *vm, mx_obj_t v);
+void mx_main_msgh_trace(mx_t *vm, mx_str_t *out, mx_obj_t *args);
 void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args);
 mx_obj_t mx_main_call(mx_t *vm, mx_obj_t fn);
 mx_main_exit_t mx_main_run_source(mx_t *vm, const char *prog, const char *src, uint32_t len, const char *chunkname);

@@ -12,7 +12,7 @@ bool mx_std_utf8_iscont(uint8_t c) {
 }
 
 mx_std_utf8_decode_t mx_std_utf8_decode(const char *s, size_t avail, bool strict) {
-    mx_std_utf8_decode_t bad = { .code = 0, .len = 0 };
+    mx_std_utf8_decode_t bad = (mx_std_utf8_decode_t) {0};
     uint8_t lead = (uint8_t)s[0];
     uint32_t n;
     if (lead < 0x80) {

@@ -21,6 +21,7 @@ bool mx_repl_is_incomplete(mx_error_t *err);
 void mx_repl_print_results(mx_t *vm);
 bool mx_repl_try_expression(mx_t *vm, const char *prog, const char *line);
 void mx_repl_run_chunk(mx_t *vm, const char *prog, mx_ir_block_t *entry);
+void mx_repl_run_lines(mx_t *vm, const char *prog, mx_str_t *buf);
 mx_main_exit_t mx_repl_run(mx_t *vm, const char *prog);
 
 #endif

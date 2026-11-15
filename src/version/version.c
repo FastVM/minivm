@@ -103,20 +103,20 @@ uintptr_t *mx_version_slot(mx_t *vm, mx_ir_block_t *block) {
 void mx_version_slot_add(mx_t *vm, uintptr_t *slot, mx_version_t *rb) {
     if (*slot == 0) {
         *slot = (uintptr_t)rb;
-        return;
-    }
-    mx_version_cache_t *cache;
-    if ((*slot & 1) == 0) {
-        cache = mx_ir_alloc(vm, sizeof(mx_version_cache_t));
-        *cache = (mx_version_cache_t) { .next = vm->version_caches };
-        vm->stats.version_bytes += sizeof(mx_version_cache_t);
-        vm->version_caches = cache;
-        mx_version_cache_add(cache, (mx_version_t *)*slot);
-        *slot = (uintptr_t)cache | 1;
     } else {
-        cache = (mx_version_cache_t *)(*slot & ~(uintptr_t)1);
+        mx_version_cache_t *cache;
+        if ((*slot & 1) == 0) {
+            cache = mx_ir_alloc(vm, sizeof(mx_version_cache_t));
+            *cache = (mx_version_cache_t) { .next = vm->version_caches };
+            vm->stats.version_bytes += sizeof(mx_version_cache_t);
+            vm->version_caches = cache;
+            mx_version_cache_add(cache, (mx_version_t *)*slot);
+            *slot = (uintptr_t)cache | 1;
+        } else {
+            cache = (mx_version_cache_t *)(*slot & ~(uintptr_t)1);
+        }
+        mx_version_cache_add(cache, rb);
     }
-    mx_version_cache_add(cache, rb);
 }
 
 uint32_t mx_version_key_hash(const mx_kind_t *kinds, uint32_t nkinds, uint32_t start_at, bool is_hooked) {

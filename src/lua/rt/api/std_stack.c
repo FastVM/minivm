@@ -40,33 +40,32 @@ void mx_std_dispatch(mx_t *vm, mx_std_fn_t *fn, const char *fnname, mx_obj_t *ar
 void mx_std_dispatch_finish(mx_std_state_t *ls, int32_t nret) {
     mx_t *vm = ls->vm;
     vm->pending.is_ok = ls->can_pend;
-    if (vm->pending.is_set) {
-        return;
+    if (!vm->pending.is_set) {
+        mx_obj_t *res = mx_std_slots(ls);
+        if (vm->std_error.is_set) {
+            vm->std_error.is_set = false;
+            res[0] = vm->std_error.value;
+            vm->std_error.value = mx_obj_of_nil();
+            vm->rets.len = 1;
+        } else {
+            int32_t n;
+            if (nret < 0) {
+                n = 0;
+            } else {
+                n = nret;
+            }
+            int32_t first = ls->top - n;
+            if (first != 0 && n == 1) {
+                res[0] = res[first];
+            } else if (first != 0) {
+                memmove(res, res + first, sizeof(mx_obj_t) * (size_t)n);
+            }
+            if (n == 0) {
+                res[0] = mx_obj_of_nil();
+            }
+            vm->rets.len = (uint32_t)n;
+        }
     }
-    mx_obj_t *res = mx_std_slots(ls);
-    if (vm->std_error.is_set) {
-        vm->std_error.is_set = false;
-        res[0] = vm->std_error.value;
-        vm->std_error.value = mx_obj_of_nil();
-        vm->rets.len = 1;
-        return;
-    }
-    int32_t n;
-    if (nret < 0) {
-        n = 0;
-    } else {
-        n = nret;
-    }
-    int32_t first = ls->top - n;
-    if (first != 0 && n == 1) {
-        res[0] = res[first];
-    } else if (first != 0) {
-        memmove(res, res + first, sizeof(mx_obj_t) * (size_t)n);
-    }
-    if (n == 0) {
-        res[0] = mx_obj_of_nil();
-    }
-    vm->rets.len = (uint32_t)n;
 }
 
 mx_obj_t *mx_std_slots(mx_std_state_t *ls) {
@@ -177,18 +176,18 @@ void mx_std_settop(mx_std_state_t *ls, mx_std_slot_t n) {
     } else {
         want = n;
     }
-    if (want > ls->top) {
-        if (!mx_std_grow(ls, want - ls->top)) {
-            mx_std_error(ls, "stack overflow");
-            return;
+    if (want > ls->top && !mx_std_grow(ls, want - ls->top)) {
+        mx_std_error(ls, "stack overflow");
+    } else {
+        if (want > ls->top) {
+            mx_obj_t *slots = mx_std_slots(ls);
+            for (mx_std_slot_t i = ls->top; i < want; i++) {
+                slots[i] = mx_obj_of_nil();
+            }
         }
-        mx_obj_t *slots = mx_std_slots(ls);
-        for (mx_std_slot_t i = ls->top; i < want; i++) {
-            slots[i] = mx_obj_of_nil();
-        }
+        ls->top = want;
+        mx_std_sync(ls);
     }
-    ls->top = want;
-    mx_std_sync(ls);
 }
 
 void mx_std_pop(mx_std_state_t *ls, mx_std_slot_t n) {
@@ -198,11 +197,11 @@ void mx_std_pop(mx_std_state_t *ls, mx_std_slot_t n) {
 void mx_std_push(mx_std_state_t *ls, mx_obj_t value) {
     if (!mx_std_grow(ls, 1)) {
         mx_std_error(ls, "stack overflow");
-        return;
+    } else {
+        mx_std_slots(ls)[ls->top] = value;
+        ls->top += 1;
+        mx_std_sync(ls);
     }
-    mx_std_slots(ls)[ls->top] = value;
-    ls->top += 1;
-    mx_std_sync(ls);
 }
 
 void mx_std_pushvalue(mx_std_state_t *ls, mx_std_slot_t slot) {
@@ -217,20 +216,19 @@ void mx_std_pushvalue(mx_std_state_t *ls, mx_std_slot_t slot) {
 void mx_std_rotate(mx_std_state_t *ls, mx_std_slot_t slot, mx_std_slot_t n) {
     mx_std_slot_t abs = mx_std_absindex(ls, slot);
     mx_std_slot_t count = ls->top - abs + 1;
-    if (count <= 0) {
-        return;
-    }
-    mx_std_slot_t shift;
-    if (n % count < 0) {
-        shift = n % count + count;
-    } else {
-        shift = n % count;
-    }
-    mx_obj_t *seg = &mx_std_slots(ls)[abs - 1];
-    for (mx_std_slot_t i = 0; i < shift; i++) {
-        mx_obj_t held = seg[count - 1];
-        memmove(seg + 1, seg, sizeof(mx_obj_t) * (size_t)(count - 1));
-        seg[0] = held;
+    if (count > 0) {
+        mx_std_slot_t shift;
+        if (n % count < 0) {
+            shift = n % count + count;
+        } else {
+            shift = n % count;
+        }
+        mx_obj_t *seg = &mx_std_slots(ls)[abs - 1];
+        for (mx_std_slot_t i = 0; i < shift; i++) {
+            mx_obj_t held = seg[count - 1];
+            memmove(seg + 1, seg, sizeof(mx_obj_t) * (size_t)(count - 1));
+            seg[0] = held;
+        }
     }
 }
 
@@ -486,19 +484,19 @@ void mx_std_rawset(mx_std_state_t *ls, mx_std_slot_t table) {
     mx_obj_t *slots = mx_std_slots(ls);
     mx_obj_t key = slots[ls->top - 2];
     mx_obj_t val = slots[ls->top - 1];
-    if (t != NULL && mx_obj_is_table(*t)) {
-        if (mx_obj_is_nil(key)) {
-            mx_std_pop(ls, 2);
-            mx_std_error(ls, "index is nil");
-            return;
-        } else if (mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
-            mx_std_pop(ls, 2);
-            mx_std_error(ls, "index is NaN");
-            return;
+    bool is_table = t != NULL && mx_obj_is_table(*t);
+    if (is_table && mx_obj_is_nil(key)) {
+        mx_std_pop(ls, 2);
+        mx_std_error(ls, "index is nil");
+    } else if (is_table && mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
+        mx_std_pop(ls, 2);
+        mx_std_error(ls, "index is NaN");
+    } else {
+        if (is_table) {
+            mx_table_set(ls->vm, mx_obj_get_table(*t), key, val);
         }
-        mx_table_set(ls->vm, mx_obj_get_table(*t), key, val);
+        mx_std_pop(ls, 2);
     }
-    mx_std_pop(ls, 2);
 }
 
 mx_lua_type_t mx_std_rawgeti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i) {
@@ -711,18 +709,18 @@ void mx_std_take_rets(mx_std_state_t *ls, int32_t from, mx_std_slot_t nresults) 
     }
     if (!mx_std_grow(ls, (int32_t)want)) {
         mx_std_error(ls, "too many results");
-        return;
-    }
-    mx_obj_t *slots = mx_std_slots(ls);
-    for (uint32_t i = 0; i < want; i++) {
-        if (i < got) {
-            slots[ls->top + (int32_t)i] = vm->rets.vals[i];
-        } else {
-            slots[ls->top + (int32_t)i] = mx_obj_of_nil();
+    } else {
+        mx_obj_t *slots = mx_std_slots(ls);
+        for (uint32_t i = 0; i < want; i++) {
+            if (i < got) {
+                slots[ls->top + (int32_t)i] = vm->rets.vals[i];
+            } else {
+                slots[ls->top + (int32_t)i] = mx_obj_of_nil();
+            }
         }
+        ls->top += (int32_t)want;
+        mx_std_sync(ls);
     }
-    ls->top += (int32_t)want;
-    mx_std_sync(ls);
 }
 
 void mx_std_call(mx_std_state_t *ls, mx_std_slot_t nargs, mx_std_slot_t nresults) {

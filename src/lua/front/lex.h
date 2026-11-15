@@ -158,7 +158,7 @@ mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c);
 mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex);
 mx_lex_scan_t mx_lex_scan(mx_lex_t *lex);
 
-void mx_lex_init(mx_lex_t *lex, mx_t *vm, const mx_source_t *source, const char *src);
+mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src);
 void mx_lex_free(mx_lex_t *lex);
 mx_error_t *mx_lex_next(mx_lex_t *lex);
 mx_lex_type_t mx_lex_peek(mx_lex_t *lex);

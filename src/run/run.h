@@ -128,6 +128,7 @@ mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn);
 uintptr_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, uintptr_t *ic);
 bool mx_run_set_is_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
+bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key);
 mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uintptr_t *slot);
 const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, uintptr_t *desc, uintptr_t *next_ip);
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b);

@@ -285,15 +285,14 @@ void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl) {
     uint32_t used = 0;
     for (size_t i = 0; i < olen; i++) {
         const mx_table_entry_t *e = &tbl->entries[i];
-        if (e->key_kind == MX_KIND_NIL || e->val_kind == MX_KIND_NIL) {
-            continue;
+        if (e->key_kind != MX_KIND_NIL && e->val_kind != MX_KIND_NIL) {
+            size_t look = e->hash & (nlen - 1);
+            while (nentries[look].key_kind != MX_KIND_NIL) {
+                look = (look + 1) & (nlen - 1);
+            }
+            nentries[look] = *e;
+            used += 1;
         }
-        size_t look = e->hash & (nlen - 1);
-        while (nentries[look].key_kind != MX_KIND_NIL) {
-            look = (look + 1) & (nlen - 1);
-        }
-        nentries[look] = *e;
-        used += 1;
     }
     mx_table_entries_free(vm, tbl->entries, tbl->size);
     tbl->entries = nentries;
@@ -548,7 +547,7 @@ mx_table_pair_t mx_table_pairs_array_from(mx_t *vm, mx_obj_table_t *tbl, size_t 
     return mx_table_pairs_hash_from(vm, tbl, 0);
 }
 
-mx_table_step_t mx_table_next_into(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t *out) {
+mx_table_next_t mx_table_next(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key) {
     bool is_array_key = mx_obj_is_nil(key) || (mx_obj_is_int(key) && key.val.i64 >= 1 && (uint64_t)key.val.i64 <= tbl->array_len);
     if (is_array_key) {
         size_t from;
@@ -559,33 +558,28 @@ mx_table_step_t mx_table_next_into(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, 
         }
         for (size_t i = from; i < tbl->array_len; i++) {
             if (!mx_obj_is_nil(tbl->array[i])) {
-                out[0] = mx_obj_of_int((int64_t)(i + 1));
-                out[1] = tbl->array[i];
-                return MX_TABLE_STEP_PAIR;
+                return (mx_table_next_t) { .key = mx_obj_of_int((int64_t)(i + 1)), .val = tbl->array[i], .step = MX_TABLE_STEP_PAIR };
             }
         }
     }
-    if (tbl->entries == NULL) {
+    if (tbl->entries == NULL && is_array_key) {
+        return (mx_table_next_t) { .step = MX_TABLE_STEP_END };
+    } else if (tbl->entries == NULL) {
+        return (mx_table_next_t) { .step = MX_TABLE_STEP_INVALID };
+    } else {
+        mx_table_pair_t pair;
         if (is_array_key) {
-            return MX_TABLE_STEP_END;
+            pair = mx_table_pairs_hash_from(vm, tbl, 0);
         } else {
-            return MX_TABLE_STEP_INVALID;
+            pair = mx_table_pairs_next(vm, tbl, key);
         }
-    }
-    mx_table_pair_t pair;
-    if (is_array_key) {
-        pair = mx_table_pairs_hash_from(vm, tbl, 0);
-    } else {
-        pair = mx_table_pairs_next(vm, tbl, key);
-    }
-    if (!pair.is_valid) {
-        return MX_TABLE_STEP_INVALID;
-    } else if (mx_obj_is_nil(pair.key)) {
-        return MX_TABLE_STEP_END;
-    } else {
-        out[0] = pair.key;
-        out[1] = pair.val;
-        return MX_TABLE_STEP_PAIR;
+        if (!pair.is_valid) {
+            return (mx_table_next_t) { .step = MX_TABLE_STEP_INVALID };
+        } else if (mx_obj_is_nil(pair.key)) {
+            return (mx_table_next_t) { .step = MX_TABLE_STEP_END };
+        } else {
+            return (mx_table_next_t) { .key = pair.key, .val = pair.val, .step = MX_TABLE_STEP_PAIR };
+        }
     }
 }
 

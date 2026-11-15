@@ -147,46 +147,45 @@ mx_obj_t mx_prim_close_handler(mx_t *vm, mx_obj_t v) {
 
 void mx_prim_close_check(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_t v = args[0];
-    if (!mx_obj_is_truthy(v)) {
-        return;
-    } else if (mx_obj_is_nil(mx_prim_close_handler(vm, v))) {
+    bool is_live = mx_obj_is_truthy(v);
+    if (is_live && mx_obj_is_nil(mx_prim_close_handler(vm, v))) {
         args[0] = mx_error_raw(vm, "variable '%s' got a non-closable value", mx_obj_get_string(args[1])->buf);
-        return;
+    } else if (is_live) {
+        if (vm->tbcs.len == vm->tbcs.cap) {
+            vm->tbcs.cap = vm->tbcs.cap * 2 + 8;
+            vm->tbcs.ptr = mx_mem_realloc(vm->tbcs.ptr, sizeof(mx_tbc_t) * vm->tbcs.cap);
+        }
+        vm->tbcs.ptr[vm->tbcs.len] = (mx_tbc_t) {
+            .value = v,
+            .thread = vm->thread,
+            .at = vm->thread->frame,
+        };
+        vm->tbcs.len += 1;
     }
-    if (vm->tbcs.len == vm->tbcs.cap) {
-        vm->tbcs.cap = vm->tbcs.cap * 2 + 8;
-        vm->tbcs.ptr = mx_mem_realloc(vm->tbcs.ptr, sizeof(mx_tbc_t) * vm->tbcs.cap);
-    }
-    vm->tbcs.ptr[vm->tbcs.len] = (mx_tbc_t) {
-        .value = v,
-        .thread = vm->thread,
-        .at = vm->thread->frame,
-    };
-    vm->tbcs.len += 1;
 }
 
 void mx_prim_close_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_t v = args[0];
     uint32_t i = vm->tbcs.len;
-    while (i > 0) {
+    bool is_found = false;
+    while (i > 0 && !is_found) {
         mx_tbc_t *tbc = &vm->tbcs.ptr[i - 1];
-        if (tbc->thread == vm->thread && tbc->at == vm->thread->frame && tbc->value.kind == v.kind && tbc->value.val.bits == v.val.bits) {
-            break;
+        is_found = tbc->thread == vm->thread && tbc->at == vm->thread->frame && tbc->value.kind == v.kind && tbc->value.val.bits == v.val.bits;
+        if (!is_found) {
+            i -= 1;
         }
-        i -= 1;
     }
-    if (!mx_obj_is_truthy(v) || i == 0) {
-        return;
-    }
-    memmove(&vm->tbcs.ptr[i - 1], &vm->tbcs.ptr[i], sizeof(mx_tbc_t) * (vm->tbcs.len - i));
-    vm->tbcs.len -= 1;
-    mx_obj_t handler = mx_prim_close_handler(vm, v);
-    if (!mx_prim_is_direct(vm, handler) && mx_obj_is_nil(mx_meta_handler_of(vm, handler, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_CALL]))) {
-        args[0] = mx_error_raw(vm, "attempt to call a %s value (metamethod 'close')", mx_meta_typename(vm, handler));
-    } else if (vm->pending.is_ok && mx_prim_is_direct(vm, handler)) {
-        mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, handler, mx_obj_of_nil(), NULL, 1, &v);
-    } else {
-        mx_meta_result(vm, mx_call_meta(vm, handler, 1, &v));
+    if (mx_obj_is_truthy(v) && i != 0) {
+        memmove(&vm->tbcs.ptr[i - 1], &vm->tbcs.ptr[i], sizeof(mx_tbc_t) * (vm->tbcs.len - i));
+        vm->tbcs.len -= 1;
+        mx_obj_t handler = mx_prim_close_handler(vm, v);
+        if (!mx_prim_is_direct(vm, handler) && mx_obj_is_nil(mx_meta_handler_of(vm, handler, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_CALL]))) {
+            args[0] = mx_error_raw(vm, "attempt to call a %s value (metamethod 'close')", mx_meta_typename(vm, handler));
+        } else if (vm->pending.is_ok && mx_prim_is_direct(vm, handler)) {
+            mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, handler, mx_obj_of_nil(), NULL, 1, &v);
+        } else {
+            mx_meta_result(vm, mx_call_meta(vm, handler, 1, &v));
+        }
     }
 }
 
@@ -194,35 +193,31 @@ mx_obj_t mx_prim_tbc_unwind(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t e
     uint32_t i = vm->tbcs.len;
     while (i > 0) {
         i -= 1;
-        if (i >= vm->tbcs.len) {
-            continue;
-        }
-        mx_tbc_t tbc = vm->tbcs.ptr[i];
-        if (tbc.thread != th || tbc.at < from) {
-            continue;
-        }
-        memmove(&vm->tbcs.ptr[i], &vm->tbcs.ptr[i + 1], sizeof(mx_tbc_t) * (vm->tbcs.len - i - 1));
-        vm->tbcs.len -= 1;
-        mx_obj_t handler = mx_prim_close_handler(vm, tbc.value);
-        if (!mx_obj_is_nil(handler)) {
-            mx_obj_t second;
-            uint32_t n;
-            if (mx_obj_is_error(err)) {
-                second = mx_error_payload(err);
-                n = 2;
-            } else {
-                second = mx_obj_of_nil();
-                n = 1;
+        if (i < vm->tbcs.len && vm->tbcs.ptr[i].thread == th && vm->tbcs.ptr[i].at >= from) {
+            mx_tbc_t tbc = vm->tbcs.ptr[i];
+            memmove(&vm->tbcs.ptr[i], &vm->tbcs.ptr[i + 1], sizeof(mx_tbc_t) * (vm->tbcs.len - i - 1));
+            vm->tbcs.len -= 1;
+            mx_obj_t handler = mx_prim_close_handler(vm, tbc.value);
+            if (!mx_obj_is_nil(handler)) {
+                mx_obj_t second;
+                uint32_t n;
+                if (mx_obj_is_error(err)) {
+                    second = mx_error_payload(err);
+                    n = 2;
+                } else {
+                    second = mx_obj_of_nil();
+                    n = 1;
+                }
+                mx_obj_t pair[2] = {tbc.value, second};
+                mx_vm_hold(vm, err);
+                mx_obj_t got = mx_call(vm, handler, n, pair);
+                mx_vm_release(vm);
+                if (mx_obj_is_error(got)) {
+                    err = got;
+                }
             }
-            mx_obj_t pair[2] = {tbc.value, second};
-            mx_vm_hold(vm, err);
-            mx_obj_t got = mx_call(vm, handler, n, pair);
-            mx_vm_release(vm);
-            if (mx_obj_is_error(got)) {
-                err = got;
-            }
+            i = vm->tbcs.len;
         }
-        i = vm->tbcs.len;
     }
     return err;
 }
@@ -239,11 +234,11 @@ void mx_prim_protect_result(mx_t *vm, mx_obj_t got) {
         if (out == NULL) {
             mx_call_args(vm)[0] = mx_error_raw(vm, "too many results");
             vm->rets.len = 1;
-            return;
+        } else {
+            memcpy(out + 1, vm->rets.vals, sizeof(mx_obj_t) * n);
+            out[0] = mx_obj_of_boolean(true);
+            vm->rets.len = n + 1;
         }
-        memcpy(out + 1, vm->rets.vals, sizeof(mx_obj_t) * n);
-        out[0] = mx_obj_of_boolean(true);
-        vm->rets.len = n + 1;
     }
 }
 

@@ -66,17 +66,15 @@ void mx_std_libs_snapshot(mx_t *vm) {
     mx_obj_table_t *base = mx_table_new(vm);
     lua->libs = mx_obj_of_table(libs);
     mx_table_set(vm, libs, mx_obj_intern(vm, "_G"), mx_obj_of_table(base));
-    mx_obj_t pair[2];
-    mx_table_step_t step = mx_table_next_into(vm, g, mx_obj_of_nil(), pair);
-    while (step == MX_TABLE_STEP_PAIR) {
-        mx_obj_t key = pair[0];
-        int32_t at = mx_std_lib_index(key);
+    mx_table_next_t next = mx_table_next(vm, g, mx_obj_of_nil());
+    while (next.step == MX_TABLE_STEP_PAIR) {
+        int32_t at = mx_std_lib_index(next.key);
         if (at > 0) {
-            mx_table_set(vm, libs, key, pair[1]);
+            mx_table_set(vm, libs, next.key, next.val);
         } else if (at < 0) {
-            mx_table_set(vm, base, key, pair[1]);
+            mx_table_set(vm, base, next.key, next.val);
         }
-        step = mx_table_next_into(vm, g, key, pair);
+        next = mx_table_next(vm, g, next.key);
     }
 }
 

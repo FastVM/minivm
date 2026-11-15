@@ -53,7 +53,7 @@ const char *mx_std_libname(mx_std_fn_t *fn) {
 mx_std_qualname_t mx_std_qualname(mx_std_state_t *ls) {
     mx_varname_t site = mx_std_site_name(ls);
     bool is_site = site.kind != MX_VARHINT_NONE && site.name != NULL;
-    mx_std_qualname_t out = { .name = {'\0'}, .is_method = is_site && site.kind == MX_VARHINT_METHOD };
+    mx_std_qualname_t out = (mx_std_qualname_t) { .name = {'\0'}, .is_method = is_site && site.kind == MX_VARHINT_METHOD };
     const char *lib;
     if (ls->fn != NULL) {
         lib = mx_std_libname(ls->fn);

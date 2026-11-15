@@ -41,7 +41,7 @@ mx_frame_t mx_frame_next(mx_frame_iter_t *it) {
             };
         }
     }
-    return (mx_frame_t) { .is_valid = false };
+    return (mx_frame_t) {0};
 }
 
 mx_frame_t mx_frame_at_level(mx_thread_t *th, uint32_t level) {

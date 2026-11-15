@@ -14,9 +14,8 @@ bool mx_trace_is_close_call(const mx_resume_t *site) {
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }
-    mx_ir_arg_t args[MX_IR_BRANCH_MAX_ARGS + 1];
-    mx_ir_branch_args(&br, args);
-    return args[0].type == MX_IR_ARG_TYPE_LIT && args[0].lit.kind == MX_KIND_FFI && mx_obj_get_ffi(args[0].lit) == mx_prim_close_call;
+    mx_ir_branch_args_t decoded = mx_ir_branch_args(&br);
+    return decoded.args[0].type == MX_IR_ARG_TYPE_LIT && decoded.args[0].lit.kind == MX_KIND_FFI && mx_obj_get_ffi(decoded.args[0].lit) == mx_prim_close_call;
 }
 
 mx_trace_name_t mx_trace_namewhat(const mx_frame_t *f) {
@@ -46,18 +45,18 @@ bool mx_trace_global_name(mx_t *vm, mx_obj_t fn, mx_str_t *out) {
         return false;
     }
     mx_obj_table_t *mods = mx_obj_get_table(loaded);
-    mx_obj_t pair[2];
     mx_obj_t mkey = mx_obj_of_nil();
-    while (mx_table_next_into(vm, mods, mkey, pair) == MX_TABLE_STEP_PAIR) {
-        mkey = pair[0];
-        mx_obj_t mod = pair[1];
+    mx_table_next_t pair = mx_table_next(vm, mods, mkey);
+    while (pair.step == MX_TABLE_STEP_PAIR) {
+        mkey = pair.key;
+        mx_obj_t mod = pair.val;
         if (mx_obj_is_string(mkey) && mx_obj_is_table(mod)) {
             mx_obj_table_t *t = mx_obj_get_table(mod);
-            mx_obj_t entry[2];
             mx_obj_t key = mx_obj_of_nil();
-            while (mx_table_next_into(vm, t, key, entry) == MX_TABLE_STEP_PAIR) {
-                key = entry[0];
-                if (mx_obj_is_string(key) && entry[1].kind == fn.kind && entry[1].val.bits == fn.val.bits) {
+            mx_table_next_t entry = mx_table_next(vm, t, key);
+            while (entry.step == MX_TABLE_STEP_PAIR) {
+                key = entry.key;
+                if (mx_obj_is_string(key) && entry.val.kind == fn.kind && entry.val.val.bits == fn.val.bits) {
                     mx_str_t *mname = mx_obj_get_string(mkey);
                     if (strcmp(mname->buf, "_G") != 0) {
                         mx_str_format(out, "%s.", mname->buf);
@@ -65,8 +64,10 @@ bool mx_trace_global_name(mx_t *vm, mx_obj_t fn, mx_str_t *out) {
                     mx_str_format(out, "%s", mx_obj_get_string(key)->buf);
                     return true;
                 }
+                entry = mx_table_next(vm, t, key);
             }
         }
+        pair = mx_table_next(vm, mods, mkey);
     }
     return false;
 }
@@ -122,29 +123,28 @@ void mx_trace_append(mx_t *vm, mx_str_t *out, mx_thread_t *th, uint32_t level) {
         count = total;
     }
     mx_str_format(out, "stack traceback:");
-    if (level >= count) {
-        return;
-    }
-    uint32_t n = count - level;
-    mx_frame_iter_t it = mx_frame_iter(th);
-    mx_frame_t f = mx_frame_next(&it);
-    for (uint32_t i = 0; i < level && f.is_valid; i++) {
-        f = mx_frame_next(&it);
-    }
-    for (uint32_t i = 0; i < n; i++) {
-        bool is_skipped = n > MX_TRACE_LEVELS_HEAD + MX_TRACE_LEVELS_TAIL && i >= MX_TRACE_LEVELS_HEAD && i < n - MX_TRACE_LEVELS_TAIL;
-        if (is_skipped && i == MX_TRACE_LEVELS_HEAD) {
-            mx_str_format(out, "\n\t...\t(skipping %u levels)", n - MX_TRACE_LEVELS_HEAD - MX_TRACE_LEVELS_TAIL);
-        } else if (!is_skipped && f.is_valid && mx_link_is_tail(th->slots[f.p].bits)) {
-            mx_trace_line(vm, out, &f);
-            mx_str_format(out, "\n\t(...tail calls...)");
-        } else if (!is_skipped && f.is_valid) {
-            mx_trace_line(vm, out, &f);
-        } else if (!is_skipped) {
-            mx_str_format(out, "\n\t[C]: in ?");
-        }
-        if (f.is_valid) {
+    if (level < count) {
+        uint32_t n = count - level;
+        mx_frame_iter_t it = mx_frame_iter(th);
+        mx_frame_t f = mx_frame_next(&it);
+        for (uint32_t i = 0; i < level && f.is_valid; i++) {
             f = mx_frame_next(&it);
+        }
+        for (uint32_t i = 0; i < n; i++) {
+            bool is_skipped = n > MX_TRACE_LEVELS_HEAD + MX_TRACE_LEVELS_TAIL && i >= MX_TRACE_LEVELS_HEAD && i < n - MX_TRACE_LEVELS_TAIL;
+            if (is_skipped && i == MX_TRACE_LEVELS_HEAD) {
+                mx_str_format(out, "\n\t...\t(skipping %u levels)", n - MX_TRACE_LEVELS_HEAD - MX_TRACE_LEVELS_TAIL);
+            } else if (!is_skipped && f.is_valid && mx_link_is_tail(th->slots[f.p].bits)) {
+                mx_trace_line(vm, out, &f);
+                mx_str_format(out, "\n\t(...tail calls...)");
+            } else if (!is_skipped && f.is_valid) {
+                mx_trace_line(vm, out, &f);
+            } else if (!is_skipped) {
+                mx_str_format(out, "\n\t[C]: in ?");
+            }
+            if (f.is_valid) {
+                f = mx_frame_next(&it);
+            }
         }
     }
 }

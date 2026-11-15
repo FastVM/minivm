@@ -787,33 +787,35 @@ int32_t mx_std_string_gsub(mx_std_state_t *ls) {
     } else {
         prog = mx_pattern_prog(cache, &own, sp, splen);
     }
-    while (n < max_s && !ls->vm->std_error.is_set) {
+    bool is_searching = true;
+    while (is_searching && n < max_s && !ls->vm->std_error.is_set) {
         mx_pattern_result_t res = mx_pattern_search(&scratch, prog, src, srcl, pos, anchor);
         if (res.status == MX_PATTERN_ERROR) {
             mx_std_error(ls, "%s", res.error);
-            break;
+            is_searching = false;
         } else if (res.status != MX_PATTERN_MATCHED) {
-            break;
-        }
-        mx_pattern_match_t m = res.match;
-        if (m.start > pos) {
-            mx_std_buf_addlstring(&b, src + pos, m.start - pos);
-            pos = m.start;
-        }
-        if (m.stop != lastmatch) {
-            n += 1;
-            bool c = mx_std_gsub_add_value(ls, &b, src, &m, tr);
-            changed = changed || c;
-            pos = m.stop;
-            lastmatch = m.stop;
-        } else if (pos < srcl) {
-            mx_std_buf_addchar(&b, src[pos]);
-            pos += 1;
+            is_searching = false;
         } else {
-            break;
-        }
-        if (anchor) {
-            break;
+            mx_pattern_match_t m = res.match;
+            if (m.start > pos) {
+                mx_std_buf_addlstring(&b, src + pos, m.start - pos);
+                pos = m.start;
+            }
+            if (m.stop != lastmatch) {
+                n += 1;
+                bool c = mx_std_gsub_add_value(ls, &b, src, &m, tr);
+                changed = changed || c;
+                pos = m.stop;
+                lastmatch = m.stop;
+            } else if (pos < srcl) {
+                mx_std_buf_addchar(&b, src[pos]);
+                pos += 1;
+            } else {
+                is_searching = false;
+            }
+            if (anchor) {
+                is_searching = false;
+            }
         }
     }
     if (prog == &own) {

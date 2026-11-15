@@ -26,9 +26,16 @@ enum {
 };
 
 typedef struct mx_table_entry_t mx_table_entry_t;
+typedef struct mx_table_next_t mx_table_next_t;
 typedef struct mx_table_pair_t mx_table_pair_t;
 typedef struct mx_table_steal_t mx_table_steal_t;
 typedef struct mx_table_slot_t mx_table_slot_t;
+
+struct mx_table_next_t {
+    mx_obj_t key;
+    mx_obj_t val;
+    mx_table_step_t step;
+};
 
 struct mx_table_pair_t {
     mx_obj_t key;
@@ -133,7 +140,7 @@ void mx_table_array_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t cap
 mx_table_pair_t mx_table_pairs_hash_from(mx_t *vm, mx_obj_table_t *tbl, size_t slot);
 mx_table_pair_t mx_table_pairs_array_from(mx_t *vm, mx_obj_table_t *tbl, size_t astart);
 mx_table_pair_t mx_table_pairs_next(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
-mx_table_step_t mx_table_next_into(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t *out);
+mx_table_next_t mx_table_next(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 uint32_t mx_table_key_hash(mx_obj_t key);
 bool mx_table_key_eq(mx_obj_t a, mx_obj_t b);
 mx_obj_t mx_table_get(mx_obj_table_t *tbl, mx_obj_t key);

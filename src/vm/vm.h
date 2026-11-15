@@ -11,6 +11,8 @@
 #define MX_KIND_DEAD_KEY ((mx_kind_t)0xfffd)
 #define MX_ARENA_CHUNK_BYTES ((size_t)1 << 20)
 #define MX_ARENA_ALIGN 8
+#define MX_MEM_RESERVE_BYTES ((size_t)4 << 20)
+#define MX_MEM_RESERVE_CHUNKS 2
 #define MX_VM_FNV_OFFSET 0x811c9dc5
 #define MX_VM_FNV_PRIME 0x01000193
 
@@ -419,7 +421,7 @@ struct mx_t {
 
     mx_gc_t *restrict gc;
     uint32_t no_gc;
-    uint32_t gc_pending;
+    bool is_gc_pending;
 
     mx_thread_t *main;
     mx_thread_t *thread;
@@ -445,12 +447,18 @@ struct mx_t {
 
     mx_jit_t jit;
 
+    mx_t *mem_next;
     uint8_t interrupt;
     bool is_gc_stopped: 1;
     bool is_hooked: 1;
+    bool is_mem_low: 1;
 };
 
-void mx_fatal(const char *msg);
+bool mx_mem_refill(void);
+void mx_mem_attach(mx_t *vm);
+void mx_mem_detach(mx_t *vm);
+void mx_mem_exhausted(void);
+void *mx_mem_recover(void *ptr, size_t size, bool is_zeroed);
 void *mx_mem_alloc(size_t size);
 void *mx_mem_calloc(size_t size);
 void *mx_mem_realloc(void *ptr, size_t size);
@@ -467,6 +475,7 @@ mx_arena_mark_t mx_arena_mark(const mx_arena_t *arena);
 void mx_arena_release(mx_arena_t *arena, mx_arena_mark_t mark);
 void mx_arena_free(mx_arena_t *arena);
 
+bool mx_gc_verify_failed(const mx_t *vm);
 mx_t *mx_vm_new(void);
 void mx_vm_free(mx_t *vm);
 

@@ -60,9 +60,9 @@ void mx_std_setupval(mx_std_state_t *ls, uint32_t i, mx_obj_t v) {
 void mx_std_pushcfn_up(mx_std_state_t *ls, mx_std_fn_t *fn, const char *name, uint32_t nup) {
     if (nup > MX_STD_CFN_MAX_UPVALS) {
         mx_std_error(ls, "too many upvalues (limit is %d)", MX_STD_CFN_MAX_UPVALS);
-        return;
+    } else {
+        mx_obj_t cfn = mx_std_cfn_new_std(ls->vm, fn, name, nup, mx_std_slots(ls) + ls->top - (int32_t)nup);
+        ls->top -= (int32_t)nup;
+        mx_std_push(ls, cfn);
     }
-    mx_obj_t cfn = mx_std_cfn_new_std(ls->vm, fn, name, nup, mx_std_slots(ls) + ls->top - (int32_t)nup);
-    ls->top -= (int32_t)nup;
-    mx_std_push(ls, cfn);
 }

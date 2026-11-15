@@ -16,7 +16,9 @@ void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uintptr_t key, uintptr
     if (cache->code != 0) {
         if (cache->more == NULL) {
             cache->more = mx_ir_alloc(vm, sizeof(uintptr_t) * 2 * (MX_RESUME_WAYS - 1));
-            memset(cache->more, 0, sizeof(uintptr_t) * 2 * (MX_RESUME_WAYS - 1));
+            for (uint32_t i = 0; i < 2 * (MX_RESUME_WAYS - 1); i++) {
+                cache->more[i] = 0;
+            }
             vm->stats.version_bytes += (uint32_t)(sizeof(uintptr_t) * 2 * (MX_RESUME_WAYS - 1));
         }
         for (uint32_t i = MX_RESUME_WAYS - 2; i > 0; i--) {
@@ -184,11 +186,24 @@ int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t val
     return -1;
 }
 
+bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key) {
+    bool is_append = key.kind == MX_KIND_INT && (uint64_t)key.val.i64 - 1 == (uint64_t)tbl->array_len && !tbl->has_int_hash;
+    if (is_append && tbl->array_len == tbl->array_cap) {
+        return mx_mem_fits((size_t)tbl->array_cap * 2 * sizeof(mx_obj_t));
+    } else if (!is_append && tbl->entries != NULL && ((size_t)tbl->used + 1) * MX_TABLE_LOAD_DEN > mx_table_hash_cap(tbl) * MX_TABLE_LOAD_NUM) {
+        return mx_mem_fits(mx_table_hash_cap(tbl) * 2 * sizeof(mx_table_entry_t));
+    } else {
+        return true;
+    }
+}
+
 mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uintptr_t *slot) {
     if (mx_obj_is_nil(key)) {
         return mx_error_raw(vm, "table index is nil");
     } else if (mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
         return mx_error_raw(vm, "table index is NaN");
+    } else if (value.kind != MX_KIND_NIL && !mx_run_set_fits(tbl, key)) {
+        return mx_error_raw(vm, "not enough memory");
     }
     if (key.kind == MX_KIND_INT && value.kind != MX_KIND_NIL) {
         uint64_t at = (uint64_t)key.val.i64 - 1;
@@ -329,9 +344,7 @@ bool mx_run_site_is_prim(const mx_resume_t *rec) {
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }
-    mx_ir_arg_t args[MX_IR_BRANCH_MAX_ARGS + 1];
-    mx_ir_branch_args(&br, args);
-    return args[0].type == MX_IR_ARG_TYPE_LIT;
+    return mx_ir_branch_args(&br).args[0].type == MX_IR_ARG_TYPE_LIT;
 }
 
 mx_obj_t mx_run_msgh(mx_t *vm, mx_obj_t handler, mx_obj_t err) {
@@ -885,13 +898,13 @@ L_ADD_F64_RR: {
     MX_DISPATCH();
 }
 L_ADD_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = base[ip[2]].f64 + imm.f64;
     ip += 4;
     MX_DISPATCH();
 }
 L_ADD_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = imm.f64 + base[ip[2]].f64;
     ip += 4;
     MX_DISPATCH();
@@ -902,13 +915,13 @@ L_SUB_F64_RR: {
     MX_DISPATCH();
 }
 L_SUB_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = base[ip[2]].f64 - imm.f64;
     ip += 4;
     MX_DISPATCH();
 }
 L_SUB_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = imm.f64 - base[ip[2]].f64;
     ip += 4;
     MX_DISPATCH();
@@ -919,13 +932,13 @@ L_MUL_F64_RR: {
     MX_DISPATCH();
 }
 L_MUL_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = base[ip[2]].f64 * imm.f64;
     ip += 4;
     MX_DISPATCH();
 }
 L_MUL_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = imm.f64 * base[ip[2]].f64;
     ip += 4;
     MX_DISPATCH();
@@ -936,13 +949,13 @@ L_DIV_F64_RR: {
     MX_DISPATCH();
 }
 L_DIV_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = base[ip[2]].f64 / imm.f64;
     ip += 4;
     MX_DISPATCH();
 }
 L_DIV_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = imm.f64 / base[ip[2]].f64;
     ip += 4;
     MX_DISPATCH();
@@ -953,13 +966,13 @@ L_IDIV_F64_RR: {
     MX_DISPATCH();
 }
 L_IDIV_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = floor(base[ip[2]].f64 / imm.f64);
     ip += 4;
     MX_DISPATCH();
 }
 L_IDIV_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = floor(imm.f64 / base[ip[2]].f64);
     ip += 4;
     MX_DISPATCH();
@@ -970,13 +983,13 @@ L_MOD_F64_RR: {
     MX_DISPATCH();
 }
 L_MOD_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = mx_num_fmod(base[ip[2]].f64, imm.f64);
     ip += 4;
     MX_DISPATCH();
 }
 L_MOD_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = mx_num_fmod(imm.f64, base[ip[2]].f64);
     ip += 4;
     MX_DISPATCH();
@@ -987,13 +1000,13 @@ L_POW_F64_RR: {
     MX_DISPATCH();
 }
 L_POW_F64_RI: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = pow(base[ip[2]].f64, imm.f64);
     ip += 4;
     MX_DISPATCH();
 }
 L_POW_F64_IR: {
-    mx_val_t imm = { .bits = ip[3] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
     base[ip[1]].f64 = pow(imm.f64, base[ip[2]].f64);
     ip += 4;
     MX_DISPATCH();
@@ -1324,33 +1337,33 @@ L_BR_LT_F64_RR: {
     MX_BRANCH(base[ip[5]].f64 < base[ip[6]].f64);
 }
 L_BR_LT_F64_RI: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(base[ip[5]].f64 < imm.f64);
 }
 L_BR_LT_F64_IR: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(imm.f64 < base[ip[5]].f64);
 }
 L_BR_LE_F64_RR: {
     MX_BRANCH(base[ip[5]].f64 <= base[ip[6]].f64);
 }
 L_BR_LE_F64_RI: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(base[ip[5]].f64 <= imm.f64);
 }
 L_BR_LE_F64_IR: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(imm.f64 <= base[ip[5]].f64);
 }
 L_BR_EQ_F64_RR: {
     MX_BRANCH(base[ip[5]].f64 == base[ip[6]].f64);
 }
 L_BR_EQ_F64_RI: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(base[ip[5]].f64 == imm.f64);
 }
 L_BR_EQ_F64_IR: {
-    mx_val_t imm = { .bits = ip[6] };
+    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
     MX_BRANCH(imm.f64 == base[ip[5]].f64);
 }
 L_BR_LT_INT_F64: {
@@ -2133,13 +2146,13 @@ L_ENTRY: {
 }
 
 next:
-    if (vm->interrupt) {
+    if (vm->interrupt != 0) {
         goto safepoint;
     }
     MX_DISPATCH();
 
 safepoint: {
-    vm->interrupt = false;
+    vm->interrupt = 0;
     mx_thread_t *th = vm->thread;
     uint32_t boff = (uint32_t)(base - th->slots);
     const mx_ir_func_t *func = rb->block->func;
@@ -2155,13 +2168,31 @@ safepoint: {
     th->slots[top + 1].bits = (uintptr_t)rb;
     th->frame = top;
     th->top = top + 2;
+    bool is_low = vm->is_mem_low;
     bool ran;
-    if (vm->gc_pending != 0 && vm->no_gc == 0 && !vm->is_gc_stopped) {
+    if (is_low && vm->no_gc == 0) {
+        vm->gc->is_major_forced = true;
+        vm->gc->is_emergency = true;
+        ran = mx_run_collect(vm);
+        vm->gc->is_emergency = false;
+    } else if (vm->is_gc_pending && vm->no_gc == 0 && !vm->is_gc_stopped) {
         ran = mx_run_collect(vm);
     } else {
         ran = false;
     }
     base = th->slots + boff;
+    vm->is_mem_low = false;
+    bool is_full;
+    if (is_low || ran) {
+        is_full = mx_mem_refill();
+    } else {
+        is_full = true;
+    }
+    if (is_low && !is_full) {
+        ferr = mx_error_raw(vm, "not enough memory");
+        frec = NULL;
+        goto fail_c;
+    }
     if (ran || rb->is_hooked != vm->is_hooked) {
         rb = mx_version_again(vm, rb, ran);
         ip = rb->code;
@@ -2277,7 +2308,9 @@ deliver: {
             goto ret;
         }
         default: {
-            mx_fatal("run: resume record cannot take values");
+            ferr = mx_error_raw(vm, "internal error: resume record cannot take values");
+            frec = NULL;
+            goto fail_c;
         }
     }
 }
@@ -2325,7 +2358,9 @@ ret: {
             goto kcont;
         }
         default: {
-            mx_fatal("run: bad frame link");
+            ferr = mx_error_raw(vm, "internal error: bad frame link");
+            frec = NULL;
+            goto fail_c;
         }
     }
 }
@@ -2696,7 +2731,9 @@ pending: {
             goto cret;
         }
         default: {
-            mx_fatal("run: bad pending call");
+            ferr = mx_error_raw(vm, "internal error: bad pending call");
+            frec = NULL;
+            goto fail_c;
         }
     }
 }

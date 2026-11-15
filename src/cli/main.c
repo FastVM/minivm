@@ -38,7 +38,7 @@ void mx_main_usage(const char *prog, const mx_main_cmd_t *cmd) {
 }
 
 mx_main_cmd_t mx_main_parse(int32_t argc, char **argv) {
-    mx_main_cmd_t cmd = {
+    mx_main_cmd_t cmd = (mx_main_cmd_t) {
         .steps = mx_mem_alloc(sizeof(mx_main_step_t) * (size_t)argc),
     };
     int32_t i = 1;
@@ -107,6 +107,23 @@ void mx_main_report(mx_t *vm, const char *prog, mx_obj_t err) {
     fflush(stderr);
 }
 
+mx_obj_t mx_main_msgh_meta(mx_t *vm, mx_obj_t v) {
+    mx_obj_t meta = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_TOSTRING]);
+    if (!mx_obj_is_nil(meta)) {
+        return mx_call(vm, meta, 1, &v);
+    } else {
+        return mx_obj_of_nil();
+    }
+}
+
+void mx_main_msgh_trace(mx_t *vm, mx_str_t *out, mx_obj_t *args) {
+    mx_str_format(out, "\n");
+    mx_trace_append(vm, out, vm->thread, 1);
+    args[0] = mx_std_str_of(vm, out->buf, out->len);
+    vm->rets.len = 1;
+    mx_str_free(out);
+}
+
 void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_t v;
     if (nargs > 0) {
@@ -117,27 +134,18 @@ void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_str_t *out = mx_str_new();
     if (mx_obj_is_string(v) || mx_obj_is_number(v)) {
         mx_meta_render(vm, out, v);
+        mx_main_msgh_trace(vm, out, args);
     } else {
-        mx_obj_t meta = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_TOSTRING]);
-        mx_obj_t got;
-        if (!mx_obj_is_nil(meta)) {
-            got = mx_call(vm, meta, 1, &v);
-        } else {
-            got = mx_obj_of_nil();
-        }
+        mx_obj_t got = mx_main_msgh_meta(vm, v);
         if (mx_obj_is_string(got)) {
             mx_str_free(out);
             args[0] = got;
             vm->rets.len = 1;
-            return;
+        } else {
+            mx_str_format(out, "(error object is a %s value)", mx_meta_typename(vm, v));
+            mx_main_msgh_trace(vm, out, args);
         }
-        mx_str_format(out, "(error object is a %s value)", mx_meta_typename(vm, v));
     }
-    mx_str_format(out, "\n");
-    mx_trace_append(vm, out, vm->thread, 1);
-    args[0] = mx_std_str_of(vm, out->buf, out->len);
-    vm->rets.len = 1;
-    mx_str_free(out);
 }
 
 mx_obj_t mx_main_call(mx_t *vm, mx_obj_t fn) {
@@ -312,6 +320,11 @@ int main(int argc, char **argv) {
     mx_main_exit_t status = mx_main_run_all(vm, prog, &cmd, argv, cmd.is_interactive || is_auto, is_version);
     mx_mem_free(cmd.steps);
     mx_lua_close(vm);
+    bool is_heap_bad = mx_gc_verify_failed(vm);
     mx_vm_free(vm);
-    return status;
+    if (is_heap_bad) {
+        return MX_MAIN_EXIT_ERROR;
+    } else {
+        return status;
+    }
 }

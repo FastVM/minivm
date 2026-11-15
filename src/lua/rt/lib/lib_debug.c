@@ -20,7 +20,7 @@ mx_std_debug_target_t mx_std_debug_target(mx_std_state_t *ls) {
 
 mx_frame_t mx_std_debug_frame(mx_thread_t *th, int64_t level) {
     if (level < 0 || level > UINT32_MAX) {
-        return (mx_frame_t) { .is_valid = false };
+        return (mx_frame_t) {0};
     } else {
         return mx_frame_at_level(th, (uint32_t)level);
     }
@@ -79,12 +79,12 @@ void mx_std_debug_info_c(mx_std_state_t *ls) {
 }
 
 void mx_std_debug_activelines(mx_std_state_t *ls, mx_ir_block_t *head) {
-    mx_ir_blocks_t todo = { .ptr = mx_mem_alloc(sizeof(mx_ir_block_t *) * 16), .len = 1, .cap = 16 };
+    mx_ir_blocks_t todo = (mx_ir_blocks_t) { .ptr = mx_mem_alloc(sizeof(mx_ir_block_t *) * 16), .len = 1, .cap = 16 };
     todo.ptr[0] = head;
     head->is_marked = true;
     for (uint32_t i = 0; i < todo.len; i++) {
         mx_ir_block_t *block = todo.ptr[i];
-        mx_ir_cursor_t cur = { .off = 0 };
+        mx_ir_cursor_t cur = (mx_ir_cursor_t) {0};
         for (mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur); step.is_valid; step = mx_ir_block_next(block, block->code_len, &cur)) {
             if (step.instr.op != MX_IR_INSTR_OPCODE_KEEP && step.instr.op != MX_IR_INSTR_OPCODE_VARARGS) {
                 mx_std_pushboolean(ls, true);
@@ -141,7 +141,7 @@ int32_t mx_std_debug_getinfo(mx_std_state_t *ls) {
     mx_frame_t f;
     mx_obj_t fn;
     if (mx_std_isfunction(ls, tg.arg + 1)) {
-        f = (mx_frame_t) { .is_valid = false };
+        f = (mx_frame_t) {0};
         fn = *mx_std_at(ls, tg.arg + 1);
     } else if (mx_std_isnumber(ls, tg.arg + 1)) {
         f = mx_std_debug_frame(tg.th, mx_std_checkinteger(ls, tg.arg + 1));
@@ -199,7 +199,7 @@ int32_t mx_std_debug_getinfo(mx_std_state_t *ls) {
         if (f.is_valid) {
             named = mx_trace_namewhat(&f);
         } else {
-            named = (mx_trace_name_t) { .what = NULL, .name = NULL };
+            named = (mx_trace_name_t) {0};
         }
         if (named.what != NULL) {
             mx_std_pushstring(ls, named.name);
@@ -567,17 +567,16 @@ void mx_std_debug_hook_returned(mx_lua_hook_t *hook, mx_thread_t *th) {
     mx_frame_t f = mx_frame_next(&it);
     hook->thread = th;
     hook->last_frame = MX_THREAD_NONE;
-    if (f.tag == MX_LINK_ENTRY || f.tag == MX_LINK_BOTTOM) {
-        return;
-    }
-    mx_frame_t up = mx_frame_next(&it);
-    while (up.is_valid && !up.is_lua) {
-        up = mx_frame_next(&it);
-    }
-    if (up.is_valid) {
-        hook->last_frame = up.p;
-        hook->last_line = mx_frame_line(&up);
-        hook->is_resumed = true;
+    if (f.tag != MX_LINK_ENTRY && f.tag != MX_LINK_BOTTOM) {
+        mx_frame_t up = mx_frame_next(&it);
+        while (up.is_valid && !up.is_lua) {
+            up = mx_frame_next(&it);
+        }
+        if (up.is_valid) {
+            hook->last_frame = up.p;
+            hook->last_line = mx_frame_line(&up);
+            hook->is_resumed = true;
+        }
     }
 }
 

@@ -9,23 +9,10 @@ mx_thread_t *mx_thread_new(mx_t *vm, mx_obj_t entry_fn) {
         .head = (mx_obj_head_t) { .kind = vm->kinds.thread },
         .status = MX_THREAD_FRESH,
         .shape = MX_THREAD_SHAPE_STATUS,
-        .is_c_resumed = false,
-        .is_failed = false,
-        .is_closing = false,
-        .has_hook = false,
-        .slots = NULL,
-        .cap = 0,
-        .top = 0,
         .frame = MX_THREAD_NONE,
-        .nest = 0,
-        .protects = 0,
         .limit = MX_THREAD_MAX_WORDS - MX_RUN_ERROR_ROOM,
-        .open = NULL,
-        .resumer = NULL,
         .entry_fn = entry_fn,
         .failure = mx_obj_of_nil(),
-        .token = 0,
-        .api = NULL,
     };
     mx_gc_note_final(vm, &th->head);
     mx_gc_note_thread(vm, th);

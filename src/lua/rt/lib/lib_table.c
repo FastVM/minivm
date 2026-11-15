@@ -244,35 +244,39 @@ void mx_std_sort_range(mx_std_state_t *ls, mx_obj_t cmp, uint32_t base, int64_t 
         mx_std_sort_swap(vm, base, mid, piv);
         int64_t i = lo;
         int64_t j = piv;
-        while (!vm->std_error.is_set) {
+        bool is_partitioning = true;
+        while (is_partitioning && !vm->std_error.is_set) {
             i += 1;
             while (mx_std_sort_lt_at(ls, cmp, base, i, piv)) {
                 if (i >= piv) {
                     mx_std_error(ls, "invalid order function for sorting");
-                    return;
+                } else {
+                    i += 1;
                 }
-                i += 1;
             }
             j -= 1;
             while (mx_std_sort_lt_at(ls, cmp, base, piv, j)) {
                 if (j <= lo) {
                     mx_std_error(ls, "invalid order function for sorting");
-                    return;
+                } else {
+                    j -= 1;
                 }
-                j -= 1;
             }
             if (i >= j) {
-                break;
+                is_partitioning = false;
+            } else if (!vm->std_error.is_set) {
+                mx_std_sort_swap(vm, base, i, j);
             }
-            mx_std_sort_swap(vm, base, i, j);
         }
-        mx_std_sort_swap(vm, base, i, piv);
-        if (i - lo < hi - i) {
-            mx_std_sort_range(ls, cmp, base, lo, i - 1);
-            lo = i + 1;
-        } else {
-            mx_std_sort_range(ls, cmp, base, i + 1, hi);
-            hi = i - 1;
+        if (!vm->std_error.is_set) {
+            mx_std_sort_swap(vm, base, i, piv);
+            if (i - lo < hi - i) {
+                mx_std_sort_range(ls, cmp, base, lo, i - 1);
+                lo = i + 1;
+            } else {
+                mx_std_sort_range(ls, cmp, base, i + 1, hi);
+                hi = i - 1;
+            }
         }
     }
     for (int64_t k = lo + 1; k <= hi && !vm->std_error.is_set; k++) {

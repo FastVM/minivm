@@ -605,8 +605,10 @@ mx_error_t *mx_parse_name_exp(mx_parse_t *d, const char *name, uint32_t start, m
 }
 
 mx_error_t *mx_parse_check_readonly(mx_parse_t *d, const mx_parse_exp_t *e) {
-    if (e->is_const) {
-        return mx_parse_semerror(d, "attempt to assign to const variable '%s'", e->name.name != NULL ? e->name.name : "?");
+    if (e->is_const && e->name.name != NULL) {
+        return mx_parse_semerror(d, "attempt to assign to const variable '%s'", e->name.name);
+    } else if (e->is_const) {
+        return mx_parse_semerror(d, "attempt to assign to const variable '%s'", "?");
     } else {
         return NULL;
     }
@@ -741,10 +743,8 @@ mx_error_t *mx_parse_primary(mx_parse_t *d, mx_parse_exp_t *e) {
     }
 }
 
-mx_error_t *mx_parse_field_name(mx_parse_t *d, const char **name) {
-    mx_lex_name_t got = mx_lex_name(&d->lex);
-    *name = got.name;
-    return got.error;
+mx_lex_name_t mx_parse_field_name(mx_parse_t *d) {
+    return mx_lex_name(&d->lex);
 }
 
 mx_error_t *mx_parse_index_key(mx_parse_t *d, mx_parse_exp_t *key) {
@@ -775,13 +775,13 @@ mx_error_t *mx_parse_suffixed(mx_parse_t *d, mx_parse_exp_t *e) {
     while (error == NULL) {
         switch (d->lex.tok.type) {
             case MX_LEX_TYPE_DOT: {
-                const char *field;
                 error = mx_lex_next(&d->lex);
                 if (error == NULL) {
                     uint32_t at = d->lex.tok.start;
-                    error = mx_parse_field_name(d, &field);
+                    mx_lex_name_t field = mx_parse_field_name(d);
+                    error = field.error;
                     if (error == NULL) {
-                        mx_parse_indexed(d, e, mx_gen_lit(mx_obj_intern(d->vm, field)), mx_gen_varname(d, field, MX_VARHINT_FIELD), at);
+                        mx_parse_indexed(d, e, mx_gen_lit(mx_obj_intern(d->vm, field.name)), mx_gen_varname(d, field.name, MX_VARHINT_FIELD), at);
                     }
                 }
                 break;
@@ -801,20 +801,21 @@ mx_error_t *mx_parse_suffixed(mx_parse_t *d, mx_parse_exp_t *e) {
                 break;
             }
             case MX_LEX_TYPE_COLON: {
-                const char *method;
                 error = mx_lex_next(&d->lex);
                 uint32_t at = d->lex.tok.start;
+                mx_lex_name_t method = (mx_lex_name_t) {0};
                 if (error == NULL) {
-                    error = mx_parse_field_name(d, &method);
+                    method = mx_parse_field_name(d);
+                    error = method.error;
                 }
                 if (error == NULL) {
                     mx_varname_t base = mx_parse_operand_name(d, e);
                     mx_gen_to_any(d, e);
                     mx_ir_arg_t self = e->arg;
                     mx_ir_arg_t func = mx_gen_reg_arg(mx_gen_reg(d));
-                    mx_gen_table_get_into(d, self, mx_gen_lit(mx_obj_intern(d->vm, method)), mx_gen_range(d, at, base, (mx_varname_t) {0}), (uint32_t)func.reg);
+                    mx_gen_table_get_into(d, self, mx_gen_lit(mx_obj_intern(d->vm, method.name)), mx_gen_range(d, at, base, (mx_varname_t) {0}), (uint32_t)func.reg);
                     *e = mx_gen_exp_arg(func, at);
-                    e->name = mx_gen_varname(d, method, MX_VARHINT_METHOD);
+                    e->name = mx_gen_varname(d, method.name, MX_VARHINT_METHOD);
                     error = mx_parse_funcargs(d, e, self, d->lex.tok.start);
                 }
                 break;
@@ -1215,7 +1216,8 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
     mx_parse_exp_t pending = mx_gen_exp(MX_PARSE_EXP_VOID, open_at);
     mx_parse_exp_t target = mx_gen_exp(MX_PARSE_EXP_INDEX, open_at);
     target.arg = table;
-    while (error == NULL && d->lex.tok.type != MX_LEX_TYPE_RBRACE) {
+    bool is_listing = true;
+    while (is_listing && error == NULL && d->lex.tok.type != MX_LEX_TYPE_RBRACE) {
         if (pending.kind != MX_PARSE_EXP_VOID) {
             target.key = mx_gen_int((int64_t)npos);
             mx_gen_store(d, &target, &pending);
@@ -1262,9 +1264,7 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
             if (error == NULL && !sep.is_match) {
                 sep = mx_lex_check(&d->lex, MX_LEX_TYPE_SEMI);
                 error = sep.error;
-                if (error == NULL && !sep.is_match) {
-                    break;
-                }
+                is_listing = error == NULL && sep.is_match;
             }
         }
     }
@@ -1326,13 +1326,12 @@ void mx_parse_return(mx_parse_t *d, mx_ir_arg_t *args) {
 mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint32_t line, uint32_t start) {
     mx_parse_fn_t fn;
     mx_parse_fn_open(d, &fn, line, start);
-    uint32_t stop;
-    mx_error_t *error = mx_parse_func_body(d, &fn, is_method, start, &stop);
-    if (error != NULL) {
+    mx_parse_stopped_t body = mx_parse_func_body(d, &fn, is_method, start);
+    if (body.error != NULL) {
         mx_parse_fn_abandon(d);
-        return error;
+        return body.error;
     }
-    mx_ir_block_t *head = mx_parse_fn_close(d, stop);
+    mx_ir_block_t *head = mx_parse_fn_close(d, body.stop);
     uint32_t reg = mx_gen_reg(d);
     mx_ir_arg_t *args = mx_gen_args(d, 1);
     args[0] = mx_gen_lit(mx_obj_of_block(head));
@@ -1341,7 +1340,7 @@ mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint
     return NULL;
 }
 
-mx_error_t *mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_method, uint32_t start, uint32_t *stop) {
+mx_parse_stopped_t mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_method, uint32_t start) {
     mx_parse_scope_t scope;
     mx_parse_scope_open(d, &scope, false);
     mx_error_t *error = mx_lex_expect(&d->lex, MX_LEX_TYPE_LPAREN);
@@ -1397,7 +1396,7 @@ mx_error_t *mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_method,
     if (error == NULL) {
         error = mx_parse_statlist(d, UINT32_MAX);
     }
-    *stop = d->lex.tok.stop;
+    uint32_t stop = d->lex.tok.stop;
     if (error == NULL) {
         error = mx_parse_check_match(d, MX_LEX_TYPE_END, MX_LEX_TYPE_FUNCTION, start);
     }
@@ -1407,7 +1406,7 @@ mx_error_t *mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_method,
     if (error == NULL && fn->cur != NULL) {
         mx_parse_return(d, NULL);
     }
-    return error;
+    return (mx_parse_stopped_t) { .error = error, .stop = stop };
 }
 
 mx_error_t *mx_parse_block(mx_parse_t *d) {
@@ -1420,7 +1419,7 @@ mx_error_t *mx_parse_block(mx_parse_t *d) {
     return error;
 }
 
-mx_error_t *mx_parse_explist(mx_parse_t *d, mx_parse_exp_t *e, uint32_t *count) {
+mx_parse_counted_t mx_parse_explist(mx_parse_t *d, mx_parse_exp_t *e) {
     uint32_t n = 1;
     mx_error_t *error = mx_parse_expr(d, e);
     while (error == NULL && d->lex.tok.type == MX_LEX_TYPE_COMMA) {
@@ -1431,8 +1430,7 @@ mx_error_t *mx_parse_explist(mx_parse_t *d, mx_parse_exp_t *e, uint32_t *count) 
             n += 1;
         }
     }
-    *count = n;
-    return error;
+    return (mx_parse_counted_t) { .error = error, .count = n };
 }
 
 void mx_parse_adjust(mx_parse_t *d, uint32_t base, uint32_t nvars, uint32_t nexps, mx_parse_exp_t *e) {
@@ -1587,10 +1585,10 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
     }
     uint32_t base = d->fn->free_reg;
     mx_parse_exp_t e;
-    uint32_t nexps;
-    error = mx_parse_explist(d, &e, &nexps);
-    if (error != NULL) {
-        return error;
+    mx_parse_counted_t list = mx_parse_explist(d, &e);
+    uint32_t nexps = list.count;
+    if (list.error != NULL) {
+        return list.error;
     } else if (nexps == 1 && ntargets == 1) {
         mx_gen_discharge(d, &e);
         mx_gen_store(d, &targets[0], &e);
@@ -1604,7 +1602,7 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
     return NULL;
 }
 
-mx_error_t *mx_parse_exprstat(mx_parse_t *d, uint32_t value_reg, bool *produced) {
+mx_parse_stat_t mx_parse_exprstat(mx_parse_t *d, uint32_t value_reg) {
     mx_lex_type_t first = d->lex.tok.type;
     mx_parse_exp_t e;
     mx_error_t *error;
@@ -1613,61 +1611,64 @@ mx_error_t *mx_parse_exprstat(mx_parse_t *d, uint32_t value_reg, bool *produced)
     } else {
         error = mx_parse_suffixed(d, &e);
         if (error != NULL) {
-            return error;
+            return (mx_parse_stat_t) { .error = error };
         } else if (d->lex.tok.type == MX_LEX_TYPE_ASSIGN || d->lex.tok.type == MX_LEX_TYPE_COMMA) {
-            return mx_parse_restassign(d, &e);
+            return (mx_parse_stat_t) { .error = mx_parse_restassign(d, &e) };
         }
         bool is_call = e.kind == MX_PARSE_EXP_CALL;
         bool is_last = mx_parse_block_follow(d, true);
         if (is_call && (value_reg == UINT32_MAX || (!is_last && mx_parse_binop_prio(d->lex.tok.type).left == MX_PARSE_PRIO_NONE))) {
             mx_gen_call(d, &e, 0);
-            return NULL;
+            return (mx_parse_stat_t) {0};
         } else if (value_reg == UINT32_MAX) {
-            return mx_lex_error_near(&d->lex, "syntax error");
+            return (mx_parse_stat_t) { .error = mx_lex_error_near(&d->lex, "syntax error") };
         }
         error = mx_parse_binops(d, &e, MX_PARSE_PRIO_NONE);
     }
+    mx_parse_stat_t stat = (mx_parse_stat_t) { .error = error };
     if (error == NULL) {
         mx_gen_to_reg(d, &e, value_reg);
-        *produced = true;
+        stat.is_produced = true;
         if (!mx_parse_block_follow(d, true)) {
-            error = mx_lex_error_near(&d->lex, "syntax error");
+            stat.error = mx_lex_error_near(&d->lex, "syntax error");
         }
     }
-    return error;
+    return stat;
 }
 
-mx_error_t *mx_parse_attrib(mx_parse_t *d, bool *is_const, bool *is_close) {
+mx_parse_attr_t mx_parse_attrib(mx_parse_t *d, bool is_const, bool is_close) {
+    mx_parse_attr_t attr = (mx_parse_attr_t) { .is_const = is_const, .is_close = is_close };
     mx_lex_check_t lt = mx_lex_check(&d->lex, MX_LEX_TYPE_LT);
-    if (lt.error != NULL || !lt.is_match) {
-        return lt.error;
+    if (lt.error != NULL) {
+        attr.error = lt.error;
+    } else if (lt.is_match) {
+        mx_lex_name_t name = mx_parse_field_name(d);
+        mx_error_t *error = name.error;
+        if (error == NULL) {
+            error = mx_lex_expect(&d->lex, MX_LEX_TYPE_GT);
+        }
+        if (error != NULL) {
+            attr.error = error;
+        } else if (strcmp(name.name, "const") == 0) {
+            attr.is_const = true;
+            attr.is_close = false;
+        } else if (strcmp(name.name, "close") == 0) {
+            attr.is_const = true;
+            attr.is_close = true;
+        } else {
+            attr.error = mx_parse_semerror(d, "unknown attribute '%s'", name.name);
+        }
     }
-    const char *name;
-    mx_error_t *error = mx_parse_field_name(d, &name);
-    if (error == NULL) {
-        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_GT);
-    }
-    if (error != NULL) {
-        return error;
-    } else if (strcmp(name, "const") == 0) {
-        *is_const = true;
-        *is_close = false;
-        return NULL;
-    } else if (strcmp(name, "close") == 0) {
-        *is_const = true;
-        *is_close = true;
-        return NULL;
-    } else {
-        return mx_parse_semerror(d, "unknown attribute '%s'", name);
-    }
+    return attr;
 }
 
 mx_error_t *mx_parse_localfunc(mx_parse_t *d, uint32_t start) {
-    const char *name;
-    mx_error_t *error = mx_parse_field_name(d, &name);
+    mx_lex_name_t got = mx_parse_field_name(d);
+    mx_error_t *error = got.error;
     if (error != NULL) {
         return error;
     }
+    const char *name = got.name;
     uint32_t reg = mx_gen_reg(d);
     error = mx_parse_var_new(d, name, reg, false, false, start);
     mx_parse_exp_t b;
@@ -1686,20 +1687,24 @@ mx_error_t *mx_parse_localstat(mx_parse_t *d) {
     bool consts[200];
     bool closes[200];
     uint32_t nvars = 0;
-    bool def_const = false;
-    bool def_close = false;
     uint32_t nclose = 0;
-    mx_error_t *error = mx_parse_attrib(d, &def_const, &def_close);
+    mx_parse_attr_t def = mx_parse_attrib(d, false, false);
+    mx_error_t *error = def.error;
     bool is_more = error == NULL;
     while (is_more) {
         if (nvars >= 200) {
             return mx_parse_limit(d, 200, "local variables");
         }
-        error = mx_parse_field_name(d, &names[nvars]);
-        consts[nvars] = def_const;
-        closes[nvars] = def_close;
+        mx_lex_name_t got = mx_parse_field_name(d);
+        error = got.error;
+        names[nvars] = got.name;
+        consts[nvars] = def.is_const;
+        closes[nvars] = def.is_close;
         if (error == NULL) {
-            error = mx_parse_attrib(d, &consts[nvars], &closes[nvars]);
+            mx_parse_attr_t attr = mx_parse_attrib(d, consts[nvars], closes[nvars]);
+            error = attr.error;
+            consts[nvars] = attr.is_const;
+            closes[nvars] = attr.is_close;
         }
         if (error == NULL && closes[nvars]) {
             nclose += 1;
@@ -1724,7 +1729,9 @@ mx_error_t *mx_parse_localstat(mx_parse_t *d) {
     mx_lex_check_t assign = mx_lex_check(&d->lex, MX_LEX_TYPE_ASSIGN);
     error = assign.error;
     if (error == NULL && assign.is_match) {
-        error = mx_parse_explist(d, &e, &nexps);
+        mx_parse_counted_t list = mx_parse_explist(d, &e);
+        error = list.error;
+        nexps = list.count;
     }
     if (error != NULL) {
         return error;
@@ -2084,7 +2091,9 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
             error = mx_parse_limit(d, 200, "local variables");
         }
         if (error == NULL) {
-            error = mx_parse_field_name(d, &names[nnames]);
+            mx_lex_name_t got = mx_parse_field_name(d);
+            error = got.error;
+            names[nnames] = got.name;
             nnames += 1;
         }
     }
@@ -2093,9 +2102,11 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     }
     uint32_t base = d->fn->free_reg;
     mx_parse_exp_t e;
-    uint32_t nexps;
+    uint32_t nexps = 0;
     if (error == NULL) {
-        error = mx_parse_explist(d, &e, &nexps);
+        mx_parse_counted_t list = mx_parse_explist(d, &e);
+        error = list.error;
+        nexps = list.count;
     }
     if (error == NULL) {
         error = mx_lex_expect(&d->lex, MX_LEX_TYPE_DO);
@@ -2174,7 +2185,9 @@ mx_error_t *mx_parse_forstat(mx_parse_t *d, uint32_t start) {
     mx_error_t *error = mx_lex_next(&d->lex);
     const char *name = NULL;
     if (error == NULL) {
-        error = mx_parse_field_name(d, &name);
+        mx_lex_name_t got = mx_parse_field_name(d);
+        error = got.error;
+        name = got.name;
     }
     if (error == NULL) {
         if (d->lex.tok.type == MX_LEX_TYPE_ASSIGN) {
@@ -2200,7 +2213,9 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
     const char *name = NULL;
     mx_parse_exp_t v;
     if (error == NULL) {
-        error = mx_parse_field_name(d, &name);
+        mx_lex_name_t got = mx_parse_field_name(d);
+        error = got.error;
+        name = got.name;
     }
     if (error == NULL) {
         error = mx_parse_name_exp(d, name, at, &v);
@@ -2210,9 +2225,10 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
         is_method = d->lex.tok.type == MX_LEX_TYPE_COLON;
         error = mx_lex_next(&d->lex);
         at = d->lex.tok.start;
-        const char *field;
+        mx_lex_name_t field = (mx_lex_name_t) {0};
         if (error == NULL) {
-            error = mx_parse_field_name(d, &field);
+            field = mx_parse_field_name(d);
+            error = field.error;
         }
         if (error == NULL) {
             mx_varhint_t kind;
@@ -2221,7 +2237,7 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
             } else {
                 kind = MX_VARHINT_FIELD;
             }
-            mx_parse_indexed(d, &v, mx_gen_lit(mx_obj_intern(d->vm, field)), mx_gen_varname(d, field, kind), at);
+            mx_parse_indexed(d, &v, mx_gen_lit(mx_obj_intern(d->vm, field.name)), mx_gen_varname(d, field.name, kind), at);
         }
     }
     if (error == NULL) {
@@ -2238,14 +2254,14 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
 }
 
 mx_error_t *mx_parse_labelstat(mx_parse_t *d, uint32_t start) {
-    const char *name;
-    mx_error_t *error = mx_parse_field_name(d, &name);
+    mx_lex_name_t got = mx_parse_field_name(d);
+    const char *name = got.name;
+    mx_error_t *error = got.error;
     if (error == NULL) {
         error = mx_lex_expect(&d->lex, MX_LEX_TYPE_LABEL);
     }
     while (error == NULL && (d->lex.tok.type == MX_LEX_TYPE_SEMI || d->lex.tok.type == MX_LEX_TYPE_LABEL)) {
-        bool produced = false;
-        error = mx_parse_statement(d, UINT32_MAX, &produced);
+        error = mx_parse_statement(d, UINT32_MAX).error;
     }
     if (error != NULL) {
         return error;
@@ -2309,12 +2325,11 @@ mx_error_t *mx_parse_breakstat(mx_parse_t *d, uint32_t start) {
 }
 
 mx_error_t *mx_parse_gotostat(mx_parse_t *d, uint32_t start) {
-    const char *name;
-    mx_error_t *error = mx_parse_field_name(d, &name);
-    if (error == NULL) {
-        mx_parse_goto_push(d, name, start);
+    mx_lex_name_t got = mx_parse_field_name(d);
+    if (got.error == NULL) {
+        mx_parse_goto_push(d, got.name, start);
     }
-    return error;
+    return got.error;
 }
 
 mx_error_t *mx_parse_checkglobal(mx_parse_t *d, mx_parse_exp_t *target, const char *name, uint32_t at) {
@@ -2324,13 +2339,12 @@ mx_error_t *mx_parse_checkglobal(mx_parse_t *d, mx_parse_exp_t *target, const ch
     return NULL;
 }
 
-mx_error_t *mx_parse_global_attrib(mx_parse_t *d, bool *is_const) {
-    bool is_close = false;
-    mx_error_t *error = mx_parse_attrib(d, is_const, &is_close);
-    if (error == NULL && is_close) {
-        error = mx_parse_semerror(d, "global variables cannot be to-be-closed");
+mx_parse_attr_t mx_parse_global_attrib(mx_parse_t *d, bool is_const) {
+    mx_parse_attr_t attr = mx_parse_attrib(d, is_const, false);
+    if (attr.error == NULL && attr.is_close) {
+        attr.error = mx_parse_semerror(d, "global variables cannot be to-be-closed");
     }
-    return error;
+    return attr;
 }
 
 mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
@@ -2339,12 +2353,14 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
         return error;
     }
     if (d->lex.tok.type == MX_LEX_TYPE_FUNCTION) {
-        const char *name;
+        mx_lex_name_t got = (mx_lex_name_t) {0};
         error = mx_lex_next(&d->lex);
         uint32_t at = d->lex.tok.start;
         if (error == NULL) {
-            error = mx_parse_field_name(d, &name);
+            got = mx_parse_field_name(d);
+            error = got.error;
         }
+        const char *name = got.name;
         if (error == NULL) {
             error = mx_parse_var_global(d, name, false);
         }
@@ -2364,10 +2380,10 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
         }
         return error;
     }
-    bool def_const = false;
-    error = mx_parse_global_attrib(d, &def_const);
-    if (error != NULL) {
-        return error;
+    mx_parse_attr_t def = mx_parse_global_attrib(d, false);
+    bool def_const = def.is_const;
+    if (def.error != NULL) {
+        return def.error;
     }
     mx_lex_check_t star = mx_lex_check(&d->lex, MX_LEX_TYPE_STAR);
     if (star.error != NULL) {
@@ -2383,10 +2399,14 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
         if (nnames >= 200) {
             return mx_parse_limit(d, 200, "global variables");
         }
+        mx_lex_name_t got = mx_parse_field_name(d);
+        error = got.error;
+        names[nnames] = got.name;
         consts[nnames] = def_const;
-        error = mx_parse_field_name(d, &names[nnames]);
         if (error == NULL) {
-            error = mx_parse_global_attrib(d, &consts[nnames]);
+            mx_parse_attr_t attr = mx_parse_global_attrib(d, consts[nnames]);
+            error = attr.error;
+            consts[nnames] = attr.is_const;
         }
         nnames += 1;
         if (error == NULL) {
@@ -2409,14 +2429,15 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
         }
         uint32_t base = d->fn->free_reg;
         mx_parse_exp_t e;
-        uint32_t nexps;
+        mx_parse_counted_t list = (mx_parse_counted_t) {0};
         if (error == NULL) {
-            error = mx_parse_explist(d, &e, &nexps);
+            list = mx_parse_explist(d, &e);
+            error = list.error;
         }
         if (error != NULL) {
             return error;
         }
-        mx_parse_adjust(d, base, nnames, nexps, &e);
+        mx_parse_adjust(d, base, nnames, list.count, &e);
         for (uint32_t i = nnames; i > 0 && error == NULL; i--) {
             error = mx_parse_checkglobal(d, &targets[i - 1], names[i - 1], start);
             mx_parse_exp_t value = mx_gen_exp_arg(mx_gen_reg_arg(base + i - 1), start);
@@ -2429,22 +2450,21 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
     return error;
 }
 
-mx_error_t *mx_parse_statement(mx_parse_t *d, uint32_t value_reg, bool *produced) {
+mx_parse_stat_t mx_parse_statement(mx_parse_t *d, uint32_t value_reg) {
     mx_error_t *error = mx_parse_depth_enter(d);
     if (error != NULL) {
-        return error;
+        return (mx_parse_stat_t) { .error = error };
     }
     mx_arena_mark_t mark = mx_scratch_mark(d->vm);
     uint32_t start = d->lex.tok.start;
+    bool is_produced = false;
     switch (d->lex.tok.type) {
         case MX_LEX_TYPE_SEMI: {
             error = mx_lex_next(&d->lex);
             break;
         }
         case MX_LEX_TYPE_IF: {
-            if (value_reg != UINT32_MAX) {
-                *produced = true;
-            }
+            is_produced = value_reg != UINT32_MAX;
             error = mx_parse_ifstat(d, value_reg, start);
             break;
         }
@@ -2454,7 +2474,7 @@ mx_error_t *mx_parse_statement(mx_parse_t *d, uint32_t value_reg, bool *produced
         }
         case MX_LEX_TYPE_DO: {
             if (value_reg != UINT32_MAX) {
-                *produced = true;
+                is_produced = true;
                 error = mx_parse_value_do(d, value_reg);
             } else {
                 error = mx_lex_next(&d->lex);
@@ -2520,7 +2540,9 @@ mx_error_t *mx_parse_statement(mx_parse_t *d, uint32_t value_reg, bool *produced
             if (mx_lex_is_global(&d->lex)) {
                 error = mx_parse_globalstat(d, start);
             } else {
-                error = mx_parse_exprstat(d, value_reg, produced);
+                mx_parse_stat_t got = mx_parse_exprstat(d, value_reg);
+                error = got.error;
+                is_produced = got.is_produced;
             }
             break;
         }
@@ -2528,7 +2550,7 @@ mx_error_t *mx_parse_statement(mx_parse_t *d, uint32_t value_reg, bool *produced
     d->fn->free_reg = mx_gen_nactive_regs(d);
     mx_scratch_release(d->vm, mark);
     mx_parse_depth_exit(d);
-    return error;
+    return (mx_parse_stat_t) { .error = error, .is_produced = is_produced };
 }
 
 mx_error_t *mx_parse_statlist(mx_parse_t *d, uint32_t value_reg) {
@@ -2537,13 +2559,12 @@ mx_error_t *mx_parse_statlist(mx_parse_t *d, uint32_t value_reg) {
     }
     while (!mx_parse_block_follow(d, true)) {
         bool is_return = d->lex.tok.type == MX_LEX_TYPE_RETURN;
-        bool produced = false;
-        mx_error_t *error = mx_parse_statement(d, value_reg, &produced);
-        if (error != NULL) {
-            return error;
+        mx_parse_stat_t stat = mx_parse_statement(d, value_reg);
+        if (stat.error != NULL) {
+            return stat.error;
         } else if (is_return) {
             return NULL;
-        } else if (value_reg != UINT32_MAX && !produced && mx_parse_block_follow(d, true) && d->fn->cur != NULL) {
+        } else if (value_reg != UINT32_MAX && !stat.is_produced && mx_parse_block_follow(d, true) && d->fn->cur != NULL) {
             mx_gen_move(d, value_reg, mx_gen_lit(mx_obj_of_nil()));
         }
     }
@@ -2555,7 +2576,7 @@ void mx_parse_init(mx_parse_t *d, mx_t *vm, const mx_source_t *source, const cha
         .vm = vm,
         .source = source,
     };
-    mx_lex_init(&d->lex, vm, source, src);
+    d->lex = mx_lex_init(vm, source, src);
     d->env_name = mx_scratch_intern(vm, "_ENV");
     d->break_name = mx_scratch_intern(vm, "break");
     d->self_name = mx_scratch_intern(vm, "self");

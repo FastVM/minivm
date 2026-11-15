@@ -20,10 +20,6 @@ mx_obj_upval_t *mx_obj_upval_new_closed(mx_t *vm, mx_obj_t value) {
     mx_obj_upval_t *uv = mx_gc_alloc(vm, sizeof(mx_obj_upval_t));
     *uv = (mx_obj_upval_t) {
         .head = (mx_obj_head_t) { .kind = vm->kinds.upval },
-        .at = 0,
-        .thread = NULL,
-        .next = NULL,
-        .kind_at = 0,
         .value = value,
     };
     return uv;
@@ -124,11 +120,12 @@ mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len) {
 void mx_intern_remove(mx_t *vm, mx_str_t *buf) {
     uint32_t mask = vm->interns.cap - 1;
     uint32_t i = buf->hash & mask;
-    for (uint32_t j = 0; j < vm->interns.young.len; j++) {
+    bool in_young = false;
+    for (uint32_t j = 0; j < vm->interns.young.len && !in_young; j++) {
         if (vm->interns.young.ptr[j] == buf) {
             vm->interns.young.ptr[j] = vm->interns.young.ptr[vm->interns.young.len - 1];
             vm->interns.young.len -= 1;
-            break;
+            in_young = true;
         }
     }
     bool removed = false;
