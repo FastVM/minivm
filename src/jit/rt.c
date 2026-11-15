@@ -376,6 +376,25 @@ mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uintptr_t *ip, mx_ver
     return (mx_jit_exit_t) { .ip = NULL, .base = after };
 }
 
+mx_jit_exit_t mx_jit_rt_return_vals(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals) {
+    uint32_t n = vm->rets.len;
+    uintptr_t link = base[-2].bits;
+    const mx_resume_t *up = (const mx_resume_t *)base[-1].bits;
+    if (!vm->is_hooked && mx_link_tag(link) == MX_LINK_LUA && up->kind == MX_RESUME_VALUES && (up->want <= MX_JIT_WANT_MAX || up->want == MX_IR_WANT_MULTI)) {
+        mx_val_t *caller = vm->thread->slots + mx_link_caller(link) + 2;
+        if (up->want == MX_IR_WANT_MULTI) {
+            return (mx_jit_exit_t) { .ip = mx_jit_rt_multi(vm, up, vals, n), .base = caller };
+        }
+        return (mx_jit_exit_t) { .ip = mx_jit_rt_deliver_n(vm, caller, up, vals, n, true), .base = caller };
+    }
+    mx_vm_rets_set(vm, vals, n);
+    vm->jit.handoff = MX_JIT_HANDOFF_DELIVER;
+    vm->jit.hand_rec = rec;
+    vm->jit.hand_vals = vm->rets.vals;
+    vm->jit.hand_n = n;
+    return (mx_jit_exit_t) { .ip = NULL, .base = base };
+}
+
 mx_jit_exit_t mx_jit_rt_return(mx_t *vm, mx_val_t *base, const uintptr_t *ip, mx_hop_t hop) {
     uintptr_t link = base[-2].bits;
     const mx_resume_t *rec = (const mx_resume_t *)base[-1].bits;
@@ -438,17 +457,32 @@ mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_ver
     } else {
         total = n;
     }
-    uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
-    bool is_keyed = !is_spread;
-    if (is_spread && total == n + 1) {
-        key |= ((uintptr_t)vm->rets.vals[0].kind + 1) << 48;
-        is_keyed = true;
+    uintptr_t base_key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
+    bool is_rest_ok = block->func->nparams <= n + 4;
+    uintptr_t key;
+    if (!is_spread) {
+        key = base_key;
+    } else if (block->func->is_vararg && is_rest_ok) {
+        key = base_key | (MX_JIT_KEY_REST << 48);
+    } else if (total == n + 1) {
+        key = base_key | (((uintptr_t)vm->rets.vals[0].kind + 1) << 48);
+    } else if (is_rest_ok) {
+        key = base_key | (MX_JIT_KEY_REST << 48);
+    } else {
+        key = 0;
+    }
+    bool is_keyed = key != 0;
+    uintptr_t *found;
+    if (is_keyed) {
+        found = mx_run_cache_find(cache, key);
+    } else {
+        found = NULL;
     }
     uintptr_t *code;
-    if (is_keyed) {
-        code = mx_run_cache_find(cache, key);
-    } else {
+    if (found != NULL && (key >> 48) == MX_JIT_KEY_REST && !mx_run_rest_fits(found, n, &vm->rets)) {
         code = NULL;
+    } else {
+        code = found;
     }
     if (code == NULL) {
         mx_kind_t kinds[MX_IR_BRANCH_MAX_ARGS + 1];
@@ -533,15 +567,19 @@ mx_jit_exit_t mx_jit_rt_tailcall_lua(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx
         memcpy(tmp + n, vm->rets.vals, sizeof(mx_obj_t) * vm->rets.len);
     }
     uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
+    bool is_keyed = !is_spread || total == n + 1;
+    if (is_spread && total == n + 1) {
+        key |= ((uintptr_t)tmp[n].kind + 1) << 48;
+    }
     uintptr_t *code;
-    if (is_spread) {
-        code = NULL;
-    } else {
+    if (is_keyed) {
         code = mx_run_cache_find(cache, key);
+    } else {
+        code = NULL;
     }
     if (code == NULL) {
         code = mx_version_entry(vm, block, tmp, total)->code;
-        if (!is_spread) {
+        if (is_keyed) {
             mx_run_cache_put(vm, cache, key, (uintptr_t)code);
         }
     }
@@ -606,6 +644,15 @@ bool mx_jit_rt_unpack(mx_t *vm, mx_val_t *base, uintptr_t *ip) {
     return mx_run_op_unpack(vm, base, ip);
 }
 
+void mx_jit_rt_head_miss(mx_t *vm, mx_version_t *rb) {
+    rb->misses += 1;
+    if (rb->misses >= MX_JIT_MISS_RECOMPILE && !rb->has_head_miss) {
+        rb->misses = 0;
+        rb->has_head_miss = true;
+        mx_jit_recompile(vm, rb);
+    }
+}
+
 uintptr_t *mx_jit_rt_deliver_n(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t got, bool is_resumed) {
     uint32_t want = rec->want;
     mx_kind_t kinds[MX_JIT_WANT_MAX];
@@ -653,7 +700,7 @@ uintptr_t *mx_jit_rt_found(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, mx_
         mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)code);
     }
     base[rec->out] = got.value.val;
-    if (first->is_loop && first->recompiles < MX_JIT_RECOMPILE_MAX) {
+    if (first->recompiles < MX_JIT_RECOMPILE_MAX) {
         first->misses += 1;
         if (first->misses >= MX_JIT_MISS_RECOMPILE) {
             first->misses = 0;
@@ -742,7 +789,10 @@ uintptr_t *mx_jit_rt_link(mx_t *vm, uintptr_t *word, uint32_t site, uint32_t inf
         } else {
             mx_x64_patch(vm->jit.mem + site, to);
         }
-        if ((info & MX_JIT_EDGE_SIDE) != 0 && first->is_loop && first->recompiles < MX_JIT_RECOMPILE_MAX) {
+        bool is_ahead = target->block->func == first->block->func && target->block->id > first->block->id;
+        bool is_side = (info & MX_JIT_EDGE_SIDE) != 0 && first->is_loop;
+        bool is_closing = is_ahead && mx_jit_reaches(target->block, first->block, 10);
+        if ((is_side || is_closing) && first->recompiles < MX_JIT_RECOMPILE_MAX / 2) {
             mx_jit_recompile(vm, first);
         }
     }

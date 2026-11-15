@@ -329,8 +329,9 @@ int32_t mx_table_hash_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t raw, 
         tbl->entries = mx_table_entries_new(vm, tbl->size);
         mx_gc_note_final_owned(&tbl->head);
     }
-    mx_gc_write_barrier(vm, tbl, value);
-    mx_gc_write_barrier(vm, tbl, key);
+    if (mx_gc_kind_is_ref(vm, key.kind) || mx_gc_kind_is_ref(vm, value.kind)) {
+        mx_gc_write_barrier(vm, tbl, value);
+    }
     size_t len = mx_table_hash_cap(tbl);
     uint32_t hash;
     if (key.kind == MX_KIND_STRING && !((mx_str_t *)mx_ref_obj(key.val.ref))->is_rope && ((mx_str_t *)mx_ref_obj(key.val.ref))->hash != 0) {

@@ -137,9 +137,7 @@ MX_RUN_OP void mx_run_op_concat_is(mx_t *vm, mx_val_t *base, const uintptr_t *ip
 }
 
 MX_RUN_OP void mx_run_op_tostr_i64(mx_t *vm, mx_val_t *base, const uintptr_t *ip) {
-    mx_str_t *out = mx_str_new_gc(vm);
-    mx_str_append_int(out, base[ip[2]].i64);
-    base[ip[1]] = mx_val_ref(mx_ref_pin(out));
+    base[ip[1]] = mx_val_ref(mx_ref_pin(mx_str_of_int(vm, base[ip[2]].i64)));
 }
 
 MX_RUN_OP void mx_run_op_tostr_f64(mx_t *vm, mx_val_t *base, const uintptr_t *ip) {

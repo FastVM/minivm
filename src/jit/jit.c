@@ -57,6 +57,9 @@ mx_jit_layout_t mx_jit_layout(void) {
     h.is_old = true;
     h.is_black = true;
     mx_jit_bit_t head_barrier = mx_jit_probe(&h, sizeof(h));
+    memset(&h, 0, sizeof(h));
+    h.is_black = true;
+    mx_jit_bit_t head_black = mx_jit_probe(&h, sizeof(h));
     mx_resume_t r;
     memset(&r, 0, sizeof(r));
     r.has_cell_out = true;
@@ -90,6 +93,7 @@ mx_jit_layout_t mx_jit_layout(void) {
         .table_size = table_size,
         .table_int_hash = table_int_hash,
         .head_barrier = head_barrier,
+        .head_black = head_black,
         .rec_cell_out = rec_cell_out,
         .str_rope = str_rope,
         .str_interned = str_interned,
@@ -119,6 +123,147 @@ void mx_jit_stub_probe(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_load32(a, MX_X64_R8, MX_X64_RDX, (int32_t)offsetof(mx_str_t, hash));
     mx_x64_test_rr(a, MX_X64_R8, MX_X64_R8);
     uint8_t *no_hash = mx_jit_label(a, MX_X64_CC_E);
+    uint8_t *hashed = a->p;
+    mx_x64_movzx8(a, MX_X64_RCX, MX_X64_RAX, (int32_t)layout->table_size.off);
+    mx_x64_and32_ri(a, MX_X64_RCX, layout->table_size.mask);
+    mx_x64_mov_ri(a, MX_X64_R9, MX_TABLE_HASH_MIN_CAP);
+    mx_x64_shl32_cl(a, MX_X64_R9);
+    mx_x64_load(a, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
+    mx_x64_test_rr(a, MX_X64_RAX, MX_X64_RAX);
+    uint8_t *empty = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_lea32(a, MX_X64_R10, MX_X64_R9, -1);
+    mx_x64_alu_rr(a, MX_X64_ALU_AND, MX_X64_R10, MX_X64_R8);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R10);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
+    mx_x64_lea_x(a, MX_X64_R10, MX_X64_RAX, MX_X64_R10, 0);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R9);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R9);
+    mx_x64_lea_x(a, MX_X64_R9, MX_X64_RAX, MX_X64_RCX, 0);
+    uint8_t *loop = a->p;
+    mx_x64_cmp16_mi(a, MX_X64_R10, key_kind_at, MX_KIND_STRING);
+    uint8_t *not_str = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_cmp_mr(a, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RDX);
+    uint8_t *found = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_cmp32_rm(a, MX_X64_R8, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, hash));
+    uint8_t *same_hash = mx_jit_label(a, MX_X64_CC_E);
+    uint8_t *next = a->p;
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_R10, (int32_t)sizeof(mx_table_entry_t));
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R10, MX_X64_R9);
+    uint8_t *inside = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_mov_rr(a, MX_X64_R10, MX_X64_RAX);
+    mx_x64_patch(inside, a->p);
+    mx_x64_alu_ri(a, MX_X64_ALU_SUB, MX_X64_RCX, 3);
+    mx_x64_jcc(a, MX_X64_CC_NE, loop);
+    uint8_t *wrapped = mx_jit_label_jmp(a);
+    mx_x64_patch(not_str, a->p);
+    mx_x64_cmp16_mi(a, MX_X64_R10, key_kind_at, MX_KIND_NIL);
+    mx_x64_jcc(a, MX_X64_CC_NE, next);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R10);
+    uint8_t *hole = mx_jit_label_jmp(a);
+    mx_x64_patch(wrapped, a->p);
+    mx_x64_patch(empty, a->p);
+    mx_x64_mov_ri(a, MX_X64_RCX, 0);
+    mx_x64_patch(hole, a->p);
+    mx_x64_mov_ri(a, MX_X64_RAX, 0);
+    uint8_t *done_absent = mx_jit_label_jmp(a);
+    mx_x64_patch(found, a->p);
+    uint8_t *hit = a->p;
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R10);
+    mx_x64_mov_ri(a, MX_X64_RAX, 1);
+    uint8_t *done_found = mx_jit_label_jmp(a);
+    mx_x64_patch(same_hash, a->p);
+    mx_x64_push(a, MX_X64_RAX);
+    mx_x64_push(a, MX_X64_RCX);
+    mx_x64_push(a, MX_X64_RSI);
+    mx_x64_push(a, MX_X64_RDI);
+    mx_x64_push(a, MX_X64_R11);
+    mx_x64_load(a, MX_X64_RSI, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, key));
+    mx_x64_test8_mi(a, MX_X64_RSI, (int32_t)layout->str_rope.off, layout->str_rope.mask);
+    uint8_t *unknown = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_load32(a, MX_X64_RCX, MX_X64_RSI, (int32_t)offsetof(mx_str_t, len));
+    mx_x64_cmp32_rm(a, MX_X64_RCX, MX_X64_RDX, (int32_t)offsetof(mx_str_t, len));
+    uint8_t *differ = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_load(a, MX_X64_RSI, MX_X64_RSI, (int32_t)offsetof(mx_str_t, buf));
+    mx_x64_load(a, MX_X64_RDI, MX_X64_RDX, (int32_t)offsetof(mx_str_t, buf));
+    uint8_t *bytes = a->p;
+    mx_x64_test_rr(a, MX_X64_RCX, MX_X64_RCX);
+    uint8_t *equal = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_movzx8(a, MX_X64_RAX, MX_X64_RSI, 0);
+    mx_x64_movzx8(a, MX_X64_R11, MX_X64_RDI, 0);
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_RAX, MX_X64_R11);
+    uint8_t *mismatch = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_RSI, 1);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_RDI, 1);
+    mx_x64_alu_ri(a, MX_X64_ALU_SUB, MX_X64_RCX, 1);
+    mx_x64_jmp(a, bytes);
+    mx_x64_patch(equal, a->p);
+    mx_x64_pop(a, MX_X64_R11);
+    mx_x64_pop(a, MX_X64_RDI);
+    mx_x64_pop(a, MX_X64_RSI);
+    mx_x64_pop(a, MX_X64_RCX);
+    mx_x64_pop(a, MX_X64_RAX);
+    mx_x64_jmp(a, hit);
+    mx_x64_patch(differ, a->p);
+    mx_x64_patch(mismatch, a->p);
+    mx_x64_pop(a, MX_X64_R11);
+    mx_x64_pop(a, MX_X64_RDI);
+    mx_x64_pop(a, MX_X64_RSI);
+    mx_x64_pop(a, MX_X64_RCX);
+    mx_x64_pop(a, MX_X64_RAX);
+    mx_x64_jmp(a, next);
+    mx_x64_patch(unknown, a->p);
+    mx_x64_pop(a, MX_X64_R11);
+    mx_x64_pop(a, MX_X64_RDI);
+    mx_x64_pop(a, MX_X64_RSI);
+    mx_x64_pop(a, MX_X64_RCX);
+    mx_x64_pop(a, MX_X64_RAX);
+    mx_x64_patch(rope, a->p);
+    mx_x64_mov_ri(a, MX_X64_RAX, 2);
+    uint8_t *done_unknown = mx_jit_label_jmp(a);
+    mx_x64_patch(no_hash, a->p);
+    mx_x64_mov_ri(a, MX_X64_R8, MX_VM_FNV_OFFSET);
+    mx_x64_load(a, MX_X64_R9, MX_X64_RDX, (int32_t)offsetof(mx_str_t, buf));
+    mx_x64_load32(a, MX_X64_R10, MX_X64_RDX, (int32_t)offsetof(mx_str_t, len));
+    uint8_t *fnv = a->p;
+    mx_x64_test_rr(a, MX_X64_R10, MX_X64_R10);
+    uint8_t *fnv_done = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_movzx8(a, MX_X64_RCX, MX_X64_R9, 0);
+    mx_x64_alu_rr(a, MX_X64_ALU_XOR, MX_X64_R8, MX_X64_RCX);
+    mx_x64_imul_rri(a, MX_X64_R8, MX_X64_R8, MX_VM_FNV_PRIME);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_R9, 1);
+    mx_x64_alu_ri(a, MX_X64_ALU_SUB, MX_X64_R10, 1);
+    mx_x64_jmp(a, fnv);
+    mx_x64_patch(fnv_done, a->p);
+    mx_x64_mov32_rr(a, MX_X64_R8, MX_X64_R8);
+    mx_x64_test_rr(a, MX_X64_R8, MX_X64_R8);
+    uint8_t *nonzero = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_mov_ri(a, MX_X64_R8, 1);
+    mx_x64_patch(nonzero, a->p);
+    mx_x64_store32(a, MX_X64_RDX, (int32_t)offsetof(mx_str_t, hash), MX_X64_R8);
+    mx_x64_jmp(a, hashed);
+    mx_x64_patch(done_unknown, a->p);
+    mx_x64_patch(done_absent, a->p);
+    mx_x64_patch(done_found, a->p);
+    mx_x64_pop(a, MX_X64_R10);
+    mx_x64_pop(a, MX_X64_R9);
+    mx_x64_pop(a, MX_X64_R8);
+    mx_x64_ret(a);
+}
+
+void mx_jit_stub_probe_int(mx_jit_t *jit, mx_x64_t *a) {
+    const mx_jit_layout_t *layout = &jit->layout;
+    int32_t key_kind_at = (int32_t)offsetof(mx_table_entry_t, key_kind);
+    jit->slots[MX_JIT_SLOT_PROBE_INT] = a->p;
+    mx_x64_push(a, MX_X64_R8);
+    mx_x64_push(a, MX_X64_R9);
+    mx_x64_push(a, MX_X64_R10);
+    mx_x64_mov_rr(a, MX_X64_R8, MX_X64_RDX);
+    mx_x64_mov_rr(a, MX_X64_RDX, MX_X64_R8);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHR, MX_X64_RDX, MX_TABLE_HASH_FOLD);
+    mx_x64_alu_rr(a, MX_X64_ALU_XOR, MX_X64_RDX, MX_X64_R8);
+    mx_x64_imul_rri(a, MX_X64_RDX, MX_X64_RDX, MX_TABLE_HASH_INT_MULT);
     mx_x64_movzx8(a, MX_X64_RCX, MX_X64_RAX, (int32_t)layout->table_size.off);
     mx_x64_and32_ri(a, MX_X64_RCX, layout->table_size.mask);
     mx_x64_mov_ri(a, MX_X64_R9, MX_TABLE_HASH_MIN_CAP);
@@ -127,48 +272,252 @@ void mx_jit_stub_probe(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_load(a, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
     mx_x64_test_rr(a, MX_X64_RAX, MX_X64_RAX);
     uint8_t *empty = mx_jit_label(a, MX_X64_CC_E);
-    mx_x64_mov32_rr(a, MX_X64_RCX, MX_X64_R8);
-    mx_x64_alu_rr(a, MX_X64_ALU_AND, MX_X64_RCX, MX_X64_R9);
+    mx_x64_alu_rr(a, MX_X64_ALU_AND, MX_X64_RDX, MX_X64_R9);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_RDX);
     uint8_t *loop = a->p;
     mx_x64_mov_rr(a, MX_X64_R10, MX_X64_RCX);
     mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_R10, 1);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
     mx_x64_lea_x(a, MX_X64_R10, MX_X64_RAX, MX_X64_R10, 0);
-    mx_x64_cmp16_mi(a, MX_X64_R10, key_kind_at, MX_KIND_STRING);
-    uint8_t *not_str = mx_jit_label(a, MX_X64_CC_NE);
-    mx_x64_cmp_mr(a, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RDX);
+    mx_x64_cmp16_mi(a, MX_X64_R10, key_kind_at, MX_KIND_INT);
+    uint8_t *not_int = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_cmp_mr(a, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, key), MX_X64_R8);
     uint8_t *found = mx_jit_label(a, MX_X64_CC_E);
-    mx_x64_cmp32_rm(a, MX_X64_R8, MX_X64_R10, (int32_t)offsetof(mx_table_entry_t, hash));
-    uint8_t *same_hash = mx_jit_label(a, MX_X64_CC_E);
     uint8_t *next = a->p;
     mx_x64_lea32(a, MX_X64_RCX, MX_X64_RCX, 1);
     mx_x64_alu_rr(a, MX_X64_ALU_AND, MX_X64_RCX, MX_X64_R9);
-    mx_x64_mov32_rr(a, MX_X64_R10, MX_X64_R8);
-    mx_x64_alu_rr(a, MX_X64_ALU_AND, MX_X64_R10, MX_X64_R9);
-    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R10, MX_X64_RCX);
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_RCX, MX_X64_RDX);
     mx_x64_jcc(a, MX_X64_CC_NE, loop);
     uint8_t *wrapped = mx_jit_label_jmp(a);
-    mx_x64_patch(not_str, a->p);
+    mx_x64_patch(not_int, a->p);
     mx_x64_cmp16_mi(a, MX_X64_R10, key_kind_at, MX_KIND_NIL);
     mx_x64_jcc(a, MX_X64_CC_NE, next);
     mx_x64_patch(wrapped, a->p);
     mx_x64_patch(empty, a->p);
     mx_x64_mov_ri(a, MX_X64_RAX, 0);
-    uint8_t *done_absent = mx_jit_label_jmp(a);
+    uint8_t *done = mx_jit_label_jmp(a);
     mx_x64_patch(found, a->p);
     mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R10);
     mx_x64_mov_ri(a, MX_X64_RAX, 1);
-    uint8_t *done_found = mx_jit_label_jmp(a);
-    mx_x64_patch(rope, a->p);
-    mx_x64_patch(no_hash, a->p);
-    mx_x64_patch(same_hash, a->p);
-    mx_x64_mov_ri(a, MX_X64_RAX, 2);
-    mx_x64_patch(done_absent, a->p);
-    mx_x64_patch(done_found, a->p);
+    mx_x64_patch(done, a->p);
     mx_x64_pop(a, MX_X64_R10);
     mx_x64_pop(a, MX_X64_R9);
     mx_x64_pop(a, MX_X64_R8);
     mx_x64_ret(a);
+}
+
+void mx_jit_copy_bytes(mx_x64_t *a) {
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_RCX, 8);
+    uint8_t *small = mx_jit_label(a, MX_X64_CC_B);
+    uint8_t *wide = a->p;
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_RCX, 8);
+    uint8_t *last = mx_jit_label(a, MX_X64_CC_BE);
+    mx_x64_load(a, MX_X64_R11, MX_X64_RSI, 0);
+    mx_x64_store(a, MX_X64_R10, 0, MX_X64_R11);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_RSI, 8);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_R10, 8);
+    mx_x64_alu_ri(a, MX_X64_ALU_SUB, MX_X64_RCX, 8);
+    mx_x64_jmp(a, wide);
+    mx_x64_patch(last, a->p);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RSI, MX_X64_RCX);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
+    mx_x64_load(a, MX_X64_R11, MX_X64_RSI, -8);
+    mx_x64_store(a, MX_X64_R10, -8, MX_X64_R11);
+    uint8_t *done_wide = mx_jit_label_jmp(a);
+    mx_x64_patch(small, a->p);
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_RCX, 4);
+    uint8_t *tiny = mx_jit_label(a, MX_X64_CC_B);
+    mx_x64_load32(a, MX_X64_R11, MX_X64_RSI, 0);
+    mx_x64_store32(a, MX_X64_R10, 0, MX_X64_R11);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RSI, MX_X64_RCX);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
+    mx_x64_load32(a, MX_X64_R11, MX_X64_RSI, -4);
+    mx_x64_store32(a, MX_X64_R10, -4, MX_X64_R11);
+    uint8_t *done_four = mx_jit_label_jmp(a);
+    mx_x64_patch(tiny, a->p);
+    mx_x64_test_rr(a, MX_X64_RCX, MX_X64_RCX);
+    uint8_t *empty = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_movzx8(a, MX_X64_R11, MX_X64_RSI, 0);
+    mx_x64_store8(a, MX_X64_R10, 0, MX_X64_R11);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RSI, MX_X64_RCX);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
+    mx_x64_movzx8(a, MX_X64_R11, MX_X64_RSI, -1);
+    mx_x64_store8(a, MX_X64_R10, -1, MX_X64_R11);
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_RCX, 3);
+    uint8_t *not_three = mx_jit_label(a, MX_X64_CC_NE);
+    mx_x64_movzx8(a, MX_X64_R11, MX_X64_RSI, -2);
+    mx_x64_store8(a, MX_X64_R10, -2, MX_X64_R11);
+    mx_x64_patch(not_three, a->p);
+    mx_x64_patch(empty, a->p);
+    mx_x64_patch(done_four, a->p);
+    mx_x64_patch(done_wide, a->p);
+}
+
+_Static_assert(offsetof(mx_str_t, len) % 8 == 0 && offsetof(mx_str_t, buf) == offsetof(mx_str_t, len) + 8 && offsetof(mx_str_t, hash) == offsetof(mx_str_t, buf) + 8, "string header words");
+_Static_assert(MX_STR_TAIL_HEADER % 8 == 0, "string tail alignment");
+_Static_assert(sizeof(mx_rep_cache_t) == 3 * sizeof(uint64_t), "rep cache entry is three words");
+
+void mx_jit_str_image(mx_x64_t *a, const mx_str_t *image) {
+    const uint8_t *bytes = (const uint8_t *)image;
+    for (size_t at = 0; at < MX_STR_TAIL_HEADER; at += 8) {
+        bool is_stored = at >= offsetof(mx_str_t, len) && at < offsetof(mx_str_t, hash);
+        uint64_t word = 0;
+        for (size_t b = 0; b < 8; b++) {
+            word |= (uint64_t)bytes[at + b] << (8 * b);
+        }
+        if (!is_stored && mx_jit_fits32(word)) {
+            mx_x64_store_i32(a, MX_X64_RDX, (int32_t)at, (int32_t)word);
+        } else if (!is_stored) {
+            mx_x64_mov_ri(a, MX_X64_RCX, word);
+            mx_x64_store(a, MX_X64_RDX, (int32_t)at, MX_X64_RCX);
+        }
+    }
+}
+
+void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
+    int32_t len_at = (int32_t)offsetof(mx_str_t, len);
+    int32_t buf_at = (int32_t)offsetof(mx_str_t, buf);
+    int32_t gc_at = (int32_t)offsetof(mx_gc_t, small);
+    int32_t cycle_at = (int32_t)offsetof(mx_gc_t, cycle);
+    int32_t head = (int32_t)MX_STR_TAIL_HEADER;
+    int32_t sso_bytes = (int32_t)((sizeof(mx_str_t) + 7) & ~(size_t)7);
+    mx_str_t tail;
+    memset(&tail, 0, sizeof(tail));
+    tail.head.kind = MX_KIND_STRING;
+    tail.is_gc = true;
+    tail.is_tail = true;
+    mx_str_t sso;
+    memset(&sso, 0, sizeof(sso));
+    sso.head.kind = MX_KIND_STRING;
+    sso.cap = MX_STR_SSO_CAP;
+    sso.is_gc = true;
+    sso.is_sso = true;
+    jit->slots[MX_JIT_SLOT_STRCAT] = a->p;
+    mx_x64_push(a, MX_X64_RSI);
+    mx_x64_push(a, MX_X64_RDI);
+    mx_x64_push(a, MX_X64_R8);
+    mx_x64_push(a, MX_X64_R10);
+    mx_x64_push(a, MX_X64_R11);
+    mx_x64_mov_rr(a, MX_X64_RSI, MX_X64_RAX);
+    mx_x64_mov_rr(a, MX_X64_RDI, MX_X64_RDX);
+    mx_x64_load32(a, MX_X64_R8, MX_X64_RSI, len_at);
+    mx_x64_load32(a, MX_X64_RCX, MX_X64_RDI, len_at);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R8, MX_X64_RCX);
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R8, MX_STR_SSO_CAP);
+    uint8_t *long_size = mx_jit_label(a, MX_X64_CC_AE);
+    mx_x64_mov_ri(a, MX_X64_R11, (uint64_t)sso_bytes);
+    uint8_t *sized = mx_jit_label_jmp(a);
+    mx_x64_patch(long_size, a->p);
+    mx_x64_lea(a, MX_X64_R11, MX_X64_R8, head + 1 + 7);
+    mx_x64_alu_ri(a, MX_X64_ALU_AND, MX_X64_R11, -8);
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R11, MX_GC_LINE_SIZE);
+    uint8_t *too_long = mx_jit_label(a, MX_X64_CC_A);
+    mx_x64_patch(sized, a->p);
+    mx_x64_load(a, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, gc));
+    mx_x64_load(a, MX_X64_RDX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, cursor));
+    mx_x64_test_rr(a, MX_X64_RDX, MX_X64_RDX);
+    uint8_t *no_bump = mx_jit_label(a, MX_X64_CC_E);
+    mx_x64_load(a, MX_X64_RCX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, limit));
+    mx_x64_alu_rr(a, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RDX);
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_RCX, MX_X64_R11);
+    uint8_t *no_room = mx_jit_label(a, MX_X64_CC_B);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_RDX);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R11);
+    mx_x64_store(a, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, cursor), MX_X64_RCX);
+    mx_x64_load(a, MX_X64_RCX, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, bytes_since_gc));
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R11);
+    mx_x64_store(a, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, bytes_since_gc), MX_X64_RCX);
+    mx_x64_cmp_mr(a, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, threshold), MX_X64_RCX);
+    uint8_t *not_due = mx_jit_label(a, MX_X64_CC_A);
+    mx_x64_store32_i(a, MX_X64_R12, (int32_t)offsetof(mx_t, gc_pending), 1);
+    mx_x64_alu8_mi(a, MX_X64_ALU_OR, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 1);
+    mx_x64_patch(not_due, a->p);
+    mx_x64_load(a, MX_X64_RCX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, block));
+    mx_x64_mov_rr(a, MX_X64_RAX, MX_X64_RDX);
+    mx_x64_alu_rr(a, MX_X64_ALU_SUB, MX_X64_RAX, MX_X64_RCX);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHR, MX_X64_RAX, 3);
+    mx_x64_bts_mr(a, MX_X64_RCX, (int32_t)offsetof(mx_gc_block_t, starts), MX_X64_RAX);
+    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R8, MX_STR_SSO_CAP);
+    uint8_t *long_image = mx_jit_label(a, MX_X64_CC_AE);
+    mx_jit_str_image(a, &sso);
+    uint8_t *imaged = mx_jit_label_jmp(a);
+    mx_x64_patch(long_image, a->p);
+    mx_jit_str_image(a, &tail);
+    mx_x64_lea32(a, MX_X64_RCX, MX_X64_R8, 1);
+    mx_x64_store32(a, MX_X64_RDX, (int32_t)offsetof(mx_str_t, cap), MX_X64_RCX);
+    mx_x64_patch(imaged, a->p);
+    mx_x64_store32(a, MX_X64_RDX, len_at, MX_X64_R8);
+    mx_x64_lea(a, MX_X64_R10, MX_X64_RDX, head);
+    mx_x64_store(a, MX_X64_RDX, buf_at, MX_X64_R10);
+    mx_x64_load32(a, MX_X64_RCX, MX_X64_RSI, len_at);
+    mx_x64_load(a, MX_X64_RSI, MX_X64_RSI, buf_at);
+    mx_jit_copy_bytes(a);
+    mx_x64_load32(a, MX_X64_RCX, MX_X64_RDI, len_at);
+    mx_x64_load(a, MX_X64_RSI, MX_X64_RDI, buf_at);
+    mx_jit_copy_bytes(a);
+    mx_x64_mov_ri(a, MX_X64_R11, 0);
+    mx_x64_store8(a, MX_X64_R10, 0, MX_X64_R11);
+    mx_x64_mov_rr(a, MX_X64_RAX, MX_X64_RDX);
+    uint8_t *done = mx_jit_label_jmp(a);
+    mx_x64_patch(too_long, a->p);
+    mx_x64_patch(no_bump, a->p);
+    mx_x64_patch(no_room, a->p);
+    mx_x64_mov_ri(a, MX_X64_RAX, 0);
+    mx_x64_patch(done, a->p);
+    mx_x64_pop(a, MX_X64_R11);
+    mx_x64_pop(a, MX_X64_R10);
+    mx_x64_pop(a, MX_X64_R8);
+    mx_x64_pop(a, MX_X64_RDI);
+    mx_x64_pop(a, MX_X64_RSI);
+    mx_x64_ret(a);
+}
+
+void mx_jit_int_str(mx_jit_cc_t *cc, mx_x64_reg_t d, mx_x64_reg_t v, uint8_t *stub) {
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_CMP, v, (int32_t)(sizeof(cc->vm->int_strs) / sizeof(cc->vm->int_strs[0])));
+    mx_x64_jcc(&cc->hot, MX_X64_CC_AE, stub);
+    mx_x64_load_x(&cc->hot, d, MX_X64_R12, v, (int32_t)offsetof(mx_t, int_strs));
+    mx_x64_test_rr(&cc->hot, d, d);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+}
+
+void mx_jit_concat(mx_jit_cc_t *cc, mx_hop_t hop) {
+    uintptr_t *ip = cc->ip;
+    const mx_jit_bit_t *rope = &cc->vm->jit.layout.str_rope;
+    uint32_t out = (uint32_t)ip[1];
+    if (MX_GC_STRESS) {
+        mx_jit_hop_call(cc, hop);
+        mx_jit_drop(cc, out);
+        return;
+    }
+    mx_x64_reg_t l = mx_jit_use_g(cc, (uint32_t)ip[2]);
+    mx_x64_reg_t r = mx_jit_use_g(cc, (uint32_t)ip[3]);
+    uint8_t *stub = mx_jit_slow_stub(cc, hop);
+    uint8_t *reload = cc->cold.p;
+    mx_x64_load(&cc->cold, MX_X64_RAX, MX_X64_RBX, mx_jit_disp(out));
+    uint8_t *back = mx_jit_label_jmp(&cc->cold);
+    mx_x64_patch(cc->slow_join, reload);
+    if (hop == MX_HOP_CONCAT_IS) {
+        mx_jit_int_str(cc, MX_X64_RAX, l, stub);
+    } else {
+        mx_x64_test8_mi(&cc->hot, l, (int32_t)rope->off, rope->mask);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    if (hop == MX_HOP_CONCAT_SI) {
+        mx_jit_int_str(cc, MX_X64_RDX, r, stub);
+    } else {
+        mx_x64_test8_mi(&cc->hot, r, (int32_t)rope->off, rope->mask);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RDX, r);
+    }
+    if (hop != MX_HOP_CONCAT_IS) {
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, l);
+    }
+    mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_STRCAT]);
+    mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+    mx_x64_patch(back, cc->hot.p);
+    mx_x64_reg_t d = mx_jit_def_g(cc, out);
+    mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
 }
 
 void mx_jit_stub_leave(mx_x64_t *a) {
@@ -385,7 +734,8 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_push(a, MX_X64_R8);
     mx_x64_push(a, MX_X64_R9);
     mx_x64_push(a, MX_X64_R10);
-    mx_x64_lea(a, MX_X64_RSI, MX_X64_RSP, 40);
+    mx_x64_push(a, MX_X64_R11);
+    mx_x64_lea(a, MX_X64_RSI, MX_X64_RSP, 48);
     mx_x64_test_rr(a, MX_X64_RCX, MX_X64_RCX);
     uint8_t *is_start = mx_jit_label(a, MX_X64_CC_E);
     mx_x64_cmp32_ri(a, MX_X64_RCX, MX_KIND_INT);
@@ -428,53 +778,56 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_load(a, MX_X64_R10, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
     mx_x64_test_rr(a, MX_X64_R10, MX_X64_R10);
     uint8_t *no_entries = mx_jit_label(a, MX_X64_CC_E);
+    int32_t entry_size = (int32_t)sizeof(mx_table_entry_t);
+    _Static_assert(sizeof(mx_table_entry_t) == 24, "next walks entries three words at a time");
     mx_x64_mov_rr(a, MX_X64_R9, MX_X64_RCX);
     mx_x64_movzx8(a, MX_X64_RCX, MX_X64_RAX, (int32_t)layout->table_size.off);
     mx_x64_and32_ri(a, MX_X64_RCX, layout->table_size.mask);
-    mx_x64_push(a, MX_X64_R11);
     mx_x64_mov_ri(a, MX_X64_R11, MX_TABLE_HASH_MIN_CAP);
     mx_x64_shl32_cl(a, MX_X64_R11);
     mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R8, MX_X64_R11);
-    mx_x64_pop(a, MX_X64_R11);
     uint8_t *big_hint = mx_jit_label(a, MX_X64_CC_A);
     mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R8);
     mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R8);
     mx_x64_lea_x(a, MX_X64_RCX, MX_X64_R10, MX_X64_RCX, 0);
-    mx_x64_cmp_mr(a, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key) - (int32_t)sizeof(mx_table_entry_t), MX_X64_RDX);
+    mx_x64_cmp_mr(a, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key) - entry_size, MX_X64_RDX);
     uint8_t *other_key = mx_jit_label(a, MX_X64_CC_NE);
-    mx_x64_movzx16(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind) - (int32_t)sizeof(mx_table_entry_t));
+    mx_x64_movzx16(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind) - entry_size);
     mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_RDX, MX_X64_R9);
     uint8_t *other_kind = mx_jit_label(a, MX_X64_CC_NE);
+    uint8_t *walk = mx_jit_label_jmp(a);
     mx_x64_patch(scan_hash, a->p);
     mx_x64_load(a, MX_X64_R10, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
     mx_x64_test_rr(a, MX_X64_R10, MX_X64_R10);
     uint8_t *no_entries2 = mx_jit_label(a, MX_X64_CC_E);
     mx_x64_movzx8(a, MX_X64_RCX, MX_X64_RAX, (int32_t)layout->table_size.off);
     mx_x64_and32_ri(a, MX_X64_RCX, layout->table_size.mask);
-    mx_x64_mov_ri(a, MX_X64_R9, MX_TABLE_HASH_MIN_CAP);
-    mx_x64_shl32_cl(a, MX_X64_R9);
+    mx_x64_mov_ri(a, MX_X64_R11, MX_TABLE_HASH_MIN_CAP);
+    mx_x64_shl32_cl(a, MX_X64_R11);
+    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R10);
+    mx_x64_patch(walk, a->p);
+    mx_x64_mov_rr(a, MX_X64_R9, MX_X64_R11);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_R9, 1);
+    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R9, MX_X64_R11);
+    mx_x64_lea_x(a, MX_X64_R9, MX_X64_R10, MX_X64_R9, 0);
     uint8_t *hash_loop = a->p;
-    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R8, MX_X64_R9);
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_RCX, MX_X64_R9);
     uint8_t *hash_done = mx_jit_label(a, MX_X64_CC_AE);
-    mx_x64_mov_rr(a, MX_X64_RCX, MX_X64_R8);
-    mx_x64_lea(a, MX_X64_R8, MX_X64_R8, 1);
-    mx_x64_mov_rr(a, MX_X64_RDX, MX_X64_RCX);
-    mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
-    mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_RDX);
-    mx_x64_lea_x(a, MX_X64_RCX, MX_X64_R10, MX_X64_RCX, 0);
     mx_x64_movzx16(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind));
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_RCX, entry_size);
+    mx_x64_alu_ri(a, MX_X64_ALU_ADD, MX_X64_R8, 1);
     mx_x64_test_rr(a, MX_X64_RDX, MX_X64_RDX);
     mx_x64_jcc(a, MX_X64_CC_E, hash_loop);
-    mx_x64_cmp16_mi(a, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), MX_KIND_NIL);
+    mx_x64_cmp16_mi(a, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind) - entry_size, MX_KIND_NIL);
     mx_x64_jcc(a, MX_X64_CC_E, hash_loop);
     mx_x64_store(a, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, hidden), MX_X64_R8);
     mx_x64_store(a, MX_X64_RSI, kind_at, MX_X64_RDX);
-    mx_x64_load(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key));
+    mx_x64_load(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key) - entry_size);
     mx_x64_store(a, MX_X64_RSI, val_at, MX_X64_RDX);
-    mx_x64_movzx16(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind));
+    mx_x64_movzx16(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind) - entry_size);
     mx_x64_store(a, MX_X64_RSI, (int32_t)sizeof(mx_obj_t) + kind_at, MX_X64_RDX);
-    mx_x64_load(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val));
+    mx_x64_load(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val) - entry_size);
     mx_x64_store(a, MX_X64_RSI, (int32_t)sizeof(mx_obj_t) + val_at, MX_X64_RDX);
     mx_x64_patch(done_array, a->p);
     mx_x64_mov_ri(a, MX_X64_RAX, 1);
@@ -484,10 +837,14 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_patch(big_hint, a->p);
     mx_x64_patch(other_key, a->p);
     mx_x64_patch(other_kind, a->p);
+    mx_x64_mov_ri(a, MX_X64_RAX, 0);
+    uint8_t *failed = mx_jit_label_jmp(a);
     mx_x64_patch(no_entries2, a->p);
     mx_x64_patch(hash_done, a->p);
-    mx_x64_mov_ri(a, MX_X64_RAX, 0);
+    mx_x64_mov_ri(a, MX_X64_RAX, 2);
+    mx_x64_patch(failed, a->p);
     mx_x64_patch(out, a->p);
+    mx_x64_pop(a, MX_X64_R11);
     mx_x64_pop(a, MX_X64_R10);
     mx_x64_pop(a, MX_X64_R9);
     mx_x64_pop(a, MX_X64_R8);
@@ -593,6 +950,8 @@ void mx_jit_stubs(mx_t *vm) {
     jit->slots[MX_JIT_SLOT_META_CMP] = (void *)mx_jit_rt_meta_cmp;
     jit->slots[MX_JIT_SLOT_CELL] = (void *)mx_jit_rt_cell;
     jit->slots[MX_JIT_SLOT_UNPACK] = (void *)mx_jit_rt_unpack;
+    jit->slots[MX_JIT_SLOT_HEAD_MISS] = (void *)mx_jit_rt_head_miss;
+    jit->slots[MX_JIT_SLOT_RETURN_VALS] = (void *)mx_jit_rt_return_vals;
     mx_x64_t a = { .p = jit->mem + sizeof(void *) * MX_JIT_SLOT_COUNT };
     uint8_t *enter = a.p;
     mx_x64_push(&a, MX_X64_RBX);
@@ -622,6 +981,8 @@ void mx_jit_stubs(mx_t *vm) {
     mx_x64_call_rip(&a, &jit->slots[MX_JIT_SLOT_LINK]);
     mx_x64_jmp_m(&a, MX_X64_RAX, 8);
     mx_jit_stub_probe(jit, &a);
+    mx_jit_stub_probe_int(jit, &a);
+    mx_jit_stub_strcat(jit, &a);
     mx_jit_stub_chain(jit, &a);
     mx_jit_stub_ret_ways(jit, &a);
     mx_jit_stub_deliver(jit, &a, 2);
@@ -637,7 +998,13 @@ void mx_jit_stubs(mx_t *vm) {
         mx_jit_stub_code(jit, &a, (mx_jit_slot_t)(MX_JIT_SLOT_T_GET_SK + i), (mx_jit_slot_t)(MX_JIT_SLOT_GET_SK + i), false);
     }
     jit->hot = a.p;
-    jit->cold = jit->mem + MX_JIT_COLD_OFFSET;
+    size_t nblank = (size_t)MX_TABLE_HASH_MIN_CAP << MX_JIT_BLANK_BITS;
+    mx_table_entry_t *blank = (mx_table_entry_t *)(void *)(jit->mem + MX_JIT_COLD_OFFSET);
+    for (size_t i = 0; i < nblank; i++) {
+        blank[i] = (mx_table_entry_t) { .key_kind = MX_KIND_INT };
+    }
+    jit->blank = (uint8_t *)blank;
+    jit->cold = jit->blank + sizeof(mx_table_entry_t) * nblank;
     mx_x64_t probe = { .p = jit->hot };
     mx_x64_cmp8_mi(&probe, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 0);
     mx_x64_jcc(&probe, MX_X64_CC_NE, jit->hot);
@@ -810,12 +1177,176 @@ uint32_t mx_jit_alloc_x(mx_jit_cc_t *cc) {
     return oldest;
 }
 
+uint8_t mx_jit_fact_of(const mx_jit_cc_t *cc, uint32_t abs) {
+    return mx_jit_find(cc->g, 16, MX_JIT_FACT | abs);
+}
+
+uint32_t mx_jit_boff_fact(uint32_t off) {
+    return MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT | off;
+}
+
+bool mx_jit_is_boff(uint32_t reg) {
+    uint32_t all = MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT;
+    return (reg & all) == all;
+}
+
+uint8_t mx_jit_use_boff(mx_jit_cc_t *cc) {
+    uint32_t key = mx_jit_boff_fact(cc->off);
+    uint8_t b = mx_jit_find(cc->g, 16, key);
+    if (b != MX_JIT_NONE) {
+        cc->age += 1;
+        cc->g[b].age = cc->age;
+        cc->g[b].is_pinned = true;
+        return b;
+    }
+    mx_x64_reg_t e = mx_jit_alloc_g(cc);
+    mx_jit_set(cc, &cc->g[e], key, false);
+    mx_jit_load_boff(cc, e);
+    return e;
+}
+
+void mx_jit_load_boff(mx_jit_cc_t *cc, mx_x64_reg_t e) {
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
+    mx_x64_mov_rr(&cc->hot, e, MX_X64_RBX);
+    mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, e, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
+    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, e, 3);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, e, 2);
+}
+
+uint32_t mx_jit_fact_owner(uint32_t reg) {
+    if ((reg & MX_JIT_FACT) == 0) {
+        return reg;
+    } else if (mx_jit_is_boff(reg)) {
+        return reg & ~(MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT);
+    } else if ((reg & MX_JIT_FACT_UPVAL) != 0) {
+        return (reg & ~(MX_JIT_FACT | MX_JIT_FACT_UPVAL)) >> 8;
+    } else {
+        return reg & ~(MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY);
+    }
+}
+
+void mx_jit_drop_arrays(mx_jit_cc_t *cc, uint32_t abs) {
+    uint32_t array = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & (array | MX_JIT_FACT_UPVAL)) == array && (mx_jit_fact_owner(cc->g[i].reg) == abs || cc->g[i].bits == abs)) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
+}
+
+uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint32_t index) {
+    uint8_t g = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | abs);
+    if (g != MX_JIT_NONE && cc->g[g].bits == index) {
+        return g;
+    }
+    return MX_JIT_NONE;
+}
+
+void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index) {
+    uint32_t key = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | abs;
+    uint8_t old = mx_jit_find(cc->g, 16, key);
+    if (old != MX_JIT_NONE) {
+        cc->g[old] = (mx_jit_cache_t) { .reg = 0 };
+    }
+    mx_x64_reg_t e = mx_jit_alloc_g(cc);
+    mx_jit_set(cc, &cc->g[e], key, false);
+    cc->g[e].bits = index;
+    mx_x64_mov_rr(&cc->hot, e, MX_X64_RAX);
+}
+
+uint8_t mx_jit_slot_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key) {
+    uint8_t g = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | abs);
+    if (g != MX_JIT_NONE && cc->g[g].bits == key) {
+        return g;
+    }
+    return MX_JIT_NONE;
+}
+
+void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key) {
+    uint32_t both = MX_JIT_FACT | MX_JIT_FACT_SLOT;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & (both | MX_JIT_FACT_UPVAL)) == both && (key == 0 || cc->g[i].bits == key)) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
+}
+
+void mx_jit_make_slot(mx_jit_cc_t *cc, uint32_t abs, uint64_t key, int32_t at) {
+    uint8_t old = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | abs);
+    if (old != MX_JIT_NONE) {
+        cc->g[old] = (mx_jit_cache_t) { .reg = 0 };
+    }
+    mx_x64_reg_t e = mx_jit_alloc_g(cc);
+    mx_jit_set(cc, &cc->g[e], MX_JIT_FACT | MX_JIT_FACT_SLOT | abs, false);
+    cc->g[e].bits = key;
+    mx_x64_lea(&cc->hot, e, MX_X64_RCX, at);
+}
+
+uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index) {
+    return MX_JIT_FACT | MX_JIT_FACT_UPVAL | (off << 8) | index;
+}
+
+void mx_jit_drop_facts(mx_jit_cc_t *cc) {
+    cc->nseen = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
+}
+
+void mx_jit_drop_upvals(mx_jit_cc_t *cc) {
+    uint32_t both = MX_JIT_FACT | MX_JIT_FACT_UPVAL;
+    cc->nseen = 0;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & both) == both && !mx_jit_is_boff(cc->g[i].reg)) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
+}
+
+void mx_jit_make_fact(mx_jit_cc_t *cc, mx_x64_reg_t t, uint32_t abs, uint32_t size) {
+    mx_x64_reg_t e = mx_jit_alloc_g(cc);
+    mx_jit_set(cc, &cc->g[e], MX_JIT_FACT | abs, false);
+    cc->g[e].bits = size;
+    mx_x64_load(&cc->hot, e, t, (int32_t)offsetof(mx_obj_table_t, entries));
+}
+
+void mx_jit_check_size(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t t, uint32_t size, uint8_t *miss) {
+    const mx_jit_bit_t *bit = &cc->vm->jit.layout.table_size;
+    mx_x64_movzx8(a, MX_X64_RAX, t, (int32_t)bit->off);
+    mx_x64_and32_ri(a, MX_X64_RAX, bit->mask);
+    mx_x64_cmp32_ri(a, MX_X64_RAX, (int32_t)size);
+    mx_x64_jcc(a, MX_X64_CC_B, miss);
+}
+
+void mx_jit_exit_at(mx_jit_cc_t *cc, mx_x64_t *a, const uintptr_t *ip) {
+    mx_x64_mov_ri(a, MX_X64_RAX, (uint64_t)(ip - cc->code));
+    if (cc->tail != NULL) {
+        mx_x64_jmp(a, cc->tail);
+    } else {
+        mx_jit_tail_code(cc, a);
+    }
+}
+
 void mx_jit_drop(mx_jit_cc_t *cc, uint32_t reg) {
+    if (cc->fresh == cc->off + reg) {
+        cc->fresh = UINT32_MAX;
+    }
     uint8_t g = mx_jit_find_g(cc, reg);
     if (g != MX_JIT_NONE) {
         cc->g[g].is_used = false;
         cc->g[g].is_dirty = false;
     }
+    uint8_t fact = mx_jit_fact_of(cc, cc->off + reg);
+    if (fact != MX_JIT_NONE) {
+        cc->g[fact] = (mx_jit_cache_t) { .reg = 0 };
+    }
+    uint8_t slot = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | (cc->off + reg));
+    if (slot != MX_JIT_NONE) {
+        cc->g[slot] = (mx_jit_cache_t) { .reg = 0 };
+    }
+    mx_jit_drop_arrays(cc, cc->off + reg);
     uint8_t x = mx_jit_find_x(cc, reg);
     if (x != MX_JIT_NONE) {
         cc->x[x].is_used = false;
@@ -833,6 +1364,7 @@ void mx_jit_drop_all(mx_jit_cc_t *cc) {
 }
 
 void mx_jit_drop_caller_saved(mx_jit_cc_t *cc) {
+    mx_jit_drop_facts(cc);
     for (uint32_t i = 0; i < 16; i++) {
         if (mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
             cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
@@ -974,9 +1506,14 @@ const mx_jit_label_t *mx_jit_label_of(const mx_jit_cc_t *cc, const uintptr_t *co
         if (label->code == code && label->chain == cc->chain) {
             bool is_same = true;
             for (uint32_t h = 0; h < label->nhome && is_same; h++) {
-                if (label->homes[h].is_const) {
-                    uint8_t g = mx_jit_find(cc->g, 16, label->homes[h].reg);
-                    is_same = g != MX_JIT_NONE && cc->g[g].is_const && cc->g[g].bits == label->homes[h].bits;
+                const mx_jit_home_t *home = &label->homes[h];
+                uint8_t g = mx_jit_find(cc->g, 16, home->reg);
+                if (home->is_const) {
+                    is_same = g != MX_JIT_NONE && cc->g[g].is_const && cc->g[g].bits == home->bits;
+                } else if ((home->reg & (MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT)) != 0) {
+                    is_same = g != MX_JIT_NONE && cc->g[g].bits == home->bits;
+                } else if ((home->reg & MX_JIT_FACT) != 0) {
+                    is_same = g != MX_JIT_NONE && cc->g[g].bits >= home->bits;
                 }
             }
             if (is_same) {
@@ -994,14 +1531,26 @@ bool mx_jit_can_stitch(const mx_jit_cc_t *cc, const uintptr_t *code) {
         return true;
     }
     const mx_version_t *target = (const mx_version_t *)code[-1];
-    if (target->is_hooked || target->block->func != cc->rb->block->func || target->block->id <= cc->rb->block->id) {
+    if (target->is_hooked || target->block->func != cc->rb->block->func) {
         return false;
+    } else if (target->block->id <= cc->rb->block->id && (mx_jit_has_label(cc, code) || cc->off != 0 || target->block != ((const mx_version_t *)cc->first[-1])->block)) {
+        return mx_jit_label_of(cc, code) != NULL;
     } else if (mx_jit_label_of(cc, code) != NULL) {
         return true;
     } else if (cc->nlabels + (cc->npend - cc->pend_at) >= MX_JIT_STITCH_MAX || cc->npend >= MX_JIT_STITCH_MAX) {
         return false;
     }
-    return code[1] != cc->vm->jit.back || code[2] >= cc->vm->jit.threshold;
+    const mx_version_t *first = (const mx_version_t *)cc->first[-1];
+    return code[1] != cc->vm->jit.back || code[2] >= cc->vm->jit.threshold || (first->recompiles != 0 && code[2] != 0);
+}
+
+bool mx_jit_reaches(const mx_ir_block_t *from, const mx_ir_block_t *to, uint32_t depth) {
+    if (from == to) {
+        return true;
+    } else if (from == NULL || depth == 0) {
+        return false;
+    }
+    return mx_jit_reaches(from->branch_targets[0], to, depth - 1) || mx_jit_reaches(from->branch_targets[1], to, depth - 1);
 }
 
 uint32_t mx_jit_capture(const mx_jit_cc_t *cc, mx_jit_home_t *homes) {
@@ -1040,6 +1589,8 @@ void mx_jit_push_pend(mx_jit_cc_t *cc, uintptr_t *code, uint8_t *site) {
     cc->npend += 1;
     p->code = code;
     p->from = cc->code;
+    p->call_ip = NULL;
+    p->call_key = 0;
     p->site = site;
     p->rb = cc->rb;
     p->tail = cc->tail;
@@ -1047,6 +1598,7 @@ void mx_jit_push_pend(mx_jit_cc_t *cc, uintptr_t *code, uint8_t *site) {
     p->off = cc->off;
     p->nregs = cc->nregs;
     p->frame = cc->frame;
+    p->room = cc->room;
     p->chain = cc->chain;
     p->ninline = cc->ninline;
     p->has_val = false;
@@ -1054,7 +1606,7 @@ void mx_jit_push_pend(mx_jit_cc_t *cc, uintptr_t *code, uint8_t *site) {
     p->nhome = mx_jit_capture(cc, p->homes);
 }
 
-void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_x64_reg_t src, int32_t kind_at, int32_t val_at, uint8_t *stub, uintptr_t flags) {
+void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_x64_reg_t src, int32_t kind_at, int32_t val_at, uint8_t *stub, uintptr_t flags, bool is_call) {
     uintptr_t keys[MX_RESUME_WAYS];
     uintptr_t *codes[MX_RESUME_WAYS];
     uint32_t n = 0;
@@ -1071,7 +1623,7 @@ void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_
     for (uint32_t i = 0; i < n; i++) {
         mx_kind_t kind = (mx_kind_t)keys[i];
         bool is_value = codes[i] != NULL && mx_jit_key_len(keys[i]) == 2 && (keys[i] & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == flags;
-        if (is_value && kind != hot && (kind != MX_KIND_NIL || flags != 0) && mx_jit_can_stitch(cc, codes[i])) {
+        if (is_value && kind != hot && (kind != MX_KIND_NIL || flags != 0 || is_call) && mx_jit_can_stitch(cc, codes[i])) {
             mx_x64_cmp16_mi(&cc->cold, src, kind_at, kind);
             uint8_t *other = mx_jit_label(&cc->cold, MX_X64_CC_NE);
             mx_x64_load(&cc->cold, MX_X64_RAX, src, val_at);
@@ -1105,6 +1657,7 @@ uint32_t mx_jit_resume(mx_jit_cc_t *cc) {
     cc->off = p->off;
     cc->nregs = p->nregs;
     cc->frame = p->frame;
+    cc->room = p->room;
     cc->chain = p->chain;
     cc->ninline = p->ninline;
     memcpy(cc->stack, p->stack, sizeof(mx_jit_inline_t) * p->ninline);
@@ -1115,6 +1668,16 @@ uint32_t mx_jit_resume(mx_jit_cc_t *cc) {
     } else if (p->has_val) {
         mx_x64_reg_t d = mx_jit_def_g(cc, p->val_out);
         mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
+    }
+    if (p->call_ip != NULL) {
+        uintptr_t *code = p->code;
+        uintptr_t key = p->call_key;
+        cc->ip = p->call_ip;
+        mx_x64_reg_t fn = mx_jit_use_g(cc, (uint32_t)cc->ip[1]);
+        uint8_t *stub = cc->cold.p;
+        mx_jit_spill(cc, &cc->cold);
+        mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
+        return mx_jit_call_inline(cc, fn, key, code, stub);
     }
     return mx_jit_continue(cc, p->code);
 }
@@ -1135,13 +1698,61 @@ uint32_t mx_jit_continue(mx_jit_cc_t *cc, uintptr_t *code) {
     if (code == cc->first && cc->off == 0) {
         mx_jit_back_edge(cc);
         return 0;
-    } else if (label != NULL) {
-        mx_jit_merge(cc, label->homes, label->nhome, mx_jit_live(cc, ((mx_version_t *)code[-1])->block));
+    }
+    mx_version_t *target = (mx_version_t *)code[-1];
+    bool is_back = target->block->id <= cc->rb->block->id;
+    if (label != NULL) {
+        mx_jit_merge(cc, label->homes, label->nhome, mx_jit_live(cc, target->block));
+        if (is_back) {
+            mx_jit_back_poll(cc, label, target);
+        }
         mx_x64_jmp(&cc->hot, label->at);
         return 0;
+    } else if (is_back && (mx_jit_has_label(cc, code) || !mx_jit_can_stitch(cc, code))) {
+        const uint64_t *live = mx_jit_live(cc, target->block);
+        mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
+        mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);
+        return 0;
     } else {
+        if (is_back) {
+            mx_jit_stitch_poll(cc, target);
+        }
         return mx_jit_stitch(cc, code);
     }
+}
+
+void mx_jit_stitch_poll(mx_jit_cc_t *cc, mx_version_t *target) {
+    mx_x64_cmp8_mi(&cc->hot, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 0);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, cc->cold.p);
+    mx_jit_spill(cc, &cc->cold);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RAX, 0);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RDX, (uint64_t)(uintptr_t)target);
+    mx_x64_jmp(&cc->cold, cc->vm->jit.exit);
+}
+
+bool mx_jit_has_label(const mx_jit_cc_t *cc, const uintptr_t *code) {
+    for (uint32_t i = 0; i < cc->nlabels; i++) {
+        if (cc->labels[i].code == code && cc->labels[i].chain == cc->chain) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void mx_jit_back_poll(mx_jit_cc_t *cc, const mx_jit_label_t *label, mx_version_t *target) {
+    mx_x64_cmp8_mi(&cc->hot, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 0);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, cc->cold.p);
+    for (uint32_t h = 0; h < label->nhome; h++) {
+        const mx_jit_home_t *home = &label->homes[h];
+        if (home->is_dirty && home->phys >= MX_JIT_XMM_ID) {
+            mx_x64_movsd_store(&cc->cold, MX_X64_RBX, mx_jit_home_disp(cc, home->reg), (uint32_t)home->phys - MX_JIT_XMM_ID);
+        } else if (home->is_dirty) {
+            mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_home_disp(cc, home->reg), home->phys);
+        }
+    }
+    mx_x64_mov_ri(&cc->cold, MX_X64_RAX, 0);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RDX, (uint64_t)(uintptr_t)target);
+    mx_x64_jmp(&cc->cold, cc->vm->jit.exit);
 }
 
 void mx_jit_snapshot(mx_jit_cc_t *cc) {
@@ -1154,23 +1765,157 @@ void mx_jit_snapshot(mx_jit_cc_t *cc) {
         } else {
             c = &cc->x[i - 16];
         }
-        bool is_cell = (c->reg < cc->rb->nout && mx_kind_is_cell(cc->rb->out[c->reg])) || (c->reg < first->nkinds && mx_kind_is_cell(first->kinds[c->reg]));
-        if (c->is_used && c->reg < cc->nregs && !is_cell && mx_ir_live_test(live, c->reg)) {
+        bool is_kept;
+        if (c->is_used && (c->reg & MX_JIT_FACT) != 0) {
+            is_kept = mx_jit_head_fact(cc, c, first, live);
+        } else {
+            bool is_cell = (c->reg < cc->rb->nout && mx_kind_is_cell(cc->rb->out[c->reg])) || (c->reg < first->nkinds && mx_kind_is_cell(first->kinds[c->reg]));
+            is_kept = c->is_used && c->reg < cc->nregs && !is_cell && mx_ir_live_test(live, c->reg);
+        }
+        if (is_kept) {
             bool is_placed = false;
             for (uint32_t s = 0; s < cc->nsnap; s++) {
                 if (cc->snap[s].reg == c->reg) {
                     cc->snap[s].is_dirty = cc->snap[s].is_dirty || c->is_dirty;
+                    if (c->bits < cc->snap[s].bits) {
+                        cc->snap[s].bits = c->bits;
+                    }
                     is_placed = true;
                 } else if (cc->snap[s].phys == i) {
                     is_placed = true;
                 }
             }
             if (!is_placed) {
-                cc->snap[cc->nsnap] = (mx_jit_home_t) { .reg = c->reg, .phys = (uint8_t)i, .is_dirty = c->is_dirty };
+                cc->snap[cc->nsnap] = (mx_jit_home_t) { .bits = c->bits, .reg = c->reg, .phys = (uint8_t)i, .is_dirty = c->is_dirty };
                 cc->nsnap += 1;
             }
         }
     }
+    mx_jit_snapshot_upvals(cc);
+}
+
+bool mx_jit_head_fact(const mx_jit_cc_t *cc, const mx_jit_cache_t *c, const mx_version_t *first, const uint64_t *live) {
+    uint32_t owner = mx_jit_fact_owner(c->reg);
+    if (mx_jit_is_boff(c->reg)) {
+        return owner == 0;
+    }
+    return (c->reg & (MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT)) == 0 && owner < cc->nregs && owner < first->nkinds && first->kinds[owner] == cc->vm->kinds.table && mx_ir_live_test(live, owner) && c->bits <= MX_JIT_BLANK_BITS;
+}
+
+bool mx_jit_note_upval(mx_jit_cc_t *cc, uint32_t index, mx_kind_t kind) {
+    if (cc->off != 0 || cc->rb->block->func->has_cells) {
+        return false;
+    } else if (cc->nhead != 0) {
+        return true;
+    }
+    uint32_t key = mx_jit_upval_fact(0, index);
+    for (uint32_t i = 0; i < cc->nseen; i++) {
+        if (cc->seen[i].reg == key) {
+            cc->seen[i].bits = kind;
+            return false;
+        }
+    }
+    if (cc->nseen < MX_JIT_NGPR) {
+        cc->seen[cc->nseen] = (mx_jit_home_t) { .bits = kind, .reg = key };
+        cc->nseen += 1;
+    }
+    return false;
+}
+
+void mx_jit_snapshot_upvals(mx_jit_cc_t *cc) {
+    const mx_version_t *first = (const mx_version_t *)cc->first[-1];
+    for (uint32_t i = 0; i < cc->nseen && !first->has_head_miss; i++) {
+        uint8_t phys = MX_JIT_NONE;
+        for (uint32_t r = 0; r < MX_JIT_NGPR; r++) {
+            bool is_taken = false;
+            for (uint32_t s = 0; s < cc->nsnap; s++) {
+                is_taken = is_taken || cc->snap[s].phys == mx_jit_gprs[r] || cc->snap[s].reg == cc->seen[i].reg;
+            }
+            if (!is_taken && phys == MX_JIT_NONE) {
+                phys = mx_jit_gprs[r];
+            }
+        }
+        if (phys != MX_JIT_NONE) {
+            cc->snap[cc->nsnap] = (mx_jit_home_t) { .bits = cc->seen[i].bits, .reg = cc->seen[i].reg, .phys = phys };
+            cc->nsnap += 1;
+        }
+    }
+}
+
+void mx_jit_head_facts(mx_jit_cc_t *cc) {
+    const mx_jit_bit_t *plain = &cc->vm->jit.layout.table_plain;
+    const mx_jit_bit_t *size = &cc->vm->jit.layout.table_size;
+    uint8_t *miss = NULL;
+    for (uint32_t h = 0; h < cc->nhead; h++) {
+        const mx_jit_home_t *home = &cc->head[h];
+        if (mx_jit_is_boff(home->reg)) {
+            mx_jit_load_boff(cc, home->phys);
+        } else if ((home->reg & MX_JIT_FACT) != 0) {
+            uint32_t owner = mx_jit_fact_owner(home->reg);
+            mx_x64_reg_t src = MX_X64_RDX;
+            for (uint32_t s = 0; s < cc->nhead; s++) {
+                if (cc->head[s].reg == owner && cc->head[s].phys < MX_JIT_XMM_ID) {
+                    src = cc->head[s].phys;
+                }
+            }
+            if (src == MX_X64_RDX) {
+                mx_x64_load(&cc->hot, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(owner));
+            }
+            if ((home->reg & MX_JIT_FACT_UPVAL) != 0) {
+                if (miss == NULL) {
+                    miss = mx_jit_head_miss_stub(cc);
+                }
+                mx_jit_upval_fetch(cc, src, home->reg & 0xff);
+                mx_x64_cmp32_ri(&cc->hot, MX_X64_RCX, (int32_t)home->bits);
+                mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss);
+                mx_x64_mov_rr(&cc->hot, home->phys, MX_X64_RAX);
+            } else {
+                uint8_t *blank = cc->cold.p;
+                mx_x64_mov_ri(&cc->cold, home->phys, (uint64_t)(uintptr_t)cc->vm->jit.blank);
+                uint8_t *back = mx_jit_label_jmp(&cc->cold);
+                mx_x64_movzx8(&cc->hot, MX_X64_RAX, src, (int32_t)plain->off);
+                mx_x64_and32_ri(&cc->hot, MX_X64_RAX, (int32_t)((uint32_t)plain->mask | size->mask));
+                mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, (int32_t)((uint32_t)plain->mask | (uint32_t)home->bits));
+                mx_x64_jcc(&cc->hot, MX_X64_CC_B, blank);
+                mx_x64_load(&cc->hot, home->phys, src, (int32_t)offsetof(mx_obj_table_t, entries));
+                mx_x64_test_rr(&cc->hot, home->phys, home->phys);
+                mx_x64_jcc(&cc->hot, MX_X64_CC_E, blank);
+                mx_x64_patch(back, cc->hot.p);
+            }
+        }
+    }
+}
+
+uint8_t *mx_jit_head_miss_stub(mx_jit_cc_t *cc) {
+    uint8_t *miss = cc->cold.p;
+    for (uint32_t s = 0; s < cc->nhead; s++) {
+        const mx_jit_home_t *other = &cc->head[s];
+        if (other->is_dirty && other->phys >= MX_JIT_XMM_ID) {
+            mx_x64_movsd_store(&cc->cold, MX_X64_RBX, mx_jit_disp(other->reg), (uint32_t)other->phys - MX_JIT_XMM_ID);
+        } else if (other->is_dirty) {
+            mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_disp(other->reg), other->phys);
+        }
+    }
+    mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RSI, (uint64_t)cc->first[-1]);
+    mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_HEAD_MISS]);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RAX, MX_JIT_ENTRY_WORDS);
+    mx_x64_jmp(&cc->cold, cc->first_tail);
+    return miss;
+}
+
+bool mx_jit_head_ready(const mx_jit_cc_t *cc) {
+    bool is_ready = true;
+    for (uint32_t h = 0; h < cc->nhead && is_ready; h++) {
+        const mx_jit_home_t *home = &cc->head[h];
+        uint8_t g = mx_jit_find(cc->g, 16, home->reg);
+        if ((home->reg & MX_JIT_FACT_UPVAL) != 0) {
+            is_ready = g != MX_JIT_NONE && cc->g[g].bits == home->bits;
+        } else if ((home->reg & MX_JIT_FACT) != 0) {
+            is_ready = g != MX_JIT_NONE && cc->g[g].bits >= home->bits;
+        }
+    }
+    return is_ready;
 }
 
 void mx_jit_move_phys(mx_jit_cc_t *cc, uint8_t dst, uint8_t src) {
@@ -1276,7 +2021,23 @@ void mx_jit_merge(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const
 void mx_jit_back_edge(mx_jit_cc_t *cc) {
     mx_jit_snapshot(cc);
     const mx_version_t *first = (const mx_version_t *)cc->first[-1];
-    mx_jit_merge(cc, cc->head, cc->nhead, mx_jit_live(cc, first->block));
+    const uint64_t *live = mx_jit_live(cc, first->block);
+    uint8_t *to;
+    if (mx_jit_head_ready(cc)) {
+        mx_jit_merge(cc, cc->head, cc->nhead, live);
+        to = cc->head_label;
+    } else {
+        mx_jit_home_t homes[MX_JIT_NHOME];
+        uint32_t n = 0;
+        for (uint32_t h = 0; h < cc->nhead; h++) {
+            if ((cc->head[h].reg & MX_JIT_FACT) == 0) {
+                homes[n] = cc->head[h];
+                n += 1;
+            }
+        }
+        mx_jit_merge(cc, homes, n, live);
+        to = cc->fact_label;
+    }
     uint8_t *poll = cc->cold.p;
     for (uint32_t h = 0; h < cc->nhead; h++) {
         const mx_jit_home_t *home = &cc->head[h];
@@ -1290,14 +2051,15 @@ void mx_jit_back_edge(mx_jit_cc_t *cc) {
     mx_x64_jmp(&cc->cold, cc->first_tail);
     mx_x64_cmp8_mi(&cc->hot, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 0);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, poll);
-    mx_x64_jmp(&cc->hot, cc->head_label);
+    mx_x64_jmp(&cc->hot, to);
 }
 
 uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uintptr_t *code) {
     mx_version_t *target = (mx_version_t *)code[-1];
     const uint64_t *live = mx_jit_live(cc, target->block);
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && !mx_jit_keep(cc, cc->g[i].reg, live, live)) {
+        uint32_t reg = cc->g[i].reg;
+        if (cc->g[i].is_used && (reg & MX_JIT_FACT_UPVAL) == 0 && !mx_jit_keep(cc, mx_jit_fact_owner(reg), live, live)) {
             cc->g[i].is_used = false;
             cc->g[i].is_dirty = false;
         }
@@ -1359,20 +2121,47 @@ void mx_jit_call_rt(mx_jit_cc_t *cc, mx_x64_t *a, mx_jit_slot_t slot, mx_hop_t h
 }
 
 uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
+    for (uint32_t i = 0; i < 16; i++) {
+        uint32_t reg = cc->g[i].reg;
+        bool is_lost;
+        if ((reg & MX_JIT_FACT_UPVAL) != 0) {
+            is_lost = false;
+        } else if ((reg & MX_JIT_FACT_SLOT) != 0) {
+            is_lost = true;
+        } else {
+            is_lost = (reg & MX_JIT_FACT) != 0 && mx_jit_find(cc->g, 16, mx_jit_fact_owner(reg)) == MX_JIT_NONE;
+        }
+        if (cc->g[i].is_used && is_lost) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
     uint8_t *stub = cc->cold.p;
     mx_jit_spill(cc, &cc->cold);
-    if (hop == MX_HOP_TABLE_INIT_SK || hop == MX_HOP_TABLE_INIT_IK || hop == MX_HOP_UPVAL_SET) {
-        mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_HOP, hop);
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT_UPVAL) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+            mx_x64_store(&cc->cold, MX_X64_RSP, (int32_t)(i * sizeof(uint64_t)), (mx_x64_reg_t)i);
+        }
+    }
+    if (hop == MX_HOP_TABLE_INIT_SK || hop == MX_HOP_TABLE_INIT_IK || hop == MX_HOP_UPVAL_SET || hop == MX_HOP_TABLE_NEW || hop == MX_HOP_CONCAT || hop == MX_HOP_CONCAT_SI || hop == MX_HOP_CONCAT_IS || hop == MX_HOP_VARARGS) {
+        mx_jit_call_rt(cc, &cc->cold, mx_jit_hop_slot(hop), hop);
     } else {
-        mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_SET, hop);
+        mx_jit_slot_t slot;
+        if (hop == MX_HOP_UNPACK) {
+            slot = MX_JIT_SLOT_UNPACK;
+        } else {
+            slot = MX_JIT_SLOT_SET;
+        }
+        mx_jit_call_rt(cc, &cc->cold, slot, hop);
         mx_x64_test8_al(&cc->cold);
         uint8_t *ok = mx_jit_label(&cc->cold, MX_X64_CC_NE);
         mx_jit_exit_to(cc, &cc->cold);
         mx_x64_patch(ok, cc->cold.p);
     }
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) == 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
             mx_x64_load(&cc->cold, (mx_x64_reg_t)i, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[i].reg));
+        } else if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT_UPVAL) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+            mx_x64_load(&cc->cold, (mx_x64_reg_t)i, MX_X64_RSP, (int32_t)(i * sizeof(uint64_t)));
         }
     }
     for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
@@ -1380,8 +2169,48 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_x64_movsd_load(&cc->cold, i, MX_X64_RBX, mx_jit_home_disp(cc, cc->x[i].reg));
         }
     }
+    uint8_t *gone = NULL;
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0 && (cc->g[i].reg & MX_JIT_FACT_UPVAL) == 0) {
+            mx_x64_reg_t t = mx_jit_find(cc->g, 16, mx_jit_fact_owner(cc->g[i].reg));
+            mx_x64_load(&cc->cold, (mx_x64_reg_t)i, t, (int32_t)offsetof(mx_obj_table_t, entries));
+            if (gone == NULL) {
+                uint8_t *check = mx_jit_label_jmp(&cc->cold);
+                gone = cc->cold.p;
+                mx_jit_exit_at(cc, &cc->cold, cc->ip + mx_jit_hop_words(hop));
+                mx_x64_patch(check, cc->cold.p);
+            }
+            mx_x64_test_rr(&cc->cold, (mx_x64_reg_t)i, (mx_x64_reg_t)i);
+            mx_x64_jcc(&cc->cold, MX_X64_CC_E, gone);
+            mx_jit_check_size(cc, &cc->cold, t, (uint32_t)cc->g[i].bits, gone);
+        }
+    }
     cc->slow_join = mx_jit_label_jmp(&cc->cold);
     return stub;
+}
+
+uint32_t mx_jit_hop_words(mx_hop_t hop) {
+    switch (hop) {
+        case MX_HOP_TABLE_SET: {
+            return 13;
+        }
+        case MX_HOP_TABLE_SET_SK:
+        case MX_HOP_TABLE_SET_IR:
+        case MX_HOP_TABLE_SET_IK: {
+            return 11;
+        }
+        case MX_HOP_TABLE_INIT_SK:
+        case MX_HOP_TABLE_INIT_IK: {
+            return 6;
+        }
+        case MX_HOP_TABLE_NEW:
+        case MX_HOP_VARARGS: {
+            return 3;
+        }
+        default: {
+            return 4;
+        }
+    }
 }
 
 void mx_jit_slow_join(mx_jit_cc_t *cc) {
@@ -1611,6 +2440,7 @@ mx_x64_reg_t mx_jit_target_g(mx_jit_cc_t *cc, uint32_t out, uint32_t a, mx_x64_r
     if (out == a) {
         cc->g[ra].is_dirty = true;
         cc->g[ra].is_const = false;
+        mx_jit_drop_arrays(cc, cc->off + out);
         return ra;
     }
     mx_x64_reg_t d = mx_jit_def_g(cc, out);
@@ -1689,6 +2519,7 @@ void mx_jit_mul_i(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint64_t imm) {
         if (out == a) {
             cc->g[ra].is_dirty = true;
             cc->g[ra].is_const = false;
+            mx_jit_drop_arrays(cc, cc->off + out);
             mx_x64_imul_rri(&cc->hot, ra, ra, (int32_t)imm);
         } else {
             mx_x64_reg_t d = mx_jit_def_g(cc, out);
@@ -1781,6 +2612,50 @@ bool mx_jit_divmod_pow2(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, 
             mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, r, (uint8_t)__builtin_ctzll((uint64_t)d));
         }
     }
+    return true;
+}
+
+bool mx_jit_divmod_const(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, int64_t d) {
+    if (d < 3 || d >= ((int64_t)1 << 31)) {
+        return false;
+    }
+    uint32_t l = 0;
+    while (((uint64_t)1 << l) < (uint64_t)d) {
+        l += 1;
+    }
+    unsigned __int128 top = (unsigned __int128)1 << (63 + l);
+    uint64_t m = (uint64_t)((top + (unsigned __int128)d - 1) / (unsigned __int128)d);
+    mx_jit_load_reg(cc, MX_X64_RCX, a);
+    mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+    uint8_t *neg = mx_jit_label(&cc->hot, MX_X64_CC_L);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, m);
+    mx_x64_mul(&cc->hot, MX_X64_RCX);
+    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHR, MX_X64_RDX, (uint8_t)(l - 1));
+    if (is_mod) {
+        mx_x64_imul_rri(&cc->hot, MX_X64_RDX, MX_X64_RDX, (int32_t)d);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, MX_X64_RCX);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, MX_X64_RDX);
+    } else {
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, MX_X64_RDX);
+    }
+    mx_x64_patch(neg, cc->cold.p);
+    mx_x64_mov_rr(&cc->cold, MX_X64_RAX, MX_X64_RCX);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RCX, (uint64_t)d);
+    mx_x64_cqo(&cc->cold);
+    mx_x64_idiv(&cc->cold, MX_X64_RCX);
+    mx_x64_test_rr(&cc->cold, MX_X64_RDX, MX_X64_RDX);
+    uint8_t *exact = mx_jit_label(&cc->cold, MX_X64_CC_E);
+    if (is_mod) {
+        mx_x64_alu_rr(&cc->cold, MX_X64_ALU_ADD, MX_X64_RDX, MX_X64_RCX);
+        mx_x64_patch(exact, cc->cold.p);
+        mx_x64_mov_rr(&cc->cold, MX_X64_RAX, MX_X64_RDX);
+    } else {
+        mx_x64_alu_ri(&cc->cold, MX_X64_ALU_SUB, MX_X64_RAX, 1);
+        mx_x64_patch(exact, cc->cold.p);
+    }
+    mx_x64_jmp(&cc->cold, cc->hot.p);
+    mx_x64_reg_t r = mx_jit_def_g(cc, out);
+    mx_x64_mov_rr(&cc->hot, r, MX_X64_RAX);
     return true;
 }
 
@@ -2018,14 +2893,192 @@ uint32_t mx_jit_br_rt(mx_jit_cc_t *cc, mx_hop_t hop) {
     return mx_jit_edges(cc, plan, MX_X64_CC_NE);
 }
 
+uint32_t mx_jit_br_mixed(mx_jit_cc_t *cc, mx_hop_t hop) {
+    bool is_int_first = hop == MX_HOP_BR_LT_INT_F64 || hop == MX_HOP_BR_LE_INT_F64 || hop == MX_HOP_BR_EQ_INT_F64;
+    uint32_t ireg;
+    uint32_t freg;
+    if (is_int_first) {
+        ireg = (uint32_t)cc->ip[5];
+        freg = (uint32_t)cc->ip[6];
+    } else {
+        ireg = (uint32_t)cc->ip[6];
+        freg = (uint32_t)cc->ip[5];
+    }
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
+    mx_jit_plan_t plan = mx_jit_plan(cc);
+    uint32_t f = mx_jit_use_x(cc, freg);
+    mx_jit_to_f64(cc, MX_JIT_XMM_SCRATCH, ireg);
+    mx_jit_flush_plan(cc, plan);
+    uint8_t *cold = cc->cold.p;
+    mx_jit_spill(cc, &cc->cold);
+    mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_CMP, hop);
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+            mx_x64_load(&cc->cold, (mx_x64_reg_t)i, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[i].reg));
+        }
+    }
+    for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
+        if (cc->x[i].is_used) {
+            mx_x64_movsd_load(&cc->cold, i, MX_X64_RBX, mx_jit_home_disp(cc, cc->x[i].reg));
+        }
+    }
+    uint8_t *back = mx_jit_label_jmp(&cc->cold);
+    mx_x64_ucomisd_rr(&cc->hot, MX_JIT_XMM_SCRATCH, f);
+    uint8_t *unordered = mx_jit_label(&cc->hot, MX_X64_CC_P);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, cold);
+    uint8_t *yes = NULL;
+    if (hop == MX_HOP_BR_LT_INT_F64 || hop == MX_HOP_BR_LE_INT_F64) {
+        yes = mx_jit_label(&cc->hot, MX_X64_CC_B);
+    } else if (hop != MX_HOP_BR_EQ_INT_F64) {
+        yes = mx_jit_label(&cc->hot, MX_X64_CC_A);
+    }
+    mx_x64_patch(unordered, cc->hot.p);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, 0);
+    uint8_t *done = mx_jit_label_jmp(&cc->hot);
+    if (yes != NULL) {
+        mx_x64_patch(yes, cc->hot.p);
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, 1);
+    }
+    mx_x64_patch(done, cc->hot.p);
+    mx_x64_patch(back, cc->hot.p);
+    mx_x64_test8_al(&cc->hot);
+    return mx_jit_edges(cc, plan, MX_X64_CC_NE);
+}
+
+void mx_jit_away(mx_jit_cc_t *cc, uint8_t *site, mx_ir_block_t *block, uintptr_t *code) {
+    if (mx_jit_can_stitch(cc, code)) {
+        mx_jit_push_pend(cc, code, site);
+        return;
+    }
+    mx_x64_patch(site, cc->cold.p);
+    const uint64_t *live = mx_jit_live(cc, block);
+    mx_jit_flush_live(cc, &cc->cold, UINT32_MAX, live, live);
+    uint8_t *jump = mx_jit_label_jmp(&cc->cold);
+    mx_jit_edge_stub(cc, jump, mx_jit_cell(cc, code), 0);
+}
+
+void mx_jit_no_meta_key(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t other, uint64_t key, uint8_t *helper) {
+    const mx_jit_bit_t *plain = &cc->vm->jit.layout.table_plain;
+    mx_x64_load(&cc->hot, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, meta));
+    mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
+    uint8_t *none = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    uint8_t *same = NULL;
+    if (other != MX_JIT_NONE) {
+        mx_x64_cmp_mr(&cc->hot, other, (int32_t)offsetof(mx_obj_table_t, meta), MX_X64_RAX);
+        same = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    }
+    mx_x64_test8_mi(&cc->hot, MX_X64_RAX, (int32_t)plain->off, plain->mask);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, helper);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RDX, key);
+    mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_PROBE]);
+    mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 0);
+    uint8_t *absent = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 1);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, helper);
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), MX_KIND_NIL);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, helper);
+    mx_x64_patch(absent, cc->hot.p);
+    mx_x64_patch(none, cc->hot.p);
+    if (same != NULL) {
+        mx_x64_patch(same, cc->hot.p);
+    }
+}
+
+void mx_jit_no_newindex(mx_jit_cc_t *cc, mx_x64_reg_t t, uint8_t *stub) {
+    mx_t *vm = cc->vm;
+    mx_obj_t op = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_SET];
+    mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+    if (!mx_obj_is_ffi(op) || mx_obj_get_ffi(op) != vm->meta_set.fn) {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        return;
+    }
+    uint8_t *bare = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    int32_t ops_at = (int32_t)(vm->kinds.table * sizeof(mx_kind_info_t) + offsetof(mx_kind_info_t, ops) + MX_OP_SET * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, ops_at, MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    mx_jit_no_meta_key(cc, t, MX_JIT_NONE, vm->meta_set.key.val.bits, stub);
+    mx_x64_load(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, entries));
+    mx_x64_patch(bare, cc->hot.p);
+}
+
+uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    mx_t *vm = cc->vm;
+    const mx_resume_t *rec = (const mx_resume_t *)ip[2];
+    const uintptr_t *a = ip + 3;
+    const uintptr_t *b = ip + 5;
+    mx_obj_t op = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_EQ];
+    bool is_std = mx_obj_is_ffi(op) && mx_obj_get_ffi(op) == vm->meta_eq.fn;
+    bool is_tables = (a[1] & 1) == 0 && (b[1] & 1) == 0 && (mx_kind_t)(a[1] >> 1) == vm->kinds.table && (mx_kind_t)(b[1] >> 1) == vm->kinds.table;
+    uintptr_t *yes = mx_run_cache_find(&rec->cache, 2);
+    uintptr_t *no = mx_run_cache_find(&rec->cache, 1);
+    if ((mx_op_t)ip[1] != MX_OP_EQ || !is_std || !is_tables || (yes == NULL && no == NULL)) {
+        mx_jit_code_call(cc, MX_JIT_SLOT_META_CMP, MX_HOP_META_CMP);
+        return 0;
+    }
+    mx_x64_reg_t ra = mx_jit_use_g(cc, (uint32_t)a[0]);
+    mx_x64_reg_t rb = mx_jit_use_g(cc, (uint32_t)b[0]);
+    uint8_t *helper = cc->cold.p;
+    mx_jit_spill(cc, &cc->cold);
+    mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_META_CMP, MX_HOP_META_CMP);
+    mx_x64_test_rr(&cc->cold, MX_X64_RAX, MX_X64_RAX);
+    uint8_t *leave = mx_jit_label(&cc->cold, MX_X64_CC_E);
+    mx_x64_jmp_m(&cc->cold, MX_X64_RAX, 8);
+    mx_x64_patch(leave, cc->cold.p);
+    mx_jit_exit_to(cc, &cc->cold);
+    int32_t ops_at = (int32_t)(vm->kinds.table * sizeof(mx_kind_info_t) + offsetof(mx_kind_info_t, ops) + MX_OP_EQ * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, ops_at, MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, helper);
+    mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, ra, rb);
+    uint8_t *equal = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    mx_jit_no_meta_key(cc, ra, MX_JIT_NONE, vm->meta_eq.key.val.bits, helper);
+    mx_jit_no_meta_key(cc, rb, ra, vm->meta_eq.key.val.bits, helper);
+    if (yes != NULL) {
+        mx_jit_away(cc, equal, rec->target, yes);
+    } else {
+        mx_x64_patch(equal, helper);
+    }
+    if (no == NULL) {
+        mx_x64_jmp(&cc->hot, helper);
+        return 0;
+    } else if (mx_jit_can_stitch(cc, no)) {
+        return mx_jit_continue(cc, no);
+    }
+    const uint64_t *live = mx_jit_live(cc, rec->target2);
+    mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
+    mx_jit_edge_jmp(cc, mx_jit_cell(cc, no), 0);
+    return 0;
+}
+
 void mx_jit_len_table(mx_jit_cc_t *cc) {
-    const mx_jit_layout_t *layout = &cc->vm->jit.layout;
+    mx_t *vm = cc->vm;
+    const mx_jit_layout_t *layout = &vm->jit.layout;
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)cc->ip[2]);
     uint8_t *exit = mx_jit_exit_stub(cc);
     mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, exit);
     mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_obj_t op = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_LEN];
+    if (mx_obj_is_ffi(op) && mx_obj_get_ffi(op) == mx_meta_op_len) {
+        uint8_t *bare = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        int32_t ops_at = (int32_t)(vm->kinds.table * sizeof(mx_kind_info_t) + offsetof(mx_kind_info_t, ops) + MX_OP_LEN * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, ops_at, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+        mx_jit_no_meta_key(cc, t, MX_JIT_NONE, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_LEN].val.bits, exit);
+        mx_x64_patch(bare, cc->hot.p);
+    } else {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    }
     mx_x64_reg_t d = mx_jit_def_g(cc, (uint32_t)cc->ip[1]);
     mx_x64_load32(&cc->hot, d, t, (int32_t)offsetof(mx_obj_table_t, len));
 }
@@ -2037,8 +3090,33 @@ bool mx_jit_kind_is_ref(mx_kind_t kind) {
 void mx_jit_barrier(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, uint8_t *stub) {
     if (mx_jit_kind_is_ref(kind)) {
         const mx_jit_bit_t *bit = &cc->vm->jit.layout.head_barrier;
+        const mx_jit_bit_t *black = &cc->vm->jit.layout.head_black;
+        int32_t last_at = (int32_t)(offsetof(mx_gc_t, dirty) + offsetof(mx_gc_dirty_t, last_base));
         mx_x64_test8_mi(&cc->hot, t, (int32_t)bit->off, bit->mask);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        uint8_t *young = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        mx_x64_push(&cc->hot, MX_X64_RAX);
+        mx_x64_push(&cc->hot, MX_X64_RCX);
+        mx_x64_test8_mi(&cc->hot, t, (int32_t)black->off, black->mask);
+        uint8_t *is_black = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, t);
+        mx_x64_alu_ri(&cc->hot, MX_X64_ALU_AND, MX_X64_RAX, -(int32_t)MX_GC_BLOCK_SIZE);
+        mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_R12, (int32_t)offsetof(mx_t, gc));
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, last_at, MX_X64_RAX);
+        uint8_t *other = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, t);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX);
+        mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHR, MX_X64_RCX, 7);
+        mx_x64_bts_mr(&cc->hot, MX_X64_RAX, (int32_t)offsetof(mx_gc_block_t, card), MX_X64_RCX);
+        mx_x64_pop(&cc->hot, MX_X64_RCX);
+        mx_x64_pop(&cc->hot, MX_X64_RAX);
+        uint8_t *done = mx_jit_label_jmp(&cc->hot);
+        mx_x64_patch(is_black, cc->hot.p);
+        mx_x64_patch(other, cc->hot.p);
+        mx_x64_pop(&cc->hot, MX_X64_RCX);
+        mx_x64_pop(&cc->hot, MX_X64_RAX);
+        mx_x64_jmp(&cc->hot, stub);
+        mx_x64_patch(young, cc->hot.p);
+        mx_x64_patch(done, cc->hot.p);
     }
 }
 
@@ -2050,7 +3128,18 @@ uint32_t mx_jit_size_for(uint64_t hint) {
     return s;
 }
 
-void mx_jit_check_slot(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, uint8_t *miss) {
+void mx_jit_check_kinds(mx_jit_cc_t *cc, int32_t at, mx_kind_t val_kind, uint8_t *miss) {
+    _Static_assert(offsetof(mx_table_entry_t, val_kind) == offsetof(mx_table_entry_t, key_kind) + sizeof(mx_kind_t), "kinds are adjacent");
+    int32_t kinds_at = at + (int32_t)offsetof(mx_table_entry_t, key_kind);
+    if (val_kind == MX_KIND_MIXED) {
+        mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, kinds_at, MX_KIND_STRING);
+    } else {
+        mx_x64_cmp32_mi(&cc->hot, MX_X64_RCX, kinds_at, (int32_t)(((uint32_t)val_kind << 16) | MX_KIND_STRING));
+    }
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss);
+}
+
+void mx_jit_check_slot(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t val_kind, uint8_t *miss) {
     const mx_jit_layout_t *layout = &cc->vm->jit.layout;
     int32_t at = (int32_t)(hint * sizeof(mx_table_entry_t));
     uint32_t mask = (uint32_t)layout->table_plain.mask | layout->table_size.mask;
@@ -2062,8 +3151,7 @@ void mx_jit_check_slot(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t 
     mx_x64_load(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, entries));
     mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, miss);
-    mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_STRING);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss);
+    mx_jit_check_kinds(cc, at, val_kind, miss);
     mx_x64_mov_ri(&cc->hot, MX_X64_RAX, key);
     mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RAX);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss);
@@ -2118,45 +3206,89 @@ void mx_jit_check_entries(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint8_
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, miss);
 }
 
+bool mx_jit_set_slot(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    mx_kind_t kind = (mx_kind_t)(ip[4] >> 1);
+    uint8_t slot = mx_jit_slot_of(cc, cc->off + (uint32_t)ip[1], ip[2]);
+    if (slot == MX_JIT_NONE) {
+        return false;
+    }
+    cc->age += 1;
+    cc->g[slot].age = cc->age;
+    cc->g[slot].is_pinned = true;
+    if (mx_jit_kind_is_ref(kind)) {
+        mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
+        uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_SET_SK);
+        mx_jit_barrier(cc, t, kind, stub);
+        mx_x64_store16_i(&cc->hot, slot, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
+        mx_jit_store_arg(cc, slot, (int32_t)offsetof(mx_table_entry_t, val), ip + 3, MX_X64_RAX);
+        mx_jit_slow_join(cc);
+    } else {
+        mx_x64_store16_i(&cc->hot, slot, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
+        mx_jit_store_arg(cc, slot, (int32_t)offsetof(mx_table_entry_t, val), ip + 3, MX_X64_RAX);
+    }
+    if (kind == MX_KIND_NIL) {
+        mx_jit_drop_slots(cc, ip[2]);
+    }
+    return true;
+}
+
 void mx_jit_set_sk(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
+    if (mx_jit_set_slot(cc)) {
+        return;
+    }
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
     uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_SET_SK);
     mx_kind_t kind = (mx_kind_t)(ip[4] >> 1);
     uint64_t hint = ip[6];
     if (kind == MX_KIND_NIL || hint >= ((uint64_t)1 << 24)) {
-        mx_x64_jmp(&cc->hot, stub);
+        mx_jit_miss_t probe = mx_jit_set_probe(cc, t, MX_JIT_NONE, MX_KIND_STRING, ip[2], kind, ip + 3, stub);
+        mx_x64_jmp(&cc->hot, probe.start);
+        mx_jit_slow_join(cc);
+        mx_x64_patch(probe.found, cc->hot.p);
+        return;
     } else {
         int32_t at = (int32_t)(hint * sizeof(mx_table_entry_t));
         int32_t key_kind_at = at + (int32_t)offsetof(mx_table_entry_t, key_kind);
-        mx_jit_check_entries(cc, t, hint, stub);
+        mx_jit_miss_t probe = mx_jit_set_probe(cc, t, MX_JIT_NONE, MX_KIND_STRING, ip[2], kind, ip + 3, stub);
+        uint8_t fact = mx_jit_fact_of(cc, cc->off + (uint32_t)ip[1]);
+        if (fact != MX_JIT_NONE) {
+            cc->age += 1;
+            cc->g[fact].age = cc->age;
+            cc->g[fact].is_pinned = true;
+            if (cc->g[fact].bits < mx_jit_size_for(hint)) {
+                mx_jit_check_size(cc, &cc->hot, t, mx_jit_size_for(hint), probe.start);
+            }
+            mx_x64_mov_rr(&cc->hot, MX_X64_RCX, fact);
+        } else {
+            mx_jit_check_entries(cc, t, hint, probe.start);
+        }
         mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, key_kind_at, MX_KIND_NIL);
         uint8_t *empty = mx_jit_label(&cc->hot, MX_X64_CC_E);
         mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, key_kind_at, MX_KIND_STRING);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, probe.start);
         mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[2]);
         mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RAX);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, probe.start);
         mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val_kind), MX_KIND_NIL);
         mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
         mx_jit_barrier(cc, t, kind, stub);
         mx_x64_store16_i(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
         mx_jit_store_arg(cc, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val), ip + 3, MX_X64_RAX);
-        uint8_t *done = mx_jit_label_jmp(&cc->hot);
         mx_x64_t hot = cc->hot;
         cc->hot = cc->cold;
         mx_x64_patch(empty, cc->hot.p);
-        mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_jit_no_newindex(cc, t, stub);
         const mx_jit_bit_t *barrier = &cc->vm->jit.layout.head_barrier;
         mx_x64_test8_mi(&cc->hot, t, (int32_t)barrier->off, barrier->mask);
         mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
-        mx_jit_insert_key(cc, t, hint, ip[2], kind, ip + 3, stub);
+        mx_jit_insert_key(cc, t, hint, ip[2], kind, ip + 3, probe.start);
         uint8_t *back = mx_jit_label_jmp(&cc->hot);
         cc->cold = cc->hot;
         cc->hot = hot;
-        mx_x64_patch(done, cc->hot.p);
         mx_x64_patch(back, cc->hot.p);
+        mx_x64_patch(probe.found, cc->hot.p);
     }
     mx_jit_slow_join(cc);
 }
@@ -2186,6 +3318,17 @@ void mx_jit_init_ik(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
     const mx_jit_bit_t *hash = &cc->vm->jit.layout.table_int_hash;
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    mx_kind_t fresh_kind = (mx_kind_t)(ip[5] >> 1);
+    if (cc->fresh == cc->off + (uint32_t)ip[1] && ip[2] - 1 == cc->fresh_len && cc->fresh_len < MX_TABLE_INLINE_ARRAY && fresh_kind != MX_KIND_NIL) {
+        int32_t slot = (int32_t)(offsetof(mx_obj_table_t, inline_array) + cc->fresh_len * sizeof(mx_obj_t));
+        mx_x64_store16_i(&cc->hot, t, slot + (int32_t)offsetof(mx_obj_t, kind), fresh_kind);
+        mx_jit_store_arg(cc, t, slot + (int32_t)offsetof(mx_obj_t, val), ip + 4, MX_X64_RAX);
+        mx_x64_store32_i(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, array_len), (int32_t)(cc->fresh_len + 1));
+        mx_x64_store32_i(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, len), (int32_t)(cc->fresh_len + 1));
+        cc->fresh_kinds[cc->fresh_len] = fresh_kind;
+        cc->fresh_len += 1;
+        return;
+    }
     uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_INIT_IK);
     mx_kind_t kind = (mx_kind_t)(ip[5] >> 1);
     uint64_t at = ip[2] - 1;
@@ -2212,8 +3355,182 @@ void mx_jit_init_ik(mx_jit_cc_t *cc) {
     mx_jit_slow_join(cc);
 }
 
+void mx_jit_table_new(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    uint32_t out = (uint32_t)ip[1];
+    uint32_t narray = (uint32_t)ip[2] & MX_IR_TABLE_HINT_MASK;
+    uint32_t nhash = (uint32_t)ip[2] >> MX_IR_TABLE_HINT_BITS;
+    bool is_full = narray >= 1 && narray <= MX_TABLE_INLINE_ARRAY;
+    size_t size;
+    if (is_full) {
+        size = sizeof(mx_obj_table_t);
+    } else {
+        size = MX_TABLE_SHORT_SIZE;
+    }
+    int32_t bytes = (int32_t)((size + 7) & ~(size_t)7);
+    if (nhash != 0 || (narray != 0 && !is_full) || bytes > MX_GC_LINE_SIZE || MX_GC_STRESS) {
+        mx_jit_hop_call(cc, MX_HOP_TABLE_NEW);
+        mx_jit_drop(cc, out);
+        return;
+    }
+    uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_NEW);
+    uint8_t *reload = cc->cold.p;
+    mx_x64_load(&cc->cold, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(out));
+    uint8_t *back = mx_jit_label_jmp(&cc->cold);
+    mx_x64_patch(cc->slow_join, reload);
+    mx_jit_bump_table(cc, is_full, stub);
+    mx_x64_patch(back, cc->hot.p);
+    mx_x64_reg_t d = mx_jit_def_g(cc, out);
+    mx_x64_mov_rr(&cc->hot, d, MX_X64_RDX);
+    if (is_full) {
+        cc->fresh = cc->off + out;
+        cc->fresh_len = 0;
+    }
+}
+
+void mx_jit_bump_table(mx_jit_cc_t *cc, bool is_full, uint8_t *stub) {
+    size_t size;
+    if (is_full) {
+        size = sizeof(mx_obj_table_t);
+    } else {
+        size = MX_TABLE_SHORT_SIZE;
+    }
+    int32_t bytes = (int32_t)((size + 7) & ~(size_t)7);
+    mx_obj_table_t tmpl;
+    memset(&tmpl, 0, sizeof(tmpl));
+    tmpl.head.kind = cc->vm->kinds.table;
+    tmpl.head.is_container = true;
+    tmpl.is_plain = true;
+    tmpl.is_short = !is_full;
+    if (is_full) {
+        tmpl.array_cap = MX_TABLE_INLINE_ARRAY;
+    }
+    const uint8_t *image = (const uint8_t *)&tmpl;
+    int32_t gc_at = (int32_t)offsetof(mx_gc_t, small);
+    int32_t cycle_at = (int32_t)offsetof(mx_gc_t, cycle);
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, gc));
+    mx_x64_load(&cc->hot, MX_X64_RDX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, cursor));
+    mx_x64_test_rr(&cc->hot, MX_X64_RDX, MX_X64_RDX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+    mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, limit));
+    mx_x64_alu_rr(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RDX);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_CMP, MX_X64_RCX, bytes);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_B, stub);
+    mx_x64_lea(&cc->hot, MX_X64_RCX, MX_X64_RDX, bytes);
+    mx_x64_store(&cc->hot, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, cursor), MX_X64_RCX);
+    mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, bytes_since_gc));
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RCX, bytes);
+    mx_x64_store(&cc->hot, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, bytes_since_gc), MX_X64_RCX);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, cycle_at + (int32_t)offsetof(mx_gc_cycle_t, threshold), MX_X64_RCX);
+    uint8_t *due = mx_jit_label(&cc->hot, MX_X64_CC_BE);
+    uint8_t *counted = cc->hot.p;
+    mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, block));
+    mx_x64_mov_rr(&cc->hot, MX_X64_RAX, MX_X64_RDX);
+    mx_x64_alu_rr(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, MX_X64_RCX);
+    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHR, MX_X64_RAX, 3);
+    mx_x64_bts_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_gc_block_t, starts), MX_X64_RAX);
+    for (size_t at = 0; at < MX_TABLE_SHORT_SIZE; at += 8) {
+        uint64_t word = 0;
+        for (size_t b = 0; b < 8; b++) {
+            word |= (uint64_t)image[at + b] << (8 * b);
+        }
+        if (mx_jit_fits32(word)) {
+            mx_x64_store_i32(&cc->hot, MX_X64_RDX, (int32_t)at, (int32_t)word);
+        } else {
+            mx_x64_mov_ri(&cc->hot, MX_X64_RCX, word);
+            mx_x64_store(&cc->hot, MX_X64_RDX, (int32_t)at, MX_X64_RCX);
+        }
+    }
+    if (is_full) {
+        mx_x64_lea(&cc->hot, MX_X64_RCX, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, inline_array));
+        mx_x64_store(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, array), MX_X64_RCX);
+    }
+    mx_x64_patch(due, cc->cold.p);
+    mx_x64_store32_i(&cc->cold, MX_X64_R12, (int32_t)offsetof(mx_t, gc_pending), 1);
+    mx_x64_alu8_mi(&cc->cold, MX_X64_ALU_OR, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 1);
+    mx_x64_jmp(&cc->cold, counted);
+}
+
+void mx_jit_varargs(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    uint32_t out = (uint32_t)ip[1];
+    if (ip[2] != 0 || sizeof(mx_obj_table_t) > MX_GC_LINE_SIZE || MX_GC_STRESS) {
+        mx_jit_hop_call(cc, MX_HOP_VARARGS);
+        mx_jit_drop(cc, out);
+        return;
+    }
+    uint32_t frame = mx_ir_func_frame(cc->rb->block->func);
+    int32_t count_at = (int32_t)(frame * sizeof(mx_val_t));
+    int32_t spill_at = (int32_t)((frame + 2) * sizeof(mx_val_t));
+    int32_t inline_at = (int32_t)offsetof(mx_obj_table_t, inline_array);
+    int32_t kind_at = (int32_t)offsetof(mx_obj_t, kind);
+    uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_VARARGS);
+    uint8_t *reload = cc->cold.p;
+    mx_x64_load(&cc->cold, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(out));
+    uint8_t *back = mx_jit_label_jmp(&cc->cold);
+    mx_x64_patch(cc->slow_join, reload);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, MX_TABLE_INLINE_ARRAY);
+    mx_x64_alu_rm(&cc->hot, MX_X64_ALU_CMP, MX_X64_RCX, MX_X64_RBX, count_at);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_B, stub);
+    mx_jit_bump_table(cc, true, stub);
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RBX, count_at);
+    mx_x64_store32(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, array_len), MX_X64_RAX);
+    uint8_t *ends[MX_TABLE_INLINE_ARRAY];
+    for (uint32_t i = 0; i < MX_TABLE_INLINE_ARRAY; i++) {
+        int32_t from = spill_at + (int32_t)(i * sizeof(mx_obj_t));
+        int32_t to = inline_at + (int32_t)(i * sizeof(mx_obj_t));
+        mx_x64_alu_ri(&cc->hot, MX_X64_ALU_CMP, MX_X64_RAX, (int32_t)i);
+        ends[i] = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        mx_x64_movsd_load(&cc->hot, MX_JIT_XMM_SCRATCH, MX_X64_RBX, from);
+        mx_x64_movsd_store(&cc->hot, MX_X64_RDX, to, MX_JIT_XMM_SCRATCH);
+        mx_x64_movsd_load(&cc->hot, MX_JIT_XMM_SCRATCH, MX_X64_RBX, from + 8);
+        mx_x64_movsd_store(&cc->hot, MX_X64_RDX, to + 8, MX_JIT_XMM_SCRATCH);
+    }
+    for (uint32_t i = 0; i < MX_TABLE_INLINE_ARRAY; i++) {
+        mx_x64_patch(ends[i], cc->hot.p);
+    }
+    uint8_t *border = cc->hot.p;
+    mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
+    uint8_t *empty = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RAX);
+    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
+    mx_x64_lea_x(&cc->hot, MX_X64_RCX, MX_X64_RDX, MX_X64_RCX, inline_at - (int32_t)sizeof(mx_obj_t));
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, kind_at, MX_KIND_NIL);
+    uint8_t *found = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, 1);
+    mx_x64_jmp(&cc->hot, border);
+    mx_x64_patch(empty, cc->hot.p);
+    mx_x64_patch(found, cc->hot.p);
+    mx_x64_store32(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, len), MX_X64_RAX);
+    mx_x64_patch(back, cc->hot.p);
+    mx_x64_reg_t d = mx_jit_def_g(cc, out);
+    mx_x64_mov_rr(&cc->hot, d, MX_X64_RDX);
+}
+
 void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop) {
     uintptr_t *ip = cc->ip;
+    mx_kind_t known_kind = (mx_kind_t)(ip[4] >> 1);
+    uint8_t known = MX_JIT_NONE;
+    if (hop == MX_HOP_TABLE_SET_IR && known_kind != MX_KIND_NIL) {
+        known = mx_jit_array_of(cc, cc->off + (uint32_t)ip[1], cc->off + (uint32_t)ip[2]);
+    }
+    if (known != MX_JIT_NONE) {
+        cc->age += 1;
+        cc->g[known].age = cc->age;
+        cc->g[known].is_pinned = true;
+        if (mx_jit_kind_is_ref(known_kind)) {
+            mx_x64_reg_t tt = mx_jit_use_g(cc, (uint32_t)ip[1]);
+            uint8_t *stub = mx_jit_slow_stub(cc, hop);
+            mx_jit_barrier(cc, tt, known_kind, stub);
+            mx_x64_store16_i(&cc->hot, known, (int32_t)offsetof(mx_obj_t, kind), known_kind);
+            mx_jit_store_arg(cc, known, (int32_t)offsetof(mx_obj_t, val), ip + 3, MX_X64_RAX);
+            mx_jit_slow_join(cc);
+        } else {
+            mx_x64_store16_i(&cc->hot, known, (int32_t)offsetof(mx_obj_t, kind), known_kind);
+            mx_jit_store_arg(cc, known, (int32_t)offsetof(mx_obj_t, val), ip + 3, MX_X64_RAX);
+        }
+        return;
+    }
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
     mx_x64_reg_t k = 0;
     if (hop == MX_HOP_TABLE_SET_IR) {
@@ -2242,8 +3559,10 @@ void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop) {
         mx_x64_alu_rm(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, array));
         disp = 0;
     } else {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[2] - 1);
         mx_x64_cmp32_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, array_len), (int32_t)(ip[2] - 1));
-        mx_x64_jcc(&cc->hot, MX_X64_CC_BE, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_BE, cc->cold.p);
+        join = mx_jit_append(cc, t, kind, ip + 3, stub);
         mx_x64_load(&cc->hot, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, array));
         disp = (int32_t)((ip[2] - 1) * sizeof(mx_obj_t));
     }
@@ -2260,11 +3579,11 @@ void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop) {
 
 void mx_jit_set_var(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
-    const mx_jit_bit_t *plain = &cc->vm->jit.layout.table_plain;
     bool is_table_reg = (ip[2] & 1) == 0 && (mx_kind_t)(ip[2] >> 1) == cc->vm->kinds.table;
-    bool is_str_reg = (ip[4] & 1) == 0 && (mx_kind_t)(ip[4] >> 1) == MX_KIND_STRING;
+    mx_kind_t key_kind = (mx_kind_t)(ip[4] >> 1);
+    bool is_key_reg = (ip[4] & 1) == 0 && (key_kind == MX_KIND_STRING || key_kind == MX_KIND_CLOSURE || key_kind >= MX_KIND_FIRST_DATA);
     mx_kind_t kind = (mx_kind_t)(ip[6] >> 1);
-    if (!is_table_reg || !is_str_reg || kind == MX_KIND_NIL) {
+    if (!is_table_reg || !is_key_reg) {
         uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_SET);
         mx_x64_jmp(&cc->hot, stub);
         mx_jit_slow_join(cc);
@@ -2273,19 +3592,85 @@ void mx_jit_set_var(mx_jit_cc_t *cc) {
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
     mx_x64_reg_t k = mx_jit_use_g(cc, (uint32_t)ip[3]);
     uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_SET);
+    mx_jit_miss_t probe = mx_jit_set_probe(cc, t, k, key_kind, 0, kind, ip + 5, stub);
+    mx_x64_jmp(&cc->hot, probe.start);
+    mx_jit_slow_join(cc);
+    mx_x64_patch(probe.found, cc->hot.p);
+}
+
+mx_jit_miss_t mx_jit_set_probe(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub) {
+    const mx_jit_bit_t *plain = &cc->vm->jit.layout.table_plain;
+    mx_x64_t hot = cc->hot;
+    cc->hot = cc->cold;
+    uint8_t *start = cc->hot.p;
     mx_x64_test8_mi(&cc->hot, t, (int32_t)plain->off, plain->mask);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
     mx_x64_mov_rr(&cc->hot, MX_X64_RAX, t);
-    mx_x64_mov_rr(&cc->hot, MX_X64_RDX, k);
-    mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_PROBE]);
+    if (k == MX_JIT_NONE) {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RDX, lit);
+    } else {
+        mx_x64_mov_rr(&cc->hot, MX_X64_RDX, k);
+    }
+    if (key_kind == MX_KIND_STRING) {
+        mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_PROBE]);
+    } else {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, key_kind);
+        mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_LOOKUP_REF]);
+    }
     mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 1);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    uint8_t *absent = mx_jit_label(&cc->hot, MX_X64_CC_NE);
     mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), MX_KIND_NIL);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
     mx_jit_barrier(cc, t, kind, stub);
     mx_x64_store16_i(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
-    mx_jit_store_arg(cc, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val), ip + 5, MX_X64_RAX);
-    mx_jit_slow_join(cc);
+    mx_jit_store_arg(cc, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val), arg, MX_X64_RAX);
+    uint8_t *done = mx_jit_label_jmp(&cc->hot);
+    mx_x64_patch(absent, cc->hot.p);
+    if (key_kind == MX_KIND_STRING && kind != MX_KIND_NIL) {
+        mx_jit_insert_str(cc, t, k, lit, kind, arg, stub);
+        mx_x64_jmp(&cc->hot, done - 5);
+    } else {
+        mx_x64_jmp(&cc->hot, stub);
+    }
+    cc->cold = cc->hot;
+    cc->hot = hot;
+    return (mx_jit_miss_t) { .start = start, .found = done };
+}
+
+void mx_jit_insert_str(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint64_t lit, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub) {
+    const mx_jit_layout_t *layout = &cc->vm->jit.layout;
+    mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 0);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+    uint8_t *over = mx_jit_label_jmp(&cc->hot);
+    uint8_t *fail = cc->hot.p;
+    mx_x64_pop(&cc->hot, MX_X64_RCX);
+    mx_x64_jmp(&cc->hot, stub);
+    mx_x64_patch(over, cc->hot.p);
+    mx_x64_push(&cc->hot, MX_X64_RCX);
+    mx_jit_no_newindex(cc, t, fail);
+    mx_x64_pop(&cc->hot, MX_X64_RCX);
+    mx_jit_barrier(cc, t, MX_KIND_STRING, stub);
+    mx_x64_movzx8(&cc->hot, MX_X64_RDX, t, (int32_t)layout->table_size.off);
+    mx_x64_and32_ri(&cc->hot, MX_X64_RDX, layout->table_size.mask);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)cc->vm->jit.room);
+    mx_x64_load_x(&cc->hot, MX_X64_RAX, MX_X64_RAX, MX_X64_RDX, 0);
+    mx_x64_cmp32_rm(&cc->hot, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, used));
+    mx_x64_jcc(&cc->hot, MX_X64_CC_BE, stub);
+    mx_x64_alu32_mi8(&cc->hot, MX_X64_ALU_ADD, t, (int32_t)offsetof(mx_obj_table_t, used), 1);
+    mx_x64_store16_i(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_STRING);
+    if (k == MX_JIT_NONE) {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, lit);
+        mx_x64_store(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RAX);
+        mx_x64_load32(&cc->hot, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_str_t, hash));
+    } else {
+        mx_x64_store(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key), k);
+        mx_x64_load32(&cc->hot, MX_X64_RAX, k, (int32_t)offsetof(mx_str_t, hash));
+    }
+    mx_x64_store32(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, hash), MX_X64_RAX);
+    mx_x64_store16_i(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
+    mx_jit_store_arg(cc, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val), arg, MX_X64_RAX);
 }
 
 uint8_t *mx_jit_append(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub) {
@@ -2415,7 +3800,7 @@ void mx_jit_cold_nil(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uint
     }
 }
 
-mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, int32_t at, uint8_t *stub) {
+mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, int32_t at, uint8_t *stub, uint32_t land_size, bool is_own) {
     mx_t *vm = cc->vm;
     mx_x64_t *a = &cc->cold;
     uint8_t *start = a->p;
@@ -2434,19 +3819,37 @@ mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t 
     mx_x64_cmp32_ri(a, MX_X64_RAX, 1);
     uint8_t *found = mx_jit_label(a, MX_X64_CC_E);
     uintptr_t *nil_code = mx_run_cache_find(&rec->cache, (uintptr_t)2 << 48);
+    uint8_t *absent;
     if (nil_code == NULL || rec->has_cell_out) {
         mx_x64_jmp(a, stub);
+        absent = stub;
     } else {
         mx_x64_cmp32_ri(a, MX_X64_RAX, 0);
         mx_x64_jcc(a, MX_X64_CC_NE, stub);
+        absent = a->p;
         mx_jit_cold_nil(cc, rec, out, nil_code);
     }
     mx_x64_patch(found, a->p);
+    if (is_own) {
+        mx_x64_cmp_mi(a, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+        uint8_t *plain = mx_jit_label(a, MX_X64_CC_E);
+        mx_x64_mov_rr(a, MX_X64_RAX, t);
+        mx_x64_mov_ri(a, MX_X64_RDX, lit);
+        mx_x64_call_rip(a, &vm->jit.slots[MX_JIT_SLOT_PROBE]);
+        mx_x64_cmp32_ri(a, MX_X64_RAX, 1);
+        mx_x64_jcc(a, MX_X64_CC_NE, stub);
+        mx_x64_patch(plain, a->p);
+    }
+    if (land_size != UINT32_MAX) {
+        mx_x64_cmp_mi(a, t, (int32_t)offsetof(mx_obj_table_t, entries), 0);
+        mx_x64_jcc(a, MX_X64_CC_E, stub);
+        mx_jit_check_size(cc, a, t, land_size, stub);
+    }
     if (at != 0) {
         mx_x64_lea(a, MX_X64_RCX, MX_X64_RCX, -at);
     }
     uint8_t *site = mx_jit_label_jmp(a);
-    return (mx_jit_miss_t) { .start = start, .found = site };
+    return (mx_jit_miss_t) { .start = start, .found = site, .absent = absent };
 }
 
 uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
@@ -2464,23 +3867,11 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
         mx_x64_jmp(&cc->hot, stub);
         return 0;
     } else if (!has_value) {
-        mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, ip[3], 0, stub);
+        mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, ip[3], 0, stub, UINT32_MAX, false);
         mx_x64_patch(miss.found, stub);
         mx_x64_jmp(&cc->hot, miss.start);
         return 0;
     }
-    bool has_hint = hint < ((uint64_t)1 << 24);
-    int32_t at = 0;
-    if (has_hint) {
-        at = (int32_t)(hint * sizeof(mx_table_entry_t));
-    }
-    mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, ip[3], at, stub);
-    if (has_hint) {
-        mx_jit_check_slot(cc, t, hint, ip[3], miss.start);
-    } else {
-        mx_x64_jmp(&cc->hot, miss.start);
-    }
-    mx_x64_patch(miss.found, cc->hot.p);
     uintptr_t *word;
     mx_kind_t kind;
     if (has_hot) {
@@ -2490,8 +3881,76 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
         word = mx_jit_cell(cc, way.code);
         kind = way.kind;
     }
-    mx_jit_kind_ways(cc, rec, out, kind, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val_kind), at + (int32_t)offsetof(mx_table_entry_t, val), stub, 0);
-    return mx_jit_finish_get(cc, rec, out, word, kind, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val));
+    uint32_t abs = cc->off + (uint32_t)ip[2];
+    int32_t val_kind_at = (int32_t)offsetof(mx_table_entry_t, val_kind);
+    int32_t val_at = (int32_t)offsetof(mx_table_entry_t, val);
+    uint8_t slot = mx_jit_slot_of(cc, abs, ip[3]);
+    if (slot != MX_JIT_NONE) {
+        cc->age += 1;
+        cc->g[slot].age = cc->age;
+        cc->g[slot].is_pinned = true;
+        mx_jit_kind_ways(cc, rec, out, kind, slot, val_kind_at, val_at, stub, 0, false);
+        return mx_jit_finish_get(cc, rec, out, word, kind, slot, val_at);
+    }
+    bool has_hint = hint < ((uint64_t)1 << 24);
+    int32_t at = 0;
+    uint32_t size = 0;
+    if (has_hint) {
+        at = (int32_t)(hint * sizeof(mx_table_entry_t));
+        size = mx_jit_size_for(hint);
+    }
+    uint8_t fact = mx_jit_fact_of(cc, abs);
+    bool is_making = has_hint && fact == MX_JIT_NONE && out != (uint32_t)ip[2];
+    bool is_raising = has_hint && fact != MX_JIT_NONE && cc->g[fact].bits < size;
+    uint32_t land_size = UINT32_MAX;
+    if (is_making || is_raising) {
+        land_size = size;
+    }
+    bool is_slot = out != (uint32_t)ip[2] && has_hint;
+    mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, ip[3], at, stub, land_size, is_slot);
+    bool is_merged = has_hint && rec->cache.more == NULL;
+    mx_kind_t hint_kind;
+    if (is_merged) {
+        hint_kind = kind;
+    } else {
+        hint_kind = MX_KIND_MIXED;
+    }
+    if (has_hint && fact != MX_JIT_NONE) {
+        cc->age += 1;
+        cc->g[fact].age = cc->age;
+        cc->g[fact].is_pinned = true;
+        if (cc->g[fact].bits < size) {
+            mx_jit_check_size(cc, &cc->hot, t, size, miss.start);
+            cc->g[fact].bits = size;
+        }
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, fact);
+        mx_jit_check_kinds(cc, at, hint_kind, miss.start);
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[3]);
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RAX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss.start);
+    } else if (has_hint) {
+        mx_jit_check_slot(cc, t, hint, ip[3], hint_kind, miss.start);
+    } else {
+        mx_x64_jmp(&cc->hot, miss.start);
+    }
+    if (is_merged) {
+        mx_x64_patch(miss.found, cc->cold.p);
+        mx_x64_cmp16_mi(&cc->cold, MX_X64_RCX, at + val_kind_at, kind);
+        mx_x64_jcc(&cc->cold, MX_X64_CC_NE, stub);
+        mx_x64_jmp(&cc->cold, cc->hot.p);
+    } else {
+        mx_x64_patch(miss.found, cc->hot.p);
+    }
+    if (is_making) {
+        mx_jit_make_fact(cc, t, abs, size);
+    }
+    if (!is_merged) {
+        mx_jit_kind_ways(cc, rec, out, kind, MX_X64_RCX, at + val_kind_at, at + val_at, stub, 0, false);
+    }
+    if (is_slot) {
+        mx_jit_make_slot(cc, abs, ip[3], at);
+    }
+    return mx_jit_finish_get(cc, rec, out, word, kind, MX_X64_RCX, at + val_at);
 }
 
 uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
@@ -2502,10 +3961,74 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
     if (hop == MX_HOP_TABLE_GET_IR) {
         k = mx_jit_use_g(cc, (uint32_t)ip[3]);
     }
+    bool is_fresh = hop == MX_HOP_TABLE_GET_IK && cc->fresh == cc->off + (uint32_t)ip[2] && ip[3] - 1 < cc->fresh_len;
+    if (hop != MX_HOP_TABLE_GET_IK) {
+        cc->fresh = UINT32_MAX;
+    }
+    if (is_fresh && mx_jit_has_hot(ip + 5) && cc->fresh_kinds[ip[3] - 1] == (mx_kind_t)ip[5]) {
+        int32_t slot = (int32_t)(offsetof(mx_obj_table_t, inline_array) + (ip[3] - 1) * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+        return mx_jit_finish_get(cc, (const mx_resume_t *)ip[4], (uint32_t)ip[1], &ip[6], (mx_kind_t)ip[5], t, slot);
+    }
     uint8_t *stub = mx_jit_get_stub(cc, hop);
-    if (!mx_jit_has_hot(ip + 5) || (hop == MX_HOP_TABLE_GET_IK && ip[3] - 1 >= ((uint64_t)1 << 24))) {
+    const mx_resume_t *rec = (const mx_resume_t *)ip[4];
+    bool has_hot = mx_jit_has_hot(ip + 5);
+    mx_jit_way_t way = mx_jit_value_way(rec);
+    if ((!has_hot && (way.code == NULL || rec->has_cell_out)) || (hop == MX_HOP_TABLE_GET_IK && ip[3] - 1 >= ((uint64_t)1 << 24))) {
         mx_x64_jmp(&cc->hot, stub);
         return 0;
+    }
+    uintptr_t *word;
+    mx_kind_t kind;
+    if (has_hot) {
+        word = &ip[6];
+        kind = (mx_kind_t)ip[5];
+    } else {
+        word = mx_jit_cell(cc, way.code);
+        kind = way.kind;
+    }
+    uint8_t known = MX_JIT_NONE;
+    if (hop == MX_HOP_TABLE_GET_IR) {
+        known = mx_jit_array_of(cc, cc->off + (uint32_t)ip[2], cc->off + (uint32_t)ip[3]);
+    }
+    if (known != MX_JIT_NONE) {
+        cc->age += 1;
+        cc->g[known].age = cc->age;
+        cc->g[known].is_pinned = true;
+        mx_jit_kind_ways(cc, rec, (uint32_t)ip[1], kind, known, (int32_t)offsetof(mx_obj_t, kind), (int32_t)offsetof(mx_obj_t, val), stub, 0, false);
+        return mx_jit_finish_get(cc, rec, (uint32_t)ip[1], word, kind, known, (int32_t)offsetof(mx_obj_t, val));
+    }
+    uintptr_t *nil_code = mx_run_cache_find(&rec->cache, (uintptr_t)2 << 48);
+    uint8_t *past = stub;
+    if (!rec->has_cell_out) {
+        past = cc->cold.p;
+        mx_x64_test8_mi(&cc->cold, t, (int32_t)layout->table_int_hash.off, layout->table_int_hash.mask);
+        uint8_t *no_hash = mx_jit_label(&cc->cold, MX_X64_CC_E);
+        mx_x64_mov_rr(&cc->cold, MX_X64_RAX, t);
+        if (hop == MX_HOP_TABLE_GET_IR) {
+            mx_x64_mov_rr(&cc->cold, MX_X64_RDX, k);
+        } else {
+            mx_x64_mov_ri(&cc->cold, MX_X64_RDX, ip[3]);
+        }
+        mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_PROBE_INT]);
+        mx_x64_cmp32_ri(&cc->cold, MX_X64_RAX, 1);
+        uint8_t *absent = mx_jit_label(&cc->cold, MX_X64_CC_NE);
+        mx_x64_cmp16_mi(&cc->cold, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
+        mx_x64_jcc(&cc->cold, MX_X64_CC_NE, stub);
+        mx_x64_load(&cc->cold, MX_X64_RAX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val));
+        const uint64_t *live = mx_jit_live(cc, rec->target);
+        mx_jit_flush_live(cc, &cc->cold, (uint32_t)ip[1], live, live);
+        mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_disp((uint32_t)ip[1]), MX_X64_RAX);
+        uint8_t *leave = mx_jit_label_jmp(&cc->cold);
+        mx_jit_edge_stub(cc, leave, word, 0);
+        mx_x64_patch(no_hash, cc->cold.p);
+        mx_x64_patch(absent, cc->cold.p);
+        if (nil_code != NULL) {
+            mx_x64_cmp_mi(&cc->cold, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+            mx_x64_jcc(&cc->cold, MX_X64_CC_NE, stub);
+            mx_jit_cold_nil(cc, rec, (uint32_t)ip[1], nil_code);
+        } else {
+            mx_x64_jmp(&cc->cold, stub);
+        }
     }
     mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
@@ -2514,18 +4037,21 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
         mx_x64_lea(&cc->hot, MX_X64_RAX, k, -1);
         mx_x64_load32(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, array_len));
         mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, MX_X64_RAX, MX_X64_RCX);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_AE, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_AE, past);
         mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHL, MX_X64_RAX, 4);
         mx_x64_alu_rm(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, array));
         disp = 0;
     } else {
         mx_x64_cmp32_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, array_len), (int32_t)(ip[3] - 1));
-        mx_x64_jcc(&cc->hot, MX_X64_CC_BE, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_BE, past);
         mx_x64_load(&cc->hot, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, array));
         disp = (int32_t)((ip[3] - 1) * sizeof(mx_obj_t));
     }
-    mx_jit_kind_ways(cc, (const mx_resume_t *)ip[4], (uint32_t)ip[1], (mx_kind_t)ip[5], MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, kind), disp + (int32_t)offsetof(mx_obj_t, val), stub, 0);
-    return mx_jit_finish_get(cc, (const mx_resume_t *)ip[4], (uint32_t)ip[1], &ip[6], (mx_kind_t)ip[5], MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, val));
+    mx_jit_kind_ways(cc, rec, (uint32_t)ip[1], kind, MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, kind), disp + (int32_t)offsetof(mx_obj_t, val), stub, 0, false);
+    if (hop == MX_HOP_TABLE_GET_IR && ip[1] != ip[2] && ip[1] != ip[3]) {
+        mx_jit_make_array(cc, cc->off + (uint32_t)ip[2], cc->off + (uint32_t)ip[3]);
+    }
+    return mx_jit_finish_get(cc, rec, (uint32_t)ip[1], word, kind, MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, val));
 }
 
 uint32_t mx_jit_method_get(mx_jit_cc_t *cc) {
@@ -2542,7 +4068,7 @@ uint32_t mx_jit_method_get(mx_jit_cc_t *cc) {
     mx_x64_cmp16_mi(&cc->hot, MX_X64_RAX, methods + (int32_t)offsetof(mx_obj_t, kind), cc->vm->kinds.table);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
     mx_x64_load(&cc->hot, MX_X64_RDX, MX_X64_RAX, methods + (int32_t)offsetof(mx_obj_t, val));
-    mx_jit_check_slot(cc, MX_X64_RDX, hint, ip[3], stub);
+    mx_jit_check_slot(cc, MX_X64_RDX, hint, ip[3], MX_KIND_MIXED, stub);
     mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val_kind), (uint16_t)ip[7]);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
     return mx_jit_finish_get(cc, (const mx_resume_t *)ip[4], (uint32_t)ip[1], &ip[8], (mx_kind_t)ip[7], MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val));
@@ -2572,13 +4098,14 @@ void mx_jit_upval_load(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index, mx_kind
 
 uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
-    if (cc->rb->block->func->has_cells) {
+    bool has_cells = cc->rb->block->func->has_cells;
+    if (has_cells) {
         mx_jit_flush(cc);
     }
-    mx_x64_reg_t cl = mx_jit_use_g(cc, 0);
-    uint8_t *stub = mx_jit_get_stub(cc, MX_HOP_UPVAL_GET);
     const mx_resume_t *rec = (const mx_resume_t *)ip[3];
     uint32_t out = (uint32_t)ip[1];
+    uint32_t key = mx_jit_upval_fact(cc->off, (uint32_t)ip[2]);
+    uint8_t fact = mx_jit_find(cc->g, 16, key);
     uintptr_t *word;
     mx_kind_t kind;
     if (mx_jit_has_hot(ip + 5)) {
@@ -2587,14 +4114,36 @@ uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
     } else {
         mx_jit_way_t way = mx_jit_any_way(rec);
         if (way.code == NULL || rec->has_cell_out) {
-            mx_x64_jmp(&cc->hot, stub);
-            return 0;
+            word = NULL;
+        } else {
+            word = mx_jit_cell(cc, way.code);
         }
-        word = mx_jit_cell(cc, way.code);
         kind = way.kind;
+    }
+    if (word != NULL && fact != MX_JIT_NONE && cc->g[fact].bits == kind) {
+        cc->age += 1;
+        cc->g[fact].age = cc->age;
+        cc->g[fact].is_pinned = true;
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, fact);
+        return mx_jit_finish_rax(cc, rec, out, word, kind);
+    }
+    if (fact != MX_JIT_NONE) {
+        cc->g[fact] = (mx_jit_cache_t) { .reg = 0 };
+    }
+    mx_x64_reg_t cl = mx_jit_use_g(cc, 0);
+    uint8_t *stub = mx_jit_get_stub(cc, MX_HOP_UPVAL_GET);
+    if (word == NULL) {
+        mx_x64_jmp(&cc->hot, stub);
+        return 0;
     }
     mx_jit_upval_fetch(cc, cl, (uint32_t)ip[2]);
     mx_jit_reg_ways(cc, rec, out, kind, stub);
+    if (mx_jit_note_upval(cc, (uint32_t)ip[2], kind)) {
+        mx_x64_reg_t e = mx_jit_alloc_g(cc);
+        mx_jit_set(cc, &cc->g[e], key, false);
+        cc->g[e].bits = kind;
+        mx_x64_mov_rr(&cc->hot, e, MX_X64_RAX);
+    }
     return mx_jit_finish_rax(cc, rec, out, word, kind);
 }
 
@@ -2657,19 +4206,136 @@ void mx_jit_reg_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_k
 
 void mx_jit_upval_guard(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
-    if (cc->rb->block->func->has_cells) {
+    bool has_cells = cc->rb->block->func->has_cells;
+    if (has_cells) {
         mx_jit_flush(cc);
     }
+    mx_kind_t kind = (mx_kind_t)ip[3];
+    uint32_t key = mx_jit_upval_fact(cc->off, (uint32_t)ip[2]);
+    uint8_t fact = mx_jit_find(cc->g, 16, key);
+    if (fact != MX_JIT_NONE && cc->g[fact].bits == kind) {
+        cc->age += 1;
+        cc->g[fact].age = cc->age;
+        cc->g[fact].is_pinned = true;
+        mx_x64_reg_t d = mx_jit_def_g(cc, (uint32_t)ip[1]);
+        mx_x64_mov_rr(&cc->hot, d, fact);
+        return;
+    } else if (fact != MX_JIT_NONE) {
+        cc->g[fact] = (mx_jit_cache_t) { .reg = 0 };
+    }
     mx_x64_reg_t cl = mx_jit_use_g(cc, 0);
-    mx_jit_upval_load(cc, cl, (uint32_t)ip[2], (mx_kind_t)ip[3], mx_jit_exit_stub(cc));
+    mx_jit_upval_load(cc, cl, (uint32_t)ip[2], kind, mx_jit_exit_stub(cc));
+    if (mx_jit_note_upval(cc, (uint32_t)ip[2], kind)) {
+        mx_x64_reg_t e = mx_jit_alloc_g(cc);
+        mx_jit_set(cc, &cc->g[e], key, false);
+        cc->g[e].bits = kind;
+        mx_x64_mov_rr(&cc->hot, e, MX_X64_RAX);
+    }
     mx_x64_reg_t d = mx_jit_def_g(cc, (uint32_t)ip[1]);
     mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
+}
+
+void mx_jit_meta_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, const uintptr_t *way, uint8_t *exit) {
+    uintptr_t *ip = cc->ip;
+    uint32_t n = (uint32_t)ip[3];
+    uintptr_t *code = (uintptr_t *)way[5];
+    const mx_version_t *crb = (const mx_version_t *)code[-1];
+    uint32_t np = crb->nparams;
+    uint32_t frame = cc->rb->frame;
+    uint32_t callee = frame + 2;
+    uint32_t above = frame + 2 + crb->frame + 2 + 2 * (n + 1) + MX_RUN_SLACK;
+    uint64_t entry = way[1] + way[2] * sizeof(mx_table_entry_t);
+    mx_x64_load(&cc->hot, MX_X64_RAX, fn, (int32_t)offsetof(mx_obj_table_t, meta));
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, way[0]);
+    mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, MX_X64_RAX, MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, way[1]);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries), MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, entry);
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), MX_KIND_CLOSURE);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RDX, way[3]);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val), MX_X64_RDX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_STRING);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RDX, cc->vm->meta_call.key.val.bits);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RDX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
+    mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RBX);
+    mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
+    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
+    mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
+    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, bound));
+    mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
+    mx_x64_lea32(&cc->hot, MX_X64_RCX, MX_X64_RCX, -2);
+    mx_x64_store32(&cc->hot, MX_X64_RBX, mx_jit_disp(frame), MX_X64_RCX);
+    mx_x64_store32_i(&cc->hot, MX_X64_RBX, mx_jit_disp(frame) + 4, (int32_t)(MX_LINK_LUA | (1 << 8)));
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[5]);
+    mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(frame + 1), MX_X64_RAX);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, way[3]);
+    mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(callee), MX_X64_RAX);
+    for (uint32_t i = 0; i < np; i++) {
+        if (i == 0) {
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(callee + 1), fn);
+        } else if (i <= n) {
+            mx_jit_store_arg(cc, MX_X64_RBX, mx_jit_disp(callee + 1 + i), ip + 8 + 2 * (i - 1), MX_X64_RAX);
+        } else {
+            mx_x64_store_i32(&cc->hot, MX_X64_RBX, mx_jit_disp(callee + 1 + i), 0);
+        }
+    }
+    mx_x64_lea(&cc->hot, MX_X64_RBX, MX_X64_RBX, mx_jit_disp(callee));
+    mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 1);
+}
+
+void mx_jit_call_meta(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    mx_t *vm = cc->vm;
+    uint32_t n = (uint32_t)ip[3];
+    const uintptr_t *ic = ip + 8 + 2 * n;
+    mx_obj_t op = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_CALL];
+    bool is_default = mx_obj_is_ffi(op) && mx_obj_get_ffi(op) == vm->meta_call.fn;
+    bool is_table = (ip[2] & 1) == 0 && (mx_kind_t)(ip[2] >> 1) == vm->kinds.table;
+    const uintptr_t *ways[2];
+    uint32_t nways = 0;
+    for (uint32_t w = 0; w < 2; w++) {
+        const uintptr_t *way = ic + 6 * w;
+        const uintptr_t *code = (const uintptr_t *)way[5];
+        if (way[0] != 0 && code != NULL && way[4] != 0 && (way[4] & 1) == 0 && !((const mx_version_t *)code[-1])->is_vararg && ((const mx_version_t *)code[-1])->nparams <= 32) {
+            ways[nways] = way;
+            nways += 1;
+        }
+    }
+    if (!is_default || !is_table || n > 31 || nways == 0) {
+        mx_jit_stop(cc);
+        return;
+    }
+    mx_x64_reg_t fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    mx_jit_flush(cc);
+    uint8_t *exit = mx_jit_exit_stub(cc);
+    int32_t ops_at = (int32_t)(vm->kinds.table * sizeof(mx_kind_info_t) + offsetof(mx_kind_info_t, ops) + MX_OP_CALL * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, ops_at, MX_X64_RCX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    for (uint32_t i = 0; i < nways; i++) {
+        if (i + 1 < nways) {
+            uint8_t *tramp = cc->cold.p;
+            uint8_t *site = mx_jit_label_jmp(&cc->cold);
+            mx_jit_meta_frame(cc, fn, ways[i], tramp);
+            mx_x64_patch(site, cc->hot.p);
+        } else {
+            mx_jit_meta_frame(cc, fn, ways[i], exit);
+        }
+    }
 }
 
 bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, const uintptr_t *code) {
     const mx_version_t *crb = (const mx_version_t *)code[-1];
     const mx_ir_func_t *func = crb->block->func;
-    if (cc->ninline >= MX_JIT_INLINE_DEPTH || cc->inlined >= MX_JIT_INLINE_MAX || crb->is_hooked || func->nblocks > MX_JIT_INLINE_BLOCKS || cc->rb->block->func->has_cells) {
+    if (cc->ninline >= MX_JIT_INLINE_DEPTH || cc->inlined >= MX_JIT_INLINE_MAX || crb->is_hooked || crb->is_vararg || func->nblocks > MX_JIT_INLINE_BLOCKS || cc->rb->block->func->has_cells) {
         return false;
     } else if (rec->kind != MX_RESUME_VALUES || rec->want > 3 || rec->has_cell_out || crb->start_at != 0) {
         return false;
@@ -2681,7 +4347,7 @@ bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, const uint
             return false;
         }
     }
-    return code[1] != cc->vm->jit.back || code[2] >= cc->vm->jit.threshold;
+    return code[1] != cc->vm->jit.back || code[2] != 0;
 }
 
 uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t *code, uint8_t *stub) {
@@ -2694,7 +4360,7 @@ uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uin
     uint32_t k = cc->frame + 2;
     uint32_t above = k + crb->frame + 2 + 2 * (n + (uint32_t)is_spread) + MX_RUN_SLACK;
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && cc->g[i].reg >= cc->off + cc->frame) {
+        if (cc->g[i].is_used && mx_jit_fact_owner(cc->g[i].reg) >= cc->off + cc->frame) {
             cc->g[i].is_used = false;
             cc->g[i].is_dirty = false;
         }
@@ -2711,17 +4377,21 @@ uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uin
     if (is_spread) {
         mx_jit_spread_guard(cc, skind, stub);
     }
-    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
-    mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RBX);
-    mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
-    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
-    mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, limit));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, stub);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, cap));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, stub);
-    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, 2);
-    mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(cc->frame), MX_X64_RCX);
+    bool is_roomy = cc->room >= k + crb->frame + 2;
+    uint32_t room;
+    if (is_roomy) {
+        room = cc->room - k;
+    } else {
+        room = above - k;
+    }
+    uint8_t boff = mx_jit_use_boff(cc);
+    if (!is_roomy) {
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
+        mx_x64_lea32(&cc->hot, MX_X64_RDX, boff, (int32_t)above + 2);
+        mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, bound));
+        mx_x64_jcc(&cc->hot, MX_X64_CC_A, stub);
+    }
+    mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(cc->frame), boff);
     mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[4]);
     mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(cc->frame + 1), MX_X64_RAX);
     mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(k), fn);
@@ -2756,6 +4426,7 @@ uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uin
         .k = k,
         .nregs = cc->nregs,
         .frame = cc->frame,
+        .room = cc->room,
         .chain = cc->chain,
     };
     cc->ninline += 1;
@@ -2766,6 +4437,7 @@ uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uin
     cc->ip = code;
     cc->nregs = crb->block->func->nregs;
     cc->frame = crb->frame;
+    cc->room = room;
     cc->next_chain += 1;
     cc->chain = cc->next_chain;
     mx_x64_lea(&cc->hot, MX_X64_RBX, MX_X64_RBX, mx_jit_disp(k));
@@ -2806,10 +4478,11 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const uintptr_t *arg) {
     cc->link_tail = frame->link_tail;
     cc->nregs = frame->nregs;
     cc->frame = frame->frame;
+    cc->room = frame->room;
     cc->chain = frame->chain;
     cc->ninline -= 1;
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && cc->g[i].reg >= callee_abs - 2) {
+        if (cc->g[i].is_used && mx_jit_fact_owner(cc->g[i].reg) >= callee_abs - 2) {
             cc->g[i].is_used = false;
             cc->g[i].is_dirty = false;
         }
@@ -2881,23 +4554,46 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
     uintptr_t key = ip[5];
     uintptr_t *code = (uintptr_t *)ip[6];
     bool is_spread = ip[3] != 0;
-    if ((is_spread && (key >> 48) == 0) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || ((const mx_version_t *)code[-1])->is_vararg || ((const mx_version_t *)code[-1])->nparams > 32) {
+    if ((is_spread && (key >> 48) == 0) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || (is_spread && ((const mx_version_t *)code[-1])->is_vararg && (key >> 48) != MX_JIT_KEY_REST) || ((const mx_version_t *)code[-1])->nparams > 32) {
         mx_jit_call_frame(cc, MX_JIT_SLOT_CALL_LUA);
         return 0;
     }
     mx_x64_reg_t fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
     const mx_resume_cache_t *cache = (const mx_resume_cache_t *)(ip + 5);
-    if (cache->more == NULL && mx_jit_can_inline(cc, (const mx_resume_t *)ip[4], code)) {
+    const mx_resume_t *rec = (const mx_resume_t *)ip[4];
+    if (cache->more == NULL && mx_jit_can_inline(cc, rec, code)) {
         uint8_t *stub = cc->cold.p;
         mx_jit_spill(cc, &cc->cold);
         mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
         return mx_jit_call_inline(cc, fn, key, code, stub);
     }
-    mx_jit_flush(cc);
-    uint8_t *helper = mx_jit_frame_stub(cc, MX_JIT_SLOT_CALL_LUA);
     uintptr_t keys[MX_RESUME_WAYS];
     uintptr_t *codes[MX_RESUME_WAYS];
     uint32_t ways = mx_jit_call_ways(cache, keys, codes, is_spread);
+    bool is_poly = !is_spread && ways >= 2 && cc->nlabels + (cc->npend - cc->pend_at) + ways < MX_JIT_STITCH_MAX && cc->npend + ways < MX_JIT_STITCH_MAX && cc->inlined + ways <= MX_JIT_INLINE_MAX;
+    for (uint32_t i = 0; i < ways && is_poly; i++) {
+        is_poly = mx_jit_can_inline(cc, rec, codes[i]);
+    }
+    if (is_poly) {
+        uint8_t *helper = cc->cold.p;
+        mx_jit_spill(cc, &cc->cold);
+        mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
+        uint8_t *chain = cc->cold.p;
+        for (uint32_t i = 1; i < ways; i++) {
+            mx_x64_mov_ri(&cc->cold, MX_X64_RCX, keys[i] & MX_JIT_KEY_BLOCK);
+            mx_x64_cmp_mr(&cc->cold, fn, (int32_t)offsetof(mx_obj_closure_t, block), MX_X64_RCX);
+            uint8_t *other = mx_jit_label(&cc->cold, MX_X64_CC_NE);
+            uint8_t *site = mx_jit_label_jmp(&cc->cold);
+            mx_jit_push_pend(cc, codes[i], site);
+            cc->pend[cc->npend - 1].call_ip = ip;
+            cc->pend[cc->npend - 1].call_key = keys[i];
+            mx_x64_patch(other, cc->cold.p);
+        }
+        mx_x64_jmp(&cc->cold, helper);
+        return mx_jit_call_inline(cc, fn, keys[0], codes[0], chain);
+    }
+    mx_jit_flush(cc);
+    uint8_t *helper = mx_jit_frame_stub(cc, MX_JIT_SLOT_CALL_LUA);
     for (uint32_t i = 0; i < ways; i++) {
         if (i + 1 < ways) {
             uint8_t *tramp = cc->cold.p;
@@ -2920,7 +4616,7 @@ uint32_t mx_jit_call_ways(const mx_resume_cache_t *cache, uintptr_t *keys, uintp
         if (code != 0) {
             crb = (const mx_version_t *)((const uintptr_t *)code)[-1];
         }
-        if (crb != NULL && key != 0 && (key & 1) == 0 && ((key >> 48) != 0) == is_spread && !crb->is_vararg && crb->nparams <= 32) {
+        if (crb != NULL && key != 0 && (key & 1) == 0 && ((key >> 48) != 0) == is_spread && (!is_spread || !crb->is_vararg || (key >> 48) == MX_JIT_KEY_REST) && crb->nparams <= 32) {
             keys[n] = key;
             codes[n] = (uintptr_t *)code;
             n += 1;
@@ -2943,20 +4639,51 @@ void mx_jit_lua_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t
     uint32_t np = crb->nparams;
     uint32_t frame = cc->rb->frame;
     uint32_t above = frame + 2 + crb->frame + 2 + 2 * (n + (uint32_t)is_spread) + MX_RUN_SLACK;
+    bool is_rest = is_spread && (key >> 48) == MX_JIT_KEY_REST;
+    int32_t len_at = (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, len));
     mx_x64_mov_ri(&cc->hot, MX_X64_RCX, key & MX_JIT_KEY_BLOCK);
     mx_x64_cmp_mr(&cc->hot, fn, (int32_t)offsetof(mx_obj_closure_t, block), MX_X64_RCX);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
-    if (is_spread) {
+    if (is_spread && !is_rest) {
         mx_jit_spread_guard(cc, (mx_kind_t)((key >> 48) - 1), exit);
+    }
+    if (is_rest && np > n) {
+        mx_x64_load32(&cc->hot, MX_X64_RCX, MX_X64_R12, len_at);
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals)));
+        for (uint32_t p = n; p < np; p++) {
+            mx_kind_t want;
+            if (p + 1 < crb->nkinds) {
+                want = crb->kinds[p + 1];
+            } else {
+                want = MX_KIND_NIL;
+            }
+            int32_t at = (int32_t)((p - n) * sizeof(mx_obj_t) + offsetof(mx_obj_t, kind));
+            mx_x64_cmp32_ri(&cc->hot, MX_X64_RCX, (int32_t)(p - n));
+            if (want == MX_KIND_NIL) {
+                uint8_t *absent = mx_jit_label(&cc->hot, MX_X64_CC_BE);
+                mx_x64_cmp16_mi(&cc->hot, MX_X64_RAX, at, MX_KIND_NIL);
+                mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+                mx_x64_patch(absent, cc->hot.p);
+            } else {
+                mx_x64_jcc(&cc->hot, MX_X64_CC_BE, exit);
+                mx_x64_cmp16_mi(&cc->hot, MX_X64_RAX, at, want);
+                mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+            }
+        }
     }
     mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
     mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RBX);
     mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
     mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
     mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, limit));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, cap));
+    if (is_rest) {
+        mx_x64_push(&cc->hot, MX_X64_RCX);
+        mx_x64_load32(&cc->hot, MX_X64_RCX, MX_X64_R12, len_at);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_ADD, MX_X64_RDX, MX_X64_RCX);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_ADD, MX_X64_RDX, MX_X64_RCX);
+        mx_x64_pop(&cc->hot, MX_X64_RCX);
+    }
+    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, bound));
     mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
     uint32_t callee = frame + 2;
     mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, 2);
@@ -2967,12 +4694,70 @@ void mx_jit_lua_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t
     for (uint32_t i = 0; i < np; i++) {
         if (i < n) {
             mx_jit_store_arg(cc, MX_X64_RBX, mx_jit_disp(callee + 1 + i), ip + 8 + 2 * i, MX_X64_RAX);
-        } else if (is_spread && i == n) {
+        } else if (is_rest && i + 1 < crb->nkinds && crb->kinds[i + 1] != MX_KIND_NIL) {
+            mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals)));
+            mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RAX, (int32_t)((i - n) * sizeof(mx_obj_t) + offsetof(mx_obj_t, val)));
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(callee + 1 + i), MX_X64_RAX);
+        } else if (is_spread && !is_rest && i == n) {
             mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals)));
             mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, val));
             mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(callee + 1 + i), MX_X64_RAX);
         } else {
             mx_x64_store_i32(&cc->hot, MX_X64_RBX, mx_jit_disp(callee + 1 + i), 0);
+        }
+    }
+    if (crb->is_vararg) {
+        uint32_t nextra;
+        if (n > np) {
+            nextra = n - np;
+        } else {
+            nextra = 0;
+        }
+        uint32_t spill = callee + crb->frame;
+        uint32_t taken;
+        if (np > n) {
+            taken = np - n;
+        } else {
+            taken = 0;
+        }
+        if (is_rest) {
+            mx_x64_load32(&cc->hot, MX_X64_RAX, MX_X64_R12, len_at);
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, (int32_t)taken);
+            uint8_t *some = mx_jit_label(&cc->hot, MX_X64_CC_GE);
+            mx_x64_mov_ri(&cc->hot, MX_X64_RAX, 0);
+            mx_x64_patch(some, cc->hot.p);
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, (int32_t)nextra);
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(spill), MX_X64_RAX);
+        } else {
+            mx_x64_store_i32(&cc->hot, MX_X64_RBX, mx_jit_disp(spill), (int32_t)nextra);
+        }
+        for (uint32_t j = 0; j < nextra; j++) {
+            const uintptr_t *arg = ip + 8 + 2 * (np + j);
+            int32_t at = mx_jit_disp(spill + 2 + 2 * j);
+            mx_x64_store16_i(&cc->hot, MX_X64_RBX, at + (int32_t)offsetof(mx_obj_t, kind), (uint16_t)(arg[1] >> 1));
+            mx_jit_store_arg(cc, MX_X64_RBX, at + (int32_t)offsetof(mx_obj_t, val), arg, MX_X64_RAX);
+        }
+        if (is_rest) {
+            mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals)));
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, (int32_t)(taken * sizeof(mx_obj_t)));
+            mx_x64_load32(&cc->hot, MX_X64_RCX, MX_X64_R12, len_at);
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, (int32_t)taken);
+            uint8_t *more = mx_jit_label(&cc->hot, MX_X64_CC_GE);
+            mx_x64_mov_ri(&cc->hot, MX_X64_RCX, 0);
+            mx_x64_patch(more, cc->hot.p);
+            mx_x64_lea(&cc->hot, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(spill + 2 + 2 * nextra));
+            uint8_t *loop = cc->hot.p;
+            mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+            uint8_t *done = mx_jit_label(&cc->hot, MX_X64_CC_E);
+            mx_x64_load(&cc->hot, MX_X64_R11, MX_X64_RAX, 0);
+            mx_x64_store(&cc->hot, MX_X64_RDX, 0, MX_X64_R11);
+            mx_x64_load(&cc->hot, MX_X64_R11, MX_X64_RAX, 8);
+            mx_x64_store(&cc->hot, MX_X64_RDX, 8, MX_X64_R11);
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, (int32_t)sizeof(mx_obj_t));
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RDX, (int32_t)sizeof(mx_obj_t));
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, 1);
+            mx_x64_jmp(&cc->hot, loop);
+            mx_x64_patch(done, cc->hot.p);
         }
     }
     mx_x64_lea(&cc->hot, MX_X64_RBX, MX_X64_RBX, mx_jit_disp(callee));
@@ -2994,16 +4779,21 @@ void mx_jit_tailcall_lua(mx_jit_cc_t *cc) {
     uint32_t n = (uint32_t)ip[2];
     uintptr_t key = ip[4];
     uintptr_t *code = (uintptr_t *)ip[5];
-    if (ip[3] != 0 || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || ((const mx_version_t *)code[-1])->is_vararg || ((const mx_version_t *)code[-1])->nparams > 32) {
+    bool is_spread = ip[3] != 0;
+    if ((is_spread && ((key >> 48) == 0 || (key >> 48) == MX_JIT_KEY_REST)) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || ((const mx_version_t *)code[-1])->is_vararg || ((const mx_version_t *)code[-1])->nparams > 32) {
         mx_jit_call_frame(cc, MX_JIT_SLOT_TAILCALL_LUA);
         return;
     }
     mx_x64_reg_t fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
-    mx_jit_flush(cc);
-    uint8_t *helper = mx_jit_frame_stub(cc, MX_JIT_SLOT_TAILCALL_LUA);
+    if (cc->ninline != 0) {
+        mx_jit_flush(cc);
+    }
+    uint8_t *helper = cc->cold.p;
+    mx_jit_spill(cc, &cc->cold);
+    mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_TAILCALL_LUA);
     uintptr_t keys[MX_RESUME_WAYS];
     uintptr_t *codes[MX_RESUME_WAYS];
-    uint32_t ways = mx_jit_call_ways((const mx_resume_cache_t *)(ip + 4), keys, codes, false);
+    uint32_t ways = mx_jit_call_ways((const mx_resume_cache_t *)(ip + 4), keys, codes, is_spread);
     for (uint32_t i = 0; i < ways; i++) {
         if (i + 1 < ways) {
             uint8_t *tramp = cc->cold.p;
@@ -3021,29 +4811,34 @@ void mx_jit_tail_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_
     uint32_t n = (uint32_t)ip[2];
     const mx_version_t *crb = (const mx_version_t *)code[-1];
     uint32_t np = crb->nparams;
-    uint32_t above = crb->frame + 2 + 2 * n + MX_RUN_SLACK;
-    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, key);
+    bool is_spread = ip[3] != 0;
+    uint32_t above = crb->frame + 2 + 2 * (n + (uint32_t)is_spread) + MX_RUN_SLACK;
+    if (crb->is_vararg || (is_spread && (key >> 48) == MX_JIT_KEY_REST)) {
+        mx_x64_jmp(&cc->hot, exit);
+        return;
+    }
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, key & MX_JIT_KEY_BLOCK);
     mx_x64_cmp_mr(&cc->hot, fn, (int32_t)offsetof(mx_obj_closure_t, block), MX_X64_RCX);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
-    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
-    mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RBX);
-    mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
-    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
-    mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, limit));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, cap));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
-    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RBX, -16);
-    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHL, MX_X64_RAX, 24);
-    mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHR, MX_X64_RAX, 24);
-    mx_x64_btc_i(&cc->hot, MX_X64_RAX, 63);
-    mx_x64_store(&cc->hot, MX_X64_RBX, -16, MX_X64_RAX);
+    if (is_spread) {
+        mx_jit_spread_guard(cc, (mx_kind_t)((key >> 48) - 1), exit);
+    }
     const uintptr_t *args = ip + 7;
     uint32_t count = n;
     if (np < n) {
         count = np;
     }
+    if (cc->room < crb->frame + MX_RUN_SLACK || cc->room < cc->frame + 2 + count) {
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RBX);
+        mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
+        mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
+        mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
+        mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, bound));
+        mx_x64_jcc(&cc->hot, MX_X64_CC_A, exit);
+    }
+    mx_x64_store16_i(&cc->hot, MX_X64_RBX, -11, 0);
+    mx_x64_store16_i(&cc->hot, MX_X64_RBX, -10, 0x8000);
     if (mx_jit_tail_overlaps(args, count)) {
         for (uint32_t i = 0; i < count; i++) {
             mx_jit_store_arg(cc, MX_X64_RBX, mx_jit_disp(cc->frame + 2 + i), args + 2 * i, MX_X64_RAX);
@@ -3057,7 +4852,14 @@ void mx_jit_tail_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_
             mx_jit_store_arg(cc, MX_X64_RBX, mx_jit_disp(1 + i), args + 2 * i, MX_X64_RAX);
         }
     }
-    for (uint32_t i = count; i < np; i++) {
+    uint32_t filled = count;
+    if (is_spread && n < np) {
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals)));
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, val));
+        mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(1 + n), MX_X64_RAX);
+        filled = n + 1;
+    }
+    for (uint32_t i = filled; i < np; i++) {
         mx_x64_store_i32(&cc->hot, MX_X64_RBX, mx_jit_disp(1 + i), 0);
     }
     mx_x64_store(&cc->hot, MX_X64_RBX, 0, fn);
@@ -3109,13 +4911,13 @@ uint32_t mx_jit_many(mx_jit_cc_t *cc, const mx_resume_t *rec, uintptr_t key, uin
         mx_x64_jcc(&cc->hot, MX_X64_CC_B, stub);
     }
     for (uint32_t i = 0; i < want; i++) {
-        mx_x64_cmp16_mi(&cc->hot, src, at + (int32_t)(i * sizeof(mx_obj_t)) + kind_at, (uint16_t)(key >> (16 * i)));
+        mx_x64_cmp16_mi(&cc->hot, src, at + (int32_t)(i * sizeof(mx_obj_t)) + kind_at, mx_jit_key_kind(key, want, i));
         mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
     }
     bool can_stitch = mx_jit_can_stitch(cc, code);
     for (uint32_t i = 0; i < want; i++) {
         int32_t from = at + (int32_t)(i * sizeof(mx_obj_t)) + val_at;
-        mx_kind_t kind = (mx_kind_t)(key >> (16 * i));
+        mx_kind_t kind = mx_jit_key_kind(key, want, i);
         if (!can_stitch) {
             mx_x64_load(&cc->hot, MX_X64_RAX, src, from);
             mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(rec->out + i), MX_X64_RAX);
@@ -3155,7 +4957,7 @@ uint32_t mx_jit_call_ffi_result(mx_jit_cc_t *cc, const mx_resume_t *rec, int32_t
     uint32_t want = rec->want;
     uintptr_t flags = key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED);
     uint8_t *ways = mx_jit_ways_stub(cc, rec, MX_X64_RBX, at, after);
-    if (rec->kind != MX_RESUME_VALUES || want > 3 || rec->has_cell_out || code == NULL || mx_jit_key_len(key) != want + 1 || flags != MX_RUN_KEY_RESUMED) {
+    if (rec->kind != MX_RESUME_VALUES || want > MX_JIT_WANT_MAX || rec->has_cell_out || code == NULL || mx_jit_key_len(key) != want + 1 || flags != MX_RUN_KEY_RESUMED) {
         mx_x64_jmp(&cc->hot, ways);
         return 0;
     } else if (want != 1) {
@@ -3166,7 +4968,7 @@ uint32_t mx_jit_call_ffi_result(mx_jit_cc_t *cc, const mx_resume_t *rec, int32_t
     int32_t val_at = at + (int32_t)offsetof(mx_obj_t, val);
     mx_x64_cmp32_mi(&cc->hot, MX_X64_R12, len_at, 0);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, after);
-    mx_jit_kind_ways(cc, rec, rec->out, (mx_kind_t)key, MX_X64_RBX, kind_at, val_at, after, MX_RUN_KEY_RESUMED);
+    mx_jit_kind_ways(cc, rec, rec->out, (mx_kind_t)key, MX_X64_RBX, kind_at, val_at, after, MX_RUN_KEY_RESUMED, true);
     return mx_jit_finish_get(cc, rec, rec->out, mx_jit_cell(cc, code), (mx_kind_t)key, MX_X64_RBX, val_at);
 }
 
@@ -3178,7 +4980,8 @@ uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc) {
     mx_kind_t fn_kind = (mx_kind_t)(ip[2] >> 1);
     bool is_lit = (ip[2] & 1) != 0;
     bool is_spread = ip[4] != 0;
-    if (n > 32 || fn_kind != MX_KIND_FFI || ip[6] == 0 || (is_lit && ip[1] != ip[6])) {
+    bool is_cfn = fn_kind == cc->vm->kinds.cfn && !is_lit;
+    if (n > 32 || (fn_kind != MX_KIND_FFI && !is_cfn) || (!is_cfn && ip[6] == 0) || (is_lit && ip[1] != ip[6])) {
         mx_jit_call_frame(cc, MX_JIT_SLOT_FFI);
         return 0;
     }
@@ -3197,7 +5000,7 @@ uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc) {
     }
     mx_jit_flush(cc);
     uint8_t *helper = mx_jit_frame_stub(cc, MX_JIT_SLOT_FFI);
-    if (!is_lit) {
+    if (!is_lit && !is_cfn) {
         mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[6]);
         mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, fn, MX_X64_RAX);
         mx_x64_jcc(&cc->hot, MX_X64_CC_NE, helper);
@@ -3213,9 +5016,7 @@ uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc) {
     mx_x64_alu_rm(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, slots));
     mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SAR, MX_X64_RCX, 3);
     mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_RCX, (int32_t)above);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, limit));
-    mx_x64_jcc(&cc->hot, MX_X64_CC_A, helper);
-    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, cap));
+    mx_x64_cmp32_rm(&cc->hot, MX_X64_RDX, MX_X64_RAX, (int32_t)offsetof(mx_thread_t, bound));
     mx_x64_jcc(&cc->hot, MX_X64_CC_A, helper);
     for (uint32_t i = 0; i < n; i++) {
         const uintptr_t *arg = ip + 8 + 2 * i;
@@ -3238,8 +5039,12 @@ uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc) {
     mx_x64_store32_i(&cc->hot, MX_X64_RBX, mx_jit_disp(frame) + 4, MX_LINK_C);
     mx_x64_mov_ri(&cc->hot, MX_X64_RDX, (uint64_t)(uintptr_t)rec);
     mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(frame + 1), MX_X64_RDX);
-    mx_x64_store16_i(&cc->hot, MX_X64_RBX, mx_jit_disp(frame + 2) + kind_at, MX_KIND_FFI);
-    mx_x64_mov_ri(&cc->hot, MX_X64_RDX, ip[6]);
+    mx_x64_store16_i(&cc->hot, MX_X64_RBX, mx_jit_disp(frame + 2) + kind_at, fn_kind);
+    if (is_cfn) {
+        mx_x64_load(&cc->hot, MX_X64_RDX, MX_X64_RBX, mx_jit_disp((uint32_t)ip[1]));
+    } else {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RDX, ip[6]);
+    }
     mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(frame + 2) + val_at, MX_X64_RDX);
     mx_x64_lea32(&cc->hot, MX_X64_RDX, MX_X64_R13, (int32_t)frame);
     mx_x64_store32(&cc->hot, MX_X64_R14, (int32_t)offsetof(mx_thread_t, frame), MX_X64_RDX);
@@ -3254,10 +5059,16 @@ uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc) {
     mx_x64_mov_rr(&cc->hot, MX_X64_RDI, MX_X64_R12);
     mx_x64_mov_ri(&cc->hot, MX_X64_RSI, total);
     mx_x64_lea(&cc->hot, MX_X64_RDX, MX_X64_RBX, objs);
-    mx_val_t bits = { .bits = ip[6] };
-    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)mx_ref_obj(bits.ref));
+    if (is_cfn) {
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RBX, mx_jit_disp(frame + 2) + val_at);
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_cfn_t, fn));
+    } else {
+        mx_val_t bits = { .bits = ip[6] };
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)mx_ref_obj(bits.ref));
+    }
     mx_x64_call_r(&cc->hot, MX_X64_RAX);
     mx_jit_drop_all(cc);
+    cc->nseen = 0;
     mx_x64_alu32_mi8(&cc->hot, MX_X64_ALU_SUB, MX_X64_R12, (int32_t)offsetof(mx_t, no_gc), 1);
     mx_x64_alu8_mi(&cc->hot, MX_X64_ALU_AND, MX_X64_R12, pending_at + (int32_t)layout->pending_ok.off, (uint8_t)~layout->pending_ok.mask);
     mx_x64_load(&cc->hot, MX_X64_RBX, MX_X64_R14, (int32_t)offsetof(mx_thread_t, slots));
@@ -3290,7 +5101,7 @@ uint32_t mx_jit_get_var(mx_jit_cc_t *cc) {
     mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[2]);
     mx_x64_reg_t k = mx_jit_use_g(cc, (uint32_t)ip[4]);
     uint8_t *stub = mx_jit_get_stub(cc, MX_HOP_TABLE_GET);
-    mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, k, key_kind, 0, 0, stub);
+    mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, k, key_kind, 0, 0, stub, UINT32_MAX, false);
     if (way.code == NULL) {
         mx_x64_patch(miss.found, stub);
         mx_x64_jmp(&cc->hot, miss.start);
@@ -3299,7 +5110,7 @@ uint32_t mx_jit_get_var(mx_jit_cc_t *cc) {
         uintptr_t *ref_target = mx_jit_cell(cc, way.code);
         mx_x64_jmp(&cc->hot, miss.start);
         mx_x64_patch(miss.found, cc->hot.p);
-        mx_jit_kind_ways(cc, rec, out, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), (int32_t)offsetof(mx_table_entry_t, val), stub, 0);
+        mx_jit_kind_ways(cc, rec, out, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), (int32_t)offsetof(mx_table_entry_t, val), stub, 0, false);
         return mx_jit_finish_get(cc, rec, out, ref_target, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val));
     }
     int32_t size_at = (int32_t)layout->table_size.off;
@@ -3324,12 +5135,19 @@ uint32_t mx_jit_get_var(mx_jit_cc_t *cc) {
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, miss.start);
     mx_x64_lea_x(&cc->hot, MX_X64_RCX, MX_X64_RCX, MX_X64_RDX, 0);
     uintptr_t *target = mx_jit_cell(cc, way.code);
+    if (miss.absent != stub) {
+        mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_NIL);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, cc->cold.p);
+        mx_x64_cmp_mi(&cc->cold, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+        mx_x64_jcc(&cc->cold, MX_X64_CC_NE, miss.start);
+        mx_x64_jmp(&cc->cold, miss.absent);
+    }
     mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_STRING);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss.start);
     mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key), k);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss.start);
     mx_x64_patch(miss.found, cc->hot.p);
-    mx_jit_kind_ways(cc, rec, out, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), (int32_t)offsetof(mx_table_entry_t, val), stub, 0);
+    mx_jit_kind_ways(cc, rec, out, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), (int32_t)offsetof(mx_table_entry_t, val), stub, 0, false);
     return mx_jit_finish_get(cc, rec, out, target, way.kind, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val));
 }
 
@@ -3345,6 +5163,11 @@ uint32_t mx_jit_goto_side(mx_jit_cc_t *cc, uintptr_t *word, mx_ir_block_t *block
 }
 
 uint32_t mx_jit_br_eq_str(mx_jit_cc_t *cc) {
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
+            cc->g[i] = (mx_jit_cache_t) { .reg = 0 };
+        }
+    }
     const mx_jit_bit_t *interned = &cc->vm->jit.layout.str_interned;
     const mx_jit_cache_t *ca = mx_jit_const_of(cc, (uint32_t)cc->ip[5]);
     const mx_jit_cache_t *cb = mx_jit_const_of(cc, (uint32_t)cc->ip[6]);
@@ -3450,6 +5273,7 @@ uint32_t mx_jit_br_eq_f(mx_jit_cc_t *cc, uint32_t left, uint32_t right) {
 
 void mx_jit_upval_set(mx_jit_cc_t *cc) {
     uintptr_t *ip = cc->ip;
+    mx_jit_drop_upvals(cc);
     if (cc->rb->block->func->has_cells) {
         mx_jit_hop_call(cc, MX_HOP_UPVAL_SET);
         mx_jit_drop_all(cc);
@@ -3492,13 +5316,17 @@ void mx_jit_call_fast_rt(mx_jit_cc_t *cc) {
 uint8_t *mx_jit_intrinsic_stub(mx_jit_cc_t *cc) {
     uint8_t *stub = cc->cold.p;
     mx_jit_spill(cc, &cc->cold);
+    mx_jit_fast_seq(cc);
+    return stub;
+}
+
+void mx_jit_fast_seq(mx_jit_cc_t *cc) {
     mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_CALL_FAST, MX_HOP_CALL_FAST);
     mx_x64_test_rr(&cc->cold, MX_X64_RAX, MX_X64_RAX);
     uint8_t *none = mx_jit_label(&cc->cold, MX_X64_CC_E);
     mx_x64_jmp_m(&cc->cold, MX_X64_RAX, 8);
     mx_x64_patch(none, cc->cold.p);
     mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_FFI);
-    return stub;
 }
 
 uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uintptr_t *code) {
@@ -3585,16 +5413,76 @@ uint32_t mx_jit_inext(mx_jit_cc_t *cc, mx_jit_way_t way) {
     }
     mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
     mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+    mx_t *vm = cc->vm;
+    mx_obj_t op = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_GET];
     mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    if (mx_obj_is_ffi(op) && mx_obj_get_ffi(op) == vm->meta_get.fn) {
+        uint8_t *bare = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        int32_t ops_at = (int32_t)(vm->kinds.table * sizeof(mx_kind_info_t) + offsetof(mx_kind_info_t, ops) + MX_OP_GET * sizeof(mx_obj_t) + offsetof(mx_obj_t, val));
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, ops_at, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_jit_no_meta_key(cc, t, MX_JIT_NONE, vm->meta_get.key.val.bits, stub);
+        mx_x64_patch(bare, cc->hot.p);
+    } else {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    uint32_t out = rec->out;
+    bool is_apart = (uint32_t)a[0] != out && (uint32_t)a[0] != out + 1 && (uint32_t)b[0] != out && (uint32_t)b[0] != out + 1;
+    uintptr_t *end = mx_run_cache_find(&rec->cache, ((uintptr_t)3 << 48) | MX_RUN_KEY_RESUMED);
     mx_x64_load32(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, array_len));
     mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, i, MX_X64_RCX);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_AE, stub);
+    if (end != NULL) {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_AE, cc->cold.p);
+        mx_x64_test8_mi(&cc->cold, t, (int32_t)layout->table_int_hash.off, layout->table_int_hash.mask);
+        mx_x64_jcc(&cc->cold, MX_X64_CC_NE, stub);
+        mx_jit_cold_nil(cc, rec, out, end);
+    } else {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_AE, stub);
+    }
     mx_x64_mov_rr(&cc->hot, MX_X64_RAX, i);
     mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHL, MX_X64_RAX, 4);
     mx_x64_alu_rm(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, t, (int32_t)offsetof(mx_obj_table_t, array));
     mx_x64_cmp16_mi(&cc->hot, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, kind), way.kind);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    uint8_t *miss = cc->cold.p;
+    bool has_way = false;
+    uintptr_t key = rec->cache.key;
+    uintptr_t code = rec->cache.code;
+    for (uint32_t w = 0; w < MX_RESUME_WAYS && is_apart; w++) {
+        mx_kind_t k0 = (mx_kind_t)key;
+        mx_kind_t k1 = (mx_kind_t)(key >> 16);
+        bool is_other = code != 0 && mx_jit_key_len(key) == 3 && (key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == MX_RUN_KEY_RESUMED && k0 == MX_KIND_INT && k1 != MX_KIND_NIL && k1 != way.kind;
+        if (is_other && mx_jit_can_stitch(cc, (uintptr_t *)code)) {
+            mx_jit_drop(cc, out);
+            mx_jit_drop(cc, out + 1);
+            mx_x64_cmp16_mi(&cc->cold, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, kind), k1);
+            uint8_t *other = mx_jit_label(&cc->cold, MX_X64_CC_NE);
+            mx_x64_lea(&cc->cold, MX_X64_RCX, i, 1);
+            mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_disp(out), MX_X64_RCX);
+            mx_x64_load(&cc->cold, MX_X64_RAX, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, val));
+            uint8_t *site = mx_jit_label_jmp(&cc->cold);
+            mx_jit_push_pend(cc, (uintptr_t *)code, site);
+            mx_jit_pend_t *p = &cc->pend[cc->npend - 1];
+            p->has_val = true;
+            p->val_out = out + 1;
+            p->val_kind = k1;
+            mx_x64_patch(other, cc->cold.p);
+            has_way = true;
+        }
+        if (w + 1 < MX_RESUME_WAYS && rec->cache.more != NULL) {
+            key = rec->cache.more[2 * w];
+            code = rec->cache.more[2 * w + 1];
+        } else {
+            code = 0;
+        }
+    }
+    if (has_way) {
+        mx_x64_jmp(&cc->cold, stub);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss);
+    } else {
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
     if (way.kind == MX_KIND_FLOAT) {
         uint32_t d = mx_jit_def_x(cc, rec->out + 1);
         mx_x64_movsd_load(&cc->hot, d, MX_X64_RAX, (int32_t)offsetof(mx_obj_t, val));
@@ -3605,6 +5493,175 @@ uint32_t mx_jit_inext(mx_jit_cc_t *cc, mx_jit_way_t way) {
     mx_x64_reg_t next = mx_jit_def_g(cc, rec->out);
     mx_x64_lea(&cc->hot, next, i, 1);
     return mx_jit_goto_code(cc, rec, way.code);
+}
+
+uint32_t mx_jit_next(mx_jit_cc_t *cc, uintptr_t *code, mx_kind_t k0, mx_kind_t k1) {
+    uintptr_t *ip = cc->ip;
+    const mx_resume_t *rec = (const mx_resume_t *)ip[5];
+    const uintptr_t *a = ip + 8;
+    const uintptr_t *b = ip + 10;
+    int32_t kind_at = (int32_t)offsetof(mx_obj_t, kind);
+    int32_t val_at = (int32_t)offsetof(mx_obj_t, val);
+    mx_x64_reg_t fn = 0;
+    if ((ip[2] & 1) == 0) {
+        fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    }
+    mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)a[0]);
+    uint8_t *stub = mx_jit_intrinsic_stub(cc);
+    if ((ip[2] & 1) == 0) {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, ip[6]);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, fn, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    mx_jit_load_arg(cc, MX_X64_RDX, b);
+    mx_x64_mov_rr(&cc->hot, MX_X64_RAX, t);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RCX, (uint64_t)(mx_kind_t)(b[1] >> 1));
+    mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_NEXT]);
+    mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 1);
+    uint8_t *other = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+    uintptr_t *end = mx_run_cache_find(&rec->cache, ((uintptr_t)3 << 48) | MX_RUN_KEY_RESUMED);
+    mx_x64_patch(other, cc->cold.p);
+    if (end != NULL) {
+        mx_x64_cmp32_ri(&cc->cold, MX_X64_RAX, 2);
+        mx_x64_jcc(&cc->cold, MX_X64_CC_NE, stub);
+        mx_jit_cold_nil(cc, rec, rec->out, end);
+    } else {
+        mx_x64_jmp(&cc->cold, stub);
+    }
+    uint8_t *redo = cc->cold.p;
+    mx_jit_fast_seq(cc);
+    uint8_t *mismatch = cc->cold.p;
+    mx_jit_spill(cc, &cc->cold);
+    mx_x64_store32_i(&cc->cold, MX_X64_R12, (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, len)), 2);
+    mx_jit_ways_stub(cc, rec, MX_X64_RSP, 0, redo);
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RSP, kind_at, k0);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, mismatch);
+    mx_x64_cmp16_mi(&cc->hot, MX_X64_RSP, (int32_t)sizeof(mx_obj_t) + kind_at, k1);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, mismatch);
+    for (uint32_t i = 0; i < 2; i++) {
+        mx_kind_t kind;
+        if (i == 0) {
+            kind = k0;
+        } else {
+            kind = k1;
+        }
+        int32_t from = (int32_t)(i * sizeof(mx_obj_t)) + val_at;
+        if (kind == MX_KIND_FLOAT) {
+            uint32_t x = mx_jit_def_x(cc, rec->out + i);
+            mx_x64_movsd_load(&cc->hot, x, MX_X64_RSP, from);
+        } else {
+            mx_x64_reg_t d = mx_jit_def_g(cc, rec->out + i);
+            mx_x64_load(&cc->hot, d, MX_X64_RSP, from);
+        }
+    }
+    return mx_jit_goto_code(cc, rec, code);
+}
+
+uint32_t mx_jit_assert(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    const mx_resume_t *rec = (const mx_resume_t *)ip[5];
+    const uintptr_t *a = ip + 8;
+    mx_kind_t ka = (mx_kind_t)(a[1] >> 1);
+    bool is_lit_arg = (a[1] & 1) != 0;
+    if (ka == MX_KIND_NIL || (ka == MX_KIND_BOOLEAN && is_lit_arg && a[0] == 0)) {
+        return UINT32_MAX;
+    }
+    bool is_lit = (ip[2] & 1) != 0;
+    bool is_test = ka == MX_KIND_BOOLEAN && !is_lit_arg;
+    mx_x64_reg_t fn = 0;
+    if (!is_lit) {
+        fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    }
+    mx_x64_reg_t v = 0;
+    if (is_test) {
+        v = mx_jit_use_g(cc, (uint32_t)a[0]);
+    }
+    if (!is_lit || is_test) {
+        uint8_t *stub = mx_jit_intrinsic_stub(cc);
+        if (!is_lit) {
+            mx_x64_mov_ri(&cc->hot, MX_X64_RCX, ip[6]);
+            mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, fn, MX_X64_RCX);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        }
+        if (is_test) {
+            mx_x64_test_rr(&cc->hot, v, v);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+        }
+    }
+    if (rec->want == 1) {
+        mx_jit_move_arg(cc, rec->out, a);
+        return mx_jit_intrinsic_done(cc, rec, ka);
+    }
+    uintptr_t key = ((uintptr_t)1 << 48) | MX_RUN_KEY_RESUMED;
+    uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+    if (code == NULL) {
+        code = mx_version_values(cc->vm, rec, NULL, 0, true)->code;
+        mx_run_cache_put(cc->vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)code);
+    }
+    return mx_jit_goto_code(cc, rec, code);
+}
+
+uint32_t mx_jit_pairs(mx_jit_cc_t *cc, bool is_ipairs) {
+    uintptr_t *ip = cc->ip;
+    const mx_resume_t *rec = (const mx_resume_t *)ip[5];
+    const uintptr_t *a = ip + 8;
+    uint32_t want = rec->want;
+    mx_kind_t kinds[MX_JIT_WANT_MAX];
+    for (uint32_t i = 0; i < want; i++) {
+        kinds[i] = MX_KIND_NIL;
+    }
+    kinds[0] = MX_KIND_FFI;
+    kinds[1] = (mx_kind_t)(a[1] >> 1);
+    if (is_ipairs) {
+        kinds[2] = MX_KIND_INT;
+    }
+    uintptr_t shape = (uintptr_t)mx_version_kinds_key(kinds, want);
+    if (shape == 0) {
+        return UINT32_MAX;
+    }
+    uintptr_t key = shape | MX_RUN_KEY_RESUMED;
+    uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+    if (code == NULL) {
+        code = mx_version_values(cc->vm, rec, kinds, want, true)->code;
+        mx_run_cache_put(cc->vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)code);
+    }
+    bool is_lit = (ip[2] & 1) != 0;
+    mx_x64_reg_t fn = 0;
+    if (!is_lit) {
+        fn = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    }
+    mx_x64_reg_t t = 0;
+    if (!is_ipairs) {
+        t = mx_jit_use_g(cc, (uint32_t)a[0]);
+    }
+    if (!is_lit || !is_ipairs) {
+        uint8_t *stub = mx_jit_intrinsic_stub(cc);
+        if (!is_lit) {
+            mx_x64_mov_ri(&cc->hot, MX_X64_RCX, ip[6]);
+            mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, fn, MX_X64_RCX);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        }
+        if (!is_ipairs) {
+            mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        }
+    }
+    mx_ffi_t *iter;
+    if (is_ipairs) {
+        iter = mx_ffi_base_inext;
+    } else {
+        iter = mx_ffi_base_next;
+    }
+    uint32_t out = rec->out;
+    mx_jit_move_arg(cc, out + 1, a);
+    mx_jit_unpin(cc);
+    mx_jit_move_i(cc, out, mx_obj_of_ffi(iter).val.bits);
+    mx_jit_unpin(cc);
+    for (uint32_t i = 2; i < want; i++) {
+        mx_jit_move_i(cc, out + i, 0);
+        mx_jit_unpin(cc);
+    }
+    return mx_jit_goto_code(cc, rec, code);
 }
 
 uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
@@ -3624,6 +5681,30 @@ uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
         if (way.code != NULL) {
             return mx_jit_inext(cc, way);
         }
+    }
+    if (fast == (uintptr_t)mx_ffi_base_next_fast && rec->want == 2 && n == 2 && (a[1] & 1) == 0 && (b[1] & 1) == 0 && (mx_kind_t)(a[1] >> 1) == cc->vm->kinds.table) {
+        uintptr_t key = rec->cache.key;
+        uintptr_t code = rec->cache.code;
+        for (uint32_t i = 0; i < MX_RESUME_WAYS; i++) {
+            mx_kind_t k0 = (mx_kind_t)key;
+            mx_kind_t k1 = (mx_kind_t)(key >> 16);
+            if (code != 0 && mx_jit_key_len(key) == 3 && (key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == MX_RUN_KEY_RESUMED && k0 != MX_KIND_NIL && k1 != MX_KIND_NIL) {
+                return mx_jit_next(cc, (uintptr_t *)code, k0, k1);
+            } else if (i + 1 < MX_RESUME_WAYS && rec->cache.more != NULL) {
+                key = rec->cache.more[2 * i];
+                code = rec->cache.more[2 * i + 1];
+            } else {
+                code = 0;
+            }
+        }
+    }
+    if (fast == (uintptr_t)mx_ffi_base_assert_fast && rec->want <= 1) {
+        return mx_jit_assert(cc);
+    }
+    bool is_pairs = fast == (uintptr_t)mx_ffi_base_pairs_fast && (a[1] & 1) == 0 && (mx_kind_t)(a[1] >> 1) == cc->vm->kinds.table;
+    bool is_ipairs = fast == (uintptr_t)mx_ffi_base_ipairs_fast;
+    if ((is_pairs || is_ipairs) && rec->want >= 2 && rec->want <= MX_JIT_WANT_MAX) {
+        return mx_jit_pairs(cc, is_ipairs);
     }
     if (rec->want != 1 && rec->want != MX_IR_WANT_MULTI) {
         return UINT32_MAX;
@@ -3648,10 +5729,12 @@ uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
     bool is_min = fast == (uintptr_t)mx_ffi_math_min_fast;
     bool is_pick = (is_max || is_min) && n == 2 && a_reg && (b[1] & 1) == 0 && (mx_kind_t)(b[1] >> 1) == ka && mx_kind_is_number(ka);
     bool is_str_id = fast == (uintptr_t)mx_ffi_base_tostring_fast && a_reg && ka == MX_KIND_STRING;
+    bool is_int_str = fast == (uintptr_t)mx_ffi_base_tostring_fast && a_reg && ka == MX_KIND_INT && n == 1;
+    bool is_rep = fast == (uintptr_t)mx_ffi_string_rep_fast && a_reg && ka == MX_KIND_STRING && n == 2 && (mx_kind_t)(b[1] >> 1) == MX_KIND_INT && ((b[1] & 1) == 0 || mx_jit_fits32(b[0]));
     bool is_sub = fast == (uintptr_t)mx_ffi_string_sub_fast && a_reg && ka == MX_KIND_STRING && n == 3 && (mx_kind_t)(b[1] >> 1) == MX_KIND_INT && b[0] == c[0] && b[1] == c[1];
     bool is_init = fast == (uintptr_t)mx_prim_forprep_initial_fast && n == 2 && ((ka == MX_KIND_INT && (mx_kind_t)(b[1] >> 1) == MX_KIND_INT) || (ka == MX_KIND_FLOAT && mx_kind_is_number((mx_kind_t)(b[1] >> 1))));
     bool is_limit = fast == (uintptr_t)mx_prim_forprep_limit_fast && n == 3 && ka == MX_KIND_INT && (mx_kind_t)(b[1] >> 1) == MX_KIND_INT && (mx_kind_t)(c[1] >> 1) == MX_KIND_INT && (c[1] & 1) != 0 && (c[0] == 1 || c[0] == UINT64_MAX);
-    if (!is_type && !is_sqrt && !is_abs && !is_floor && !is_ceil && !is_len && !is_byte && !is_pick && !is_str_id && !is_sub && !is_init && !is_limit) {
+    if (!is_type && !is_sqrt && !is_abs && !is_floor && !is_ceil && !is_len && !is_byte && !is_pick && !is_str_id && !is_int_str && !is_rep && !is_sub && !is_init && !is_limit) {
         return UINT32_MAX;
     }
     mx_x64_reg_t fn = 0;
@@ -3661,7 +5744,7 @@ uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
     if (is_byte && n == 2 && (b[1] & 1) == 0) {
         mx_jit_use_g(cc, (uint32_t)b[0]);
     }
-    if (is_sub && (b[1] & 1) == 0) {
+    if ((is_sub || is_rep) && (b[1] & 1) == 0) {
         mx_jit_use_g(cc, (uint32_t)b[0]);
     }
     if (is_pick && ka == MX_KIND_INT) {
@@ -3689,6 +5772,37 @@ uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
         return mx_jit_intrinsic_done(cc, rec, ka);
     } else if (is_str_id) {
         mx_jit_move_r(cc, out, ra);
+        return mx_jit_intrinsic_done(cc, rec, MX_KIND_STRING);
+    } else if (is_rep) {
+        mx_x64_reg_t s = mx_jit_use_g(cc, ra);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RAX, s);
+        mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHR, MX_X64_RAX, 4);
+        if ((b[1] & 1) != 0) {
+            mx_x64_alu_ri(&cc->hot, MX_X64_ALU_XOR, MX_X64_RAX, (int32_t)b[0]);
+        } else {
+            mx_x64_alu_rr(&cc->hot, MX_X64_ALU_XOR, MX_X64_RAX, mx_jit_use_g(cc, (uint32_t)b[0]));
+        }
+        mx_x64_and32_ri(&cc->hot, MX_X64_RAX, (int32_t)(sizeof(cc->vm->rep_cache) / sizeof(cc->vm->rep_cache[0]) - 1));
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RAX);
+        mx_x64_shift_i(&cc->hot, MX_X64_SHIFT_SHL, MX_X64_RCX, 1);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_RAX);
+        mx_x64_lea_x(&cc->hot, MX_X64_RCX, MX_X64_R12, MX_X64_RCX, (int32_t)offsetof(mx_t, rep_cache));
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_rep_cache_t, src), s);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        if ((b[1] & 1) != 0) {
+            mx_x64_cmp_mi(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_rep_cache_t, count), (int32_t)b[0]);
+        } else {
+            mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_rep_cache_t, count), mx_jit_use_g(cc, (uint32_t)b[0]));
+        }
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RCX, (int32_t)offsetof(mx_rep_cache_t, out));
+        mx_x64_reg_t d = mx_jit_def_g(cc, out);
+        mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
+        return mx_jit_intrinsic_done(cc, rec, MX_KIND_STRING);
+    } else if (is_int_str) {
+        mx_jit_int_str(cc, MX_X64_RAX, mx_jit_use_g(cc, ra), stub);
+        mx_x64_reg_t d = mx_jit_def_g(cc, out);
+        mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
         return mx_jit_intrinsic_done(cc, rec, MX_KIND_STRING);
     } else if (is_sub) {
         const mx_jit_bit_t *rope = &cc->vm->jit.layout.str_rope;
@@ -3837,7 +5951,8 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
     }
     bool is_spread = ip[4] != 0;
     uint32_t total = n + (uint32_t)is_spread;
-    if (total > MX_RUN_SMALL || fn_kind != MX_KIND_FFI || ip[7] == 0 || rec->kind != MX_RESUME_VALUES || (rec->want > MX_JIT_WANT_MAX && rec->want != MX_IR_WANT_MULTI)) {
+    bool is_return = rec->kind == MX_RESUME_RETURN;
+    if (total > MX_RUN_SMALL || fn_kind != MX_KIND_FFI || ip[7] == 0 || (rec->kind != MX_RESUME_VALUES && !is_return) || (rec->want > MX_JIT_WANT_MAX && rec->want != MX_IR_WANT_MULTI)) {
         mx_jit_call_fast_rt(cc);
         return 0;
     }
@@ -3864,8 +5979,8 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
         mx_jit_load_arg(cc, MX_X64_RDX, b);
         mx_x64_mov_ri(&cc->hot, MX_X64_RCX, (uint64_t)(mx_kind_t)(b[1] >> 1));
         mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_NEXT]);
-        mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
-        uint8_t *normal = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 1);
+        uint8_t *normal = mx_jit_label(&cc->hot, MX_X64_CC_NE);
         mx_x64_store32_i(&cc->hot, MX_X64_R12, len_at, 2);
         next_ok = mx_jit_label_jmp(&cc->hot);
         mx_x64_patch(normal, cc->hot.p);
@@ -3896,6 +6011,7 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
     mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ip[7]);
     mx_x64_call_r(&cc->hot, MX_X64_RAX);
     mx_jit_drop_all(cc);
+    cc->nseen = 0;
     mx_x64_test8_al(&cc->hot);
     uint8_t *ok = mx_jit_label(&cc->hot, MX_X64_CC_NE);
     if (is_spread) {
@@ -3913,6 +6029,22 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
     if (next_ok != NULL) {
         mx_x64_patch(next_ok, cc->hot.p);
     }
+    if (is_return) {
+        mx_x64_mov_rr(&cc->hot, MX_X64_RDI, MX_X64_R12);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RSI, MX_X64_RBX);
+        mx_x64_mov_ri(&cc->hot, MX_X64_RDX, (uint64_t)(uintptr_t)rec);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, MX_X64_RSP);
+        mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_RETURN_VALS]);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RBX, MX_X64_RDX);
+        mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
+        uint8_t *leave = mx_jit_label(&cc->hot, MX_X64_CC_E);
+        mx_x64_jmp_m(&cc->hot, MX_X64_RAX, 8);
+        mx_x64_patch(leave, cc->cold.p);
+        mx_x64_mov_ri(&cc->cold, MX_X64_RCX, (uint64_t)(uintptr_t)cc->rb);
+        mx_x64_mov_ri(&cc->cold, MX_X64_R8, (uint64_t)(uintptr_t)cc->ip);
+        mx_jit_stub_leave(&cc->cold);
+        return 0;
+    }
     uint8_t *helper = cc->cold.p;
     mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
     mx_x64_mov_rr(&cc->cold, MX_X64_RSI, MX_X64_RBX);
@@ -3924,10 +6056,19 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
     uintptr_t key = rec->cache.key;
     uintptr_t *code = (uintptr_t *)rec->cache.code;
     uint32_t want = rec->want;
-    bool is_plain_out = !rec->has_cell_out && want <= 3;
-    bool is_one = is_plain_out && want == 1 && code != NULL && (key >> 48) == 2 && (key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == 0 && (mx_kind_t)key != MX_KIND_NIL;
+    bool is_plain_out = !rec->has_cell_out && want <= MX_JIT_WANT_MAX;
+    bool is_one = is_plain_out && want == 1 && code != NULL && (key >> 48) == 2 && (key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == 0;
     bool is_many = is_plain_out && want != 1 && code != NULL && mx_jit_key_len(key) == want + 1 && (key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED)) == MX_RUN_KEY_RESUMED;
-    if (!is_many && !is_one) {
+    if (want == MX_IR_WANT_MULTI && key == (1 | MX_RUN_KEY_RESUMED) && code != NULL) {
+        mx_x64_cmp32_mi(&cc->hot, MX_X64_R12, len_at, 1);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, vals_at);
+        mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RSP, kind_at);
+        mx_x64_store(&cc->hot, MX_X64_RAX, kind_at, MX_X64_RCX);
+        mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RSP, val_at);
+        mx_x64_store(&cc->hot, MX_X64_RAX, val_at, MX_X64_RCX);
+        return mx_jit_goto_code(cc, rec, code);
+    } else if (!is_many && !is_one) {
         mx_x64_jmp(&cc->hot, stub);
         return 0;
     }
@@ -3935,8 +6076,7 @@ uint32_t mx_jit_call_fast(mx_jit_cc_t *cc) {
     if (is_one) {
         mx_x64_cmp32_mi(&cc->hot, MX_X64_R12, len_at, 0);
         mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
-        mx_x64_cmp16_mi(&cc->hot, MX_X64_RSP, kind_at, (uint16_t)key);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+        mx_jit_kind_ways(cc, rec, rec->out, (mx_kind_t)key, MX_X64_RSP, kind_at, val_at, stub, 0, true);
         return mx_jit_finish_get(cc, rec, rec->out, target, (mx_kind_t)key, MX_X64_RSP, val_at);
     }
     return mx_jit_many(cc, rec, key, code, MX_X64_RSP, 0, stub);
@@ -3993,7 +6133,33 @@ void mx_jit_return1(mx_jit_cc_t *cc) {
     mx_x64_patch(drop, cc->hot.p);
     mx_x64_mov_ri(&cc->hot, MX_X64_RAX, key0);
     mx_x64_cmp_mr(&cc->hot, MX_X64_RDX, key_at, MX_X64_RAX);
+    uint8_t *multi = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+    mx_jit_return_tail(cc);
+    mx_jit_return_enter(cc);
+    mx_x64_patch(multi, cc->hot.p);
+    mx_jit_return_multi(cc, arg, exit);
+}
+
+void mx_jit_return_multi(mx_jit_cc_t *cc, const uintptr_t *arg, uint8_t *exit) {
+    int32_t key_at = (int32_t)(offsetof(mx_resume_t, cache) + offsetof(mx_resume_cache_t, key));
+    int32_t vals_at = (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, vals));
+    int32_t len_at = (int32_t)(offsetof(mx_t, rets) + offsetof(mx_rets_t, len));
+    mx_x64_cmp8_mi(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_resume_t, kind), MX_RESUME_VALUES);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_cmp32_mi(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_resume_t, want), (int32_t)MX_IR_WANT_MULTI);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, 1 | MX_RUN_KEY_RESUMED);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RDX, key_at, MX_X64_RAX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    if (arg != NULL) {
+        mx_jit_load_arg(cc, MX_X64_RAX, arg);
+        mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_R12, vals_at);
+        mx_x64_store16_i(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_obj_t, kind), (uint16_t)(arg[1] >> 1));
+        mx_x64_store(&cc->hot, MX_X64_RCX, (int32_t)offsetof(mx_obj_t, val), MX_X64_RAX);
+        mx_x64_store32_i(&cc->hot, MX_X64_R12, len_at, 1);
+    } else {
+        mx_x64_store32_i(&cc->hot, MX_X64_R12, len_at, 0);
+    }
     mx_jit_return_tail(cc);
     mx_jit_return_enter(cc);
 }
@@ -4030,12 +6196,32 @@ void mx_jit_return_n(mx_jit_cc_t *cc) {
     mx_x64_patch(other, cc->hot.p);
     mx_x64_call_rip(&cc->hot, &cc->vm->jit.slots[MX_JIT_SLOT_RET_WAYS]);
     mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_E, exit);
+    uint8_t *pad = mx_jit_label(&cc->hot, MX_X64_CC_E);
     mx_x64_push(&cc->hot, MX_X64_RAX);
     mx_jit_return_store(cc, n);
     mx_jit_return_tail(cc);
     mx_x64_pop(&cc->hot, MX_X64_RAX);
     mx_x64_jmp_m(&cc->hot, MX_X64_RAX, 8);
+    mx_x64_patch(pad, cc->hot.p);
+    mx_kind_t kinds[MX_JIT_WANT_MAX];
+    for (uint32_t i = 0; i <= n; i++) {
+        kinds[i] = MX_KIND_NIL;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        kinds[i] = (mx_kind_t)(ip[3 + 2 * i + 1] >> 1);
+    }
+    uint64_t shape = mx_version_kinds_key(kinds, n + 1);
+    if (shape == 0) {
+        mx_x64_jmp(&cc->hot, exit);
+        return;
+    }
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, shape | MX_RUN_KEY_RESUMED);
+    mx_x64_cmp_mr(&cc->hot, MX_X64_RDX, (int32_t)(offsetof(mx_resume_t, cache) + offsetof(mx_resume_cache_t, key)), MX_X64_RAX);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    mx_jit_return_store(cc, n);
+    mx_x64_store_i32(&cc->hot, MX_X64_RCX, mx_jit_disp(n), 0);
+    mx_jit_return_tail(cc);
+    mx_jit_return_enter(cc);
 }
 
 void mx_jit_return_store(mx_jit_cc_t *cc, uint32_t n) {
@@ -4058,9 +6244,46 @@ void mx_jit_return0(mx_jit_cc_t *cc) {
     mx_jit_return_head(cc, exit);
     mx_x64_mov_ri(&cc->hot, MX_X64_RAX, key0);
     mx_x64_cmp_mr(&cc->hot, MX_X64_RDX, key_at, MX_X64_RAX);
-    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, exit);
+    uint8_t *multi = mx_jit_label(&cc->hot, MX_X64_CC_NE);
     mx_jit_return_tail(cc);
     mx_jit_return_enter(cc);
+    mx_x64_patch(multi, cc->hot.p);
+    mx_jit_return_multi(cc, NULL, exit);
+}
+
+void mx_jit_unpack(mx_jit_cc_t *cc) {
+    uintptr_t *ip = cc->ip;
+    if (ip[3] != 0) {
+        mx_jit_flush(cc);
+        mx_jit_call_rt(cc, &cc->hot, MX_JIT_SLOT_UNPACK, MX_HOP_UNPACK);
+        mx_jit_drop_caller_saved(cc);
+        mx_x64_test8_al(&cc->hot);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, mx_jit_exit_stub(cc));
+        return;
+    }
+    _Static_assert(sizeof(mx_obj_t) == 16, "unpack copies values as two words");
+    int32_t rets = (int32_t)offsetof(mx_t, rets);
+    mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)ip[1]);
+    uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_UNPACK);
+    mx_x64_load32(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, array_len));
+    mx_x64_cmp32_rm(&cc->hot, MX_X64_RCX, MX_X64_R12, rets + (int32_t)offsetof(mx_rets_t, cap));
+    mx_x64_jcc(&cc->hot, MX_X64_CC_A, stub);
+    mx_x64_store32(&cc->hot, MX_X64_R12, rets + (int32_t)offsetof(mx_rets_t, len), MX_X64_RCX);
+    mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+    uint8_t *empty = mx_jit_label(&cc->hot, MX_X64_CC_E);
+    mx_x64_load(&cc->hot, MX_X64_RDX, t, (int32_t)offsetof(mx_obj_table_t, array));
+    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, rets + (int32_t)offsetof(mx_rets_t, vals));
+    uint8_t *loop = cc->hot.p;
+    mx_x64_movsd_load(&cc->hot, MX_JIT_XMM_SCRATCH, MX_X64_RDX, 0);
+    mx_x64_movsd_store(&cc->hot, MX_X64_RAX, 0, MX_JIT_XMM_SCRATCH);
+    mx_x64_movsd_load(&cc->hot, MX_JIT_XMM_SCRATCH, MX_X64_RDX, 8);
+    mx_x64_movsd_store(&cc->hot, MX_X64_RAX, 8, MX_JIT_XMM_SCRATCH);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RDX, 16);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_ADD, MX_X64_RAX, 16);
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, MX_X64_RCX, 1);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, loop);
+    mx_x64_patch(empty, cc->hot.p);
+    mx_jit_slow_join(cc);
 }
 
 uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
@@ -4152,7 +6375,7 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
             return 5;
         }
         case MX_HOP_IDIV_I64_RI: {
-            if (!mx_jit_divmod_pow2(cc, false, out, a, (int64_t)imm)) {
+            if (!mx_jit_divmod_pow2(cc, false, out, a, (int64_t)imm) && !mx_jit_divmod_const(cc, false, out, a, (int64_t)imm)) {
                 mx_jit_divmod(cc, false, out, ra, ri);
             }
             return 5;
@@ -4166,7 +6389,7 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
             return 5;
         }
         case MX_HOP_MOD_I64_RI: {
-            if (!mx_jit_divmod_pow2(cc, true, out, a, (int64_t)imm)) {
+            if (!mx_jit_divmod_pow2(cc, true, out, a, (int64_t)imm) && !mx_jit_divmod_const(cc, true, out, a, (int64_t)imm)) {
                 mx_jit_divmod(cc, true, out, ra, ri);
             }
             return 5;
@@ -4223,12 +6446,15 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_POW_F64_RR:
         case MX_HOP_POW_F64_RI:
         case MX_HOP_POW_F64_IR:
-        case MX_HOP_POW_INT_INT:
-        case MX_HOP_CONCAT:
-        case MX_HOP_CONCAT_SI:
-        case MX_HOP_CONCAT_IS: {
+        case MX_HOP_POW_INT_INT: {
             mx_jit_hop_call(cc, hop);
             mx_jit_drop(cc, out);
+            return 4;
+        }
+        case MX_HOP_CONCAT_SI:
+        case MX_HOP_CONCAT_IS:
+        case MX_HOP_CONCAT: {
+            mx_jit_concat(cc, hop);
             return 4;
         }
         case MX_HOP_ADD_F64_RR: {
@@ -4274,9 +6500,14 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
             return 4;
         }
         case MX_HOP_TO_F64: {
-            mx_jit_to_f64(cc, MX_JIT_XMM_SCRATCH, a);
-            uint32_t d = mx_jit_def_x(cc, out);
-            mx_x64_movaps(&cc->hot, d, MX_JIT_XMM_SCRATCH);
+            if (out != a) {
+                uint32_t d = mx_jit_def_x(cc, out);
+                mx_jit_to_f64(cc, d, a);
+            } else {
+                mx_jit_to_f64(cc, MX_JIT_XMM_SCRATCH, a);
+                uint32_t d = mx_jit_def_x(cc, out);
+                mx_x64_movaps(&cc->hot, d, MX_JIT_XMM_SCRATCH);
+            }
             return 3;
         }
         case MX_HOP_DIV_INT_INT: {
@@ -4309,12 +6540,18 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_jit_len_table(cc);
             return 4;
         }
+        case MX_HOP_TABLE_NEW: {
+            mx_jit_table_new(cc);
+            return 3;
+        }
         case MX_HOP_TOSTR_I64:
-        case MX_HOP_TOSTR_F64:
-        case MX_HOP_TABLE_NEW:
-        case MX_HOP_VARARGS: {
+        case MX_HOP_TOSTR_F64: {
             mx_jit_hop_call(cc, hop);
             mx_jit_drop(cc, out);
+            return 3;
+        }
+        case MX_HOP_VARARGS: {
+            mx_jit_varargs(cc);
             return 3;
         }
         case MX_HOP_TABLE_SET_SK: {
@@ -4423,7 +6660,9 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_BR_LE_INT_F64:
         case MX_HOP_BR_EQ_INT_F64:
         case MX_HOP_BR_LT_F64_INT:
-        case MX_HOP_BR_LE_F64_INT:
+        case MX_HOP_BR_LE_F64_INT: {
+            return mx_jit_br_mixed(cc, hop);
+        }
         case MX_HOP_BR_LT_STR:
         case MX_HOP_BR_LE_STR: {
             return mx_jit_br_rt(cc, hop);
@@ -4457,20 +6696,19 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_CALL_FAST: {
             return mx_jit_call_fast(cc);
         }
-        case MX_HOP_META_CMP: {
-            mx_jit_code_call(cc, MX_JIT_SLOT_META_CMP, hop);
+        case MX_HOP_CALL_META: {
+            mx_jit_call_meta(cc);
             return 0;
+        }
+        case MX_HOP_META_CMP: {
+            return mx_jit_meta_eq(cc);
         }
         case MX_HOP_CELL: {
             mx_jit_code_call(cc, MX_JIT_SLOT_CELL, hop);
             return 0;
         }
         case MX_HOP_UNPACK: {
-            mx_jit_flush(cc);
-            mx_jit_call_rt(cc, &cc->hot, MX_JIT_SLOT_UNPACK, hop);
-            mx_jit_drop_caller_saved(cc);
-            mx_x64_test8_al(&cc->hot);
-            mx_x64_jcc(&cc->hot, MX_X64_CC_E, mx_jit_exit_stub(cc));
+            mx_jit_unpack(cc);
             return 4;
         }
         case MX_HOP_CALL: {
@@ -4505,26 +6743,36 @@ void mx_jit_unit(mx_jit_cc_t *cc) {
             uint32_t x = (uint32_t)home->phys - MX_JIT_XMM_ID;
             mx_x64_movsd_load(&cc->hot, x, MX_X64_RBX, mx_jit_disp(home->reg));
             mx_jit_set(cc, &cc->x[x], home->reg, home->is_dirty);
+        } else if ((home->reg & MX_JIT_FACT) != 0) {
+            mx_jit_set(cc, &cc->g[home->phys], home->reg, false);
+            cc->g[home->phys].bits = home->bits;
         } else {
             mx_x64_load(&cc->hot, home->phys, MX_X64_RBX, mx_jit_disp(home->reg));
             mx_jit_set(cc, &cc->g[home->phys], home->reg, home->is_dirty);
         }
     }
+    cc->fact_label = cc->hot.p;
+    mx_jit_head_facts(cc);
     mx_jit_unpin(cc);
     cc->head_label = cc->hot.p;
     uint32_t n = MX_JIT_ENTRY_WORDS;
     while (n != 0 || cc->pend_at < cc->npend) {
         if (n == 0) {
+            cc->fresh = UINT32_MAX;
             n = mx_jit_resume(cc);
             mx_jit_unpin(cc);
         } else {
             cc->ip += n;
             cc->hop_exit = NULL;
+            mx_hop_t hop = mx_jit_hop_of(vm, cc->ip[0]);
+            if (hop != MX_HOP_TABLE_INIT_IK && hop != MX_HOP_TABLE_GET_IK && hop > MX_HOP_LEN_STR) {
+                cc->fresh = UINT32_MAX;
+            }
             if (cc->hot.p + MX_JIT_HOP_ROOM > hot_end || cc->cold.p + MX_JIT_HOP_ROOM > cold_end) {
                 mx_jit_stop(cc);
                 n = 0;
             } else {
-                n = mx_jit_hop(cc, mx_jit_hop_of(vm, cc->ip[0]));
+                n = mx_jit_hop(cc, hop);
             }
             mx_jit_unpin(cc);
         }
@@ -4555,6 +6803,8 @@ bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
         .cold = (mx_x64_t) { .p = jit->cold },
         .nregs = rb->block->func->nregs,
         .frame = rb->frame,
+        .room = rb->frame + MX_RUN_SLACK,
+        .fresh = UINT32_MAX,
     };
     mx_jit_unit(&cc);
     if (cc.nsnap != 0) {
@@ -4571,6 +6821,8 @@ bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
             .cold = (mx_x64_t) { .p = jit->cold },
             .nregs = rb->block->func->nregs,
             .frame = rb->frame,
+            .room = rb->frame + MX_RUN_SLACK,
+            .fresh = UINT32_MAX,
             .nhead = cc.nsnap,
         };
         memcpy(again.head, cc.snap, sizeof(mx_jit_home_t) * cc.nsnap);

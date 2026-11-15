@@ -104,6 +104,7 @@ struct mx_pattern_prog_t {
     uint32_t len;
     uint32_t ncap;
     int32_t first_byte;
+    int32_t lead;
     mx_pattern_item_t inline_items[MX_PATTERN_ITEMS_INLINE];
 };
 

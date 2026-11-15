@@ -83,6 +83,13 @@ struct mx_arena_mark_t {
 };
 
 typedef struct mx_chunk_cache_t mx_chunk_cache_t;
+typedef struct mx_rep_cache_t mx_rep_cache_t;
+
+struct mx_rep_cache_t {
+    const mx_str_t *src;
+    mx_str_t *out;
+    int64_t count;
+};
 
 struct mx_chunk_cache_t {
     char *src;
@@ -341,6 +348,7 @@ struct mx_jit_layout_t {
     mx_jit_bit_t table_size;
     mx_jit_bit_t table_int_hash;
     mx_jit_bit_t head_barrier;
+    mx_jit_bit_t head_black;
     mx_jit_bit_t rec_cell_out;
     mx_jit_bit_t str_rope;
     mx_jit_bit_t str_interned;
@@ -372,6 +380,7 @@ struct mx_jit_t {
     uint8_t *cold;
     uint8_t *exit;
     uint8_t *link;
+    uint8_t *blank;
     void **slots;
     mx_jit_label_t *labels;
     mx_jit_pend_t *pend;
@@ -430,6 +439,8 @@ struct mx_t {
     mx_interns_t interns;
     mx_obj_t char_strs[256];
     mx_str_t *str_cache[2048];
+    mx_rep_cache_t rep_cache[64];
+    mx_str_t *int_strs[1024];
     mx_chunk_cache_t chunk_cache[256];
 
     mx_jit_t jit;

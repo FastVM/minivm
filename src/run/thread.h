@@ -61,6 +61,7 @@ struct mx_thread_t {
     uint32_t nest;
     uint32_t protects;
     uint32_t limit;
+    uint32_t bound;
     mx_obj_upval_t *open;
     mx_thread_t *resumer;
     mx_obj_t entry_fn;
@@ -123,6 +124,14 @@ void mx_thread_finalize(mx_thread_t *th);
 mx_obj_upval_t *mx_thread_upval_find(mx_t *vm, mx_thread_t *th, uint32_t at, uint32_t kind_at);
 void mx_thread_close_upvals(mx_t *vm, mx_thread_t *th, uint32_t from);
 void mx_upval_set(mx_t *vm, mx_obj_upval_t *uv, mx_obj_t v);
+
+static inline void mx_thread_rebound(mx_thread_t *th) {
+    if (th->cap < th->limit) {
+        th->bound = th->cap;
+    } else {
+        th->bound = th->limit;
+    }
+}
 
 static inline bool mx_thread_reserve(mx_t *vm, mx_thread_t *th, uint32_t need) {
     if (need <= th->cap) {

@@ -237,3 +237,147 @@ local function shrink_hash()
     return n
 end
 print(shrink_hash())
+
+local function many_live(t)
+    local a, b, c, d, e, f, g = 0, 0, 0, 0, 0, 0, 0
+    for k, v in pairs(t) do
+        a = a + 1
+        b = b + 2
+        c = c + 3
+        d = d + 4
+        e = e + 5
+        f = f + 6
+        g = g + 7
+        if type(v) == "number" then
+            g = g + v
+        end
+    end
+    return a, b, c, d, e, f, g
+end
+local mixed = { x = 1, y = 2, z = 3 }
+for round = 1, 60 do
+    if round == 30 then
+        mixed.y = "s"
+    elseif round == 45 then
+        mixed.y = 2.5
+        mixed.z = true
+    end
+    many_live(mixed)
+end
+print(many_live(mixed))
+print(many_live({ p = "a", q = 1.5, r = {} }))
+
+local function iters(t)
+    local f, s, c = pairs(t)
+    local g, u, d = ipairs(t)
+    local n = 0
+    for k, v in pairs(t) do
+        n = n + 1
+    end
+    for i, v in ipairs(t) do
+        n = n + 10
+    end
+    return n, f == next, s == t, c, g == u, u == t, d
+end
+local plain = { 1, 2, x = 3 }
+for round = 1, 40 do
+    iters(plain)
+end
+print(iters(plain))
+local custom = setmetatable({ 5 }, { __pairs = function(t)
+    return function(_, k)
+        if k == nil then
+            return "only", 1
+        end
+    end, t, nil
+end })
+for round = 1, 30 do
+    iters(custom)
+end
+print(iters(custom))
+local proxy = setmetatable({}, { __index = function(_, i)
+    if i <= 3 then
+        return i * 2
+    end
+end })
+print(iters(proxy))
+print(pcall(iters, nil))
+
+local function fresh_reads(q)
+    local r = 0
+    for i = 1, 40 do
+        local p = { i, i * 2, i * 3 }
+        r = r + p[1] + p[2] + p[3] + p[1]
+        local alias = p
+        p = q
+        r = r + p[1] + alias[2] + #alias
+        p = { 5 }
+        r = r + p[1] + (p[2] or 0)
+    end
+    return r
+end
+local proxy_q = setmetatable({}, { __index = function(_, k) return 1000 * k end })
+print(fresh_reads({ 7, 8 }), fresh_reads(proxy_q))
+
+local function isum(t)
+    local s = 0
+    for i, v in ipairs(t) do
+        s = s + i * v
+    end
+    return s
+end
+local plain_mt = setmetatable({ 1, 2, 3 }, { __tostring = function() return "x" end })
+local index_mt = setmetatable({ 1, 2 }, { __index = function(_, k) if k <= 5 then return k * 10 end end })
+local later = setmetatable({ 4, 5 }, {})
+local sums = {}
+for round = 1, 40 do
+    if round == 30 then
+        getmetatable(later).__index = function(_, k) if k == 3 then return 100 end end
+    end
+    sums[#sums + 1] = isum(plain_mt) + isum(index_mt) + isum(later)
+end
+print(sums[1], sums[29], sums[30], sums[40])
+
+local function walk(v, acc)
+    if type(v) ~= "table" then
+        acc[#acc + 1] = tostring(v)
+        return
+    end
+    if rawget(v, 1) ~= nil or next(v) == nil then
+        local n = 0
+        for _, x in ipairs(v) do
+            n = n + 1
+            walk(x, acc)
+        end
+        acc[#acc + 1] = "#" .. n
+    else
+        local keys = {}
+        for k, x in pairs(v) do
+            keys[#keys + 1] = k
+        end
+        table.sort(keys)
+        for _, k in ipairs(keys) do
+            acc[#acc + 1] = k
+            walk(v[k], acc)
+        end
+    end
+end
+local docs = {}
+for i = 1, 30 do
+    docs[i] = {id = i, name = "n" .. i, tags = {"a", i, 2.5, true}, on = i % 2 == 0, inner = {x = i, deep = {i}}}
+end
+local hashed = {1, 2, 3}
+hashed[5] = 5
+docs[#docs + 1] = hashed
+local spare = {}
+spare[3] = 3
+spare[1] = 1
+spare[2] = 2
+docs[#docs + 1] = spare
+docs[#docs + 1] = {}
+for _ = 1, 5 do
+    walk(docs, {})
+end
+local acc = {}
+walk(docs, acc)
+print(#acc, table.concat(acc, " ", 1, 40), table.concat(acc, " ", #acc - 20))

@@ -499,7 +499,17 @@ int32_t mx_std_base_warn(mx_std_state_t *ls) {
 }
 
 void mx_ffi_base_assert(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_base_assert, "assert", args, (int32_t)nargs);
+    if (!mx_ffi_base_assert_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_base_assert, "assert", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_base_assert_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 0 || !mx_obj_is_truthy(args[0])) {
+        return false;
+    }
+    vm->rets.len = (uint32_t)nargs;
+    return true;
 }
 
 void mx_ffi_base_error(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -718,13 +728,13 @@ bool mx_ffi_base_tostring_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (nargs >= 1 && mx_obj_is_string(args[0])) {
         vm->rets.len = 1;
         return true;
-    } else if (nargs >= 1 && mx_obj_is_number(args[0])) {
+    } else if (nargs >= 1 && mx_obj_is_int(args[0])) {
+        args[0] = mx_obj_of_string(mx_str_of_int(vm, mx_obj_get_int(args[0])));
+        vm->rets.len = 1;
+        return true;
+    } else if (nargs >= 1 && mx_obj_is_float(args[0])) {
         mx_str_t *buf = mx_str_new_gc(vm);
-        if (mx_obj_is_int(args[0])) {
-            mx_str_append_int(buf, mx_obj_get_int(args[0]));
-        } else {
-            mx_str_float(buf, mx_obj_get_float(args[0]));
-        }
+        mx_str_float(buf, mx_obj_get_float(args[0]));
         args[0] = mx_obj_of_string(buf);
         vm->rets.len = 1;
         return true;
@@ -779,8 +789,13 @@ bool mx_ffi_base_inext_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain || t->meta != NULL) {
+    if (!t->is_plain) {
         return false;
+    } else if (t->meta != NULL) {
+        mx_obj_t op = vm->kinds.ptr[t->head.kind].ops[MX_OP_GET];
+        if (!mx_obj_is_ffi(op) || mx_obj_get_ffi(op) != vm->meta_get.fn || !mx_obj_is_nil(mx_table_get(t->meta, vm->meta_get.key))) {
+            return false;
+        }
     }
     int64_t i = mx_num_add(mx_obj_get_int(args[1]), 1);
     mx_obj_t v;

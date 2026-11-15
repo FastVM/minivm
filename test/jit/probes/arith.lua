@@ -145,6 +145,34 @@ for _, a in ipairs(cmp_vals) do
     end
 end
 
+local near_ints = {(1 << 53) + 1, (1 << 53) - 1, 1 << 53, (1 << 53) + 3, math.maxinteger - 1, math.mininteger + 1, -((1 << 53) + 1)}
+local near_floats = {2^53, 2^53 + 2, 2^53 - 1, -(2^53), 2^63, -(2^63), 0.0, -0.0, 0/0, math.huge, -math.huge}
+for _, a in ipairs(near_ints) do
+    for _, b in ipairs(near_floats) do
+        rep(branchy, a, b)
+        rep(branchy, b, a)
+    end
+end
+local function mixed_loop(t, f)
+    local n = 0
+    for i = 1, #t do
+        local v = t[i]
+        if v < f then n = n + 1 end
+        if v <= f then n = n + 10 end
+        if f < v then n = n + 100 end
+        if f <= v then n = n + 1000 end
+        if v == f then n = n + 10000 end
+    end
+    return n
+end
+local seq = {}
+for i = 1, 50 do
+    seq[i] = i
+end
+for _, f in ipairs({25.0, 25.5, 0.5, 100.0, 0/0, -math.huge}) do
+    rep(mixed_loop, seq, f)
+end
+
 local function cmp_lits(a)
     local n = 0
     if a < 5 then n = n + 1 end

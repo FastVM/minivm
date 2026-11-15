@@ -75,6 +75,7 @@ struct mx_version_t {
     bool is_hooked: 1;
     bool is_vararg: 1;
     bool is_loop: 1;
+    bool has_head_miss: 1;
     uint8_t recompiles;
     uint16_t nparams;
     uint16_t misses;

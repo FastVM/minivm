@@ -8,6 +8,48 @@ local function field(t)
 end
 print(field({ x = 1 }), field({ x = 1.5 }), field({ x = "s" }), field({ x = false }), field({}), field({ y = 1 }))
 print(field({ a = 1, b = 2, c = 3, d = 4, e = 5, f = 6, x = 7 }))
+
+local function built_keys()
+    local src = "alpha beta gamma a_rather_long_key_name"
+    local t = {}
+    t[src:sub(1, 5)] = 1
+    t[src:sub(7, 10)] = 2
+    t[src:sub(12, 16)] = 3
+    t[src:sub(18, 39)] = 4
+    local s = 0
+    for i = 1, 60 do
+        s = s + t.alpha + t.beta + t.gamma + t.a_rather_long_key_name
+        t.beta = t.beta + 1
+        t[src:sub(1, 5)] = t.alpha + 1
+    end
+    local n = 0
+    for k in pairs(t) do
+        n = n + 1
+    end
+    return s, t.alpha, t.beta, t.alphb, n
+end
+print(built_keys())
+
+local function kind_change()
+    local o = { x = 1.5, y = 2 }
+    local s = 0
+    for i = 1, 120 do
+        if i == 60 then
+            o.x = 7
+        elseif i == 90 then
+            o.x = "z"
+        end
+        local v = o.x
+        if type(v) == "number" then
+            s = s + v
+        else
+            s = s + #v
+        end
+        s = s + o.y
+    end
+    return s
+end
+print(kind_change())
 print(field(setmetatable({}, { __index = { x = "inherited" } })))
 print(field(setmetatable({}, { __index = setmetatable({}, { __index = { x = "deep" } }) })))
 print(field(setmetatable({}, { __index = function(t, k) return k .. "!" end })))
@@ -366,6 +408,103 @@ local function ref_weak()
     return s
 end
 print(ref_weak())
+
+local function walk_until_nil(t)
+    local n = 0
+    local i = 1
+    while t[i] do
+        n = n + t[i]
+        i = i + 1
+    end
+    return n, i
+end
+for round = 1, 40 do
+    walk_until_nil({ 1, 2, 3 })
+end
+print(walk_until_nil({ 1, 2, 3 }))
+print(walk_until_nil({}))
+local sparse = { 1, 2, 3 }
+sparse[5] = 5
+sparse[4] = 4
+print(walk_until_nil(sparse))
+local hashed_ints = {}
+hashed_ints[3] = 3
+hashed_ints[2] = 2
+hashed_ints[1] = 1
+print(walk_until_nil(hashed_ints))
+print(walk_until_nil(setmetatable({ 1 }, { __index = function(_, i)
+    if i < 4 then
+        return i * 10
+    end
+end })))
+print(walk_until_nil(setmetatable({ 1 }, { __index = { 1, 2, 3 } })))
+
+local function odd_index(t, a, b)
+    local x, y, z
+    for i = 1, 40 do
+        x = t[a]
+        y = t[b]
+        z = t[7]
+    end
+    return x, y, z
+end
+for round = 1, 10 do
+    odd_index({ 1 }, 1, 2)
+end
+print(odd_index({ 1 }, 0, -1))
+print(odd_index({ [0] = "zero", [-1] = "neg", 1 }, 0, -1))
+print(odd_index({ 1, 2, 3, 4, 5, 6, 7 }, 7, 8))
+print(odd_index(setmetatable({}, { __index = function() return "meta" end }), 1, 2))
+
+local Acct = { balance = 0 }
+Acct.__index = Acct
+function Acct.new(o)
+    return setmetatable(o or {}, Acct)
+end
+function Acct:deposit(v)
+    self.balance = self.balance + v
+end
+local function deposits()
+    local out = {}
+    for i = 1, 30 do
+        local own = Acct.new({ balance = i })
+        own:deposit(1)
+        local empty = Acct.new()
+        empty:deposit(2)
+        local shaped = Acct.new({ x = 1, y = 2, z = 3 })
+        shaped:deposit(3)
+        out[1] = own.balance + empty.balance + shaped.balance
+    end
+    return out[1]
+end
+print(deposits())
+
+local function same_table_twice(t)
+    local s = 0
+    for i = 1, 40 do
+        s = s + t.a + t.b
+        t.a = t.a + 1
+        t.c = i
+        s = s + t.a + t.c
+        t.b = nil
+        t.b = 1
+    end
+    return s, t.a, t.b, t.c
+end
+print(same_table_twice({ a = 1, b = 2 }))
+print(same_table_twice({ a = 1, b = 2, c = 0, d = 4, e = 5 }))
+
+local function grows_midway()
+    local t = { a = 1 }
+    local s = 0
+    for i = 1, 60 do
+        s = s + t.a
+        t["k" .. i] = i
+        s = s + t.a
+    end
+    return s
+end
+print(grows_midway())
 
 local function full_small()
     local t = { p = 1, q = 2 }

@@ -385,3 +385,31 @@ local function collect_during()
     return n
 end
 print(collect_during())
+
+local function drive(fs)
+    local n = 0
+    for round = 1, 20 do
+        for i = 1, #fs do
+            local ok, v = pcall(fs[i])
+            if ok then
+                n = n + (v or 0)
+            else
+                n = n + 1000
+            end
+        end
+    end
+    return n
+end
+local function counter(step)
+    return coroutine.wrap(function()
+        local k = 0
+        while true do
+            k = k + step
+            coroutine.yield(k)
+        end
+    end)
+end
+local short = coroutine.wrap(function()
+    coroutine.yield(5)
+end)
+print(drive({ counter(1), counter(2), counter(3), short }))

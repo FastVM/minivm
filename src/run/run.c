@@ -339,10 +339,12 @@ mx_obj_t mx_run_msgh(mx_t *vm, mx_obj_t handler, mx_obj_t err) {
     mx_thread_t *th = vm->thread;
     uint32_t limit = th->limit;
     th->limit = MX_THREAD_MAX_WORDS - MX_RUN_ERROR_ROOM / 2;
+    mx_thread_rebound(th);
     mx_vm_hold(vm, err);
     mx_obj_t got = mx_call(vm, handler, 1, &payload);
     mx_vm_release(vm);
     th->limit = limit;
+    mx_thread_rebound(th);
     mx_obj_t result;
     if (mx_obj_is_error(got)) {
         result = mx_error_value(vm, mx_obj_new_string(vm, "error in error handling"));
@@ -1645,13 +1647,32 @@ L_CALL_LUA: {
         total = n;
     }
     uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
-    uintptr_t *cached;
-    if (!is_spread && cache->key == key) {
-        cached = (uintptr_t *)cache->code;
-    } else if (!is_spread) {
-        cached = mx_run_cache_find(cache, key);
+    uintptr_t ckey;
+    bool is_rest_ok = block->func->nparams <= n + 4;
+    if (!is_spread) {
+        ckey = key;
+    } else if (block->func->is_vararg && is_rest_ok) {
+        ckey = key | (MX_JIT_KEY_REST << 48);
+    } else if (total == n + 1) {
+        ckey = key | (((uintptr_t)vm->rets.vals[0].kind + 1) << 48);
+    } else if (is_rest_ok) {
+        ckey = key | (MX_JIT_KEY_REST << 48);
     } else {
+        ckey = 0;
+    }
+    uintptr_t *found;
+    if (cache->key == ckey && ckey != 0) {
+        found = (uintptr_t *)cache->code;
+    } else if (ckey != 0) {
+        found = mx_run_cache_find(cache, ckey);
+    } else {
+        found = NULL;
+    }
+    uintptr_t *cached;
+    if (found != NULL && (ckey >> 48) == MX_JIT_KEY_REST && !mx_run_rest_fits(found, n, &vm->rets)) {
         cached = NULL;
+    } else {
+        cached = found;
     }
     uintptr_t *code;
     if (cached != NULL) {
@@ -1664,8 +1685,8 @@ L_CALL_LUA: {
             kinds[i] = vm->rets.vals[i - n].kind;
         }
         code = mx_version_args(vm, block, kinds, total)->code;
-        if (!is_spread) {
-            mx_run_cache_put(vm, cache, key, (uintptr_t)code);
+        if (ckey != 0) {
+            mx_run_cache_put(vm, cache, ckey, (uintptr_t)code);
         }
     }
     mx_version_t *crb = (mx_version_t *)code[-1];
@@ -1752,11 +1773,19 @@ L_TAILCALL_LUA: {
         memcpy(tmp + n, vm->rets.vals, sizeof(mx_obj_t) * vm->rets.len);
     }
     uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
+    uintptr_t ckey;
+    if (!is_spread) {
+        ckey = key;
+    } else if (total == n + 1) {
+        ckey = key | (((uintptr_t)tmp[n].kind + 1) << 48);
+    } else {
+        ckey = 0;
+    }
     uintptr_t *cached;
-    if (!is_spread && cache->key == key) {
+    if (cache->key == ckey && ckey != 0) {
         cached = (uintptr_t *)cache->code;
-    } else if (!is_spread) {
-        cached = mx_run_cache_find(cache, key);
+    } else if (ckey != 0) {
+        cached = mx_run_cache_find(cache, ckey);
     } else {
         cached = NULL;
     }
@@ -1765,8 +1794,8 @@ L_TAILCALL_LUA: {
         code = cached;
     } else {
         code = mx_version_entry(vm, block, tmp, total)->code;
-        if (!is_spread) {
-            mx_run_cache_put(vm, cache, key, (uintptr_t)code);
+        if (ckey != 0) {
+            mx_run_cache_put(vm, cache, ckey, (uintptr_t)code);
         }
     }
     mx_version_t *crb = (mx_version_t *)code[-1];
@@ -2439,14 +2468,14 @@ pending: {
     mx_thread_t *th = vm->thread;
     mx_val_t *slots = th->slots;
     vm->pending.is_set = false;
-    mx_run_pending_t call = vm->pending.call;
+    const mx_run_pending_t *call = &vm->pending.call;
     const mx_obj_t *pargs = vm->pending.args;
-    uint32_t pn = call.nargs;
+    uint32_t pn = call->nargs;
     uint32_t cur = (uint32_t)(base - slots) - 2;
     crec = (const mx_resume_t *)slots[cw + 1].bits;
-    switch (call.kind) {
+    switch (call->kind) {
         case MX_RUN_PENDING_KIND_CALL: {
-            if (!mx_obj_is_closure(call.fn)) {
+            if (!mx_obj_is_closure(call->fn)) {
                 if (cw + 4 + 2 * pn + MX_RUN_SLACK > th->limit) {
                     ferr = mx_error_raw(vm, "stack overflow");
                     frec = crec;
@@ -2455,7 +2484,7 @@ pending: {
                 mx_thread_reserve(vm, th, cw + 4 + 2 * pn + MX_RUN_SLACK);
                 memmove(mx_thread_objs(th, cw + 4), pargs, sizeof(mx_obj_t) * pn);
                 base = th->slots + (base - slots);
-                cobj = call.fn;
+                cobj = call->fn;
                 cn = pn;
                 ctag = mx_link_tag(th->slots[cw].bits);
                 goto ffi;
@@ -2470,7 +2499,7 @@ pending: {
             } else {
                 tag = MX_LINK_LUA;
             }
-            mx_version_t *crb = mx_run_push(vm, th, cw, mx_link_make(cur, tag), crec, call.fn, pargs, pn);
+            mx_version_t *crb = mx_run_push(vm, th, cw, mx_link_make(cur, tag), crec, call->fn, pargs, pn);
             if (crb == NULL) {
                 ferr = mx_error_raw(vm, "stack overflow");
                 frec = crec;
@@ -2485,19 +2514,19 @@ pending: {
         case MX_RUN_PENDING_KIND_PROTECT_MSGH:
         case MX_RUN_PENDING_KIND_CALLCC: {
             mx_link_tag_t tag;
-            if (call.kind == MX_RUN_PENDING_KIND_PROTECT) {
+            if (call->kind == MX_RUN_PENDING_KIND_PROTECT) {
                 tag = MX_LINK_PROTECT;
-            } else if (call.kind == MX_RUN_PENDING_KIND_PROTECT_MSGH) {
+            } else if (call->kind == MX_RUN_PENDING_KIND_PROTECT_MSGH) {
                 tag = MX_LINK_PROTECT_MSGH;
             } else {
                 tag = MX_LINK_CALLCC;
             }
-            bool is_protect = call.kind != MX_RUN_PENDING_KIND_CALLCC;
+            bool is_protect = call->kind != MX_RUN_PENDING_KIND_CALLCC;
             if (is_protect && th->nest + th->protects >= 200) {
                 mx_obj_t overflow = mx_error_value(vm, mx_obj_new_string(vm, "C stack overflow"));
                 mx_obj_t err;
-                if (call.kind == MX_RUN_PENDING_KIND_PROTECT_MSGH) {
-                    err = mx_run_msgh(vm, call.extra, overflow);
+                if (call->kind == MX_RUN_PENDING_KIND_PROTECT_MSGH) {
+                    err = mx_run_msgh(vm, call->extra, overflow);
                 } else {
                     err = overflow;
                 }
@@ -2507,8 +2536,8 @@ pending: {
                 rn = 2;
                 goto cret;
             }
-            *mx_thread_objs(th, cw + 4) = call.extra;
-            if (!mx_obj_is_closure(call.fn)) {
+            *mx_thread_objs(th, cw + 4) = call->extra;
+            if (!mx_obj_is_closure(call->fn)) {
                 uint32_t q = cw + 6;
                 if (q + 4 + 2 * pn + MX_RUN_SLACK > th->limit) {
                     ferr = mx_error_raw(vm, "stack overflow");
@@ -2521,7 +2550,7 @@ pending: {
                 base = th->slots + cw + 2;
                 cw = q;
                 crec = NULL;
-                cobj = call.fn;
+                cobj = call->fn;
                 cn = pn;
                 if (tag == MX_LINK_PROTECT) {
                     ctag = MX_LINK_PROTECT_C;
@@ -2530,7 +2559,7 @@ pending: {
                 }
                 goto ffi;
             }
-            mx_version_t *crb = mx_run_push(vm, th, cw + 6, mx_link_make(cw, tag), crec, call.fn, pargs, pn);
+            mx_version_t *crb = mx_run_push(vm, th, cw + 6, mx_link_make(cw, tag), crec, call->fn, pargs, pn);
             if (crb == NULL) {
                 ferr = mx_error_raw(vm, "stack overflow");
                 frec = crec;
@@ -2546,9 +2575,9 @@ pending: {
         }
         case MX_RUN_PENDING_KIND_RESUME:
         case MX_RUN_PENDING_KIND_RESUME_WRAP: {
-            mx_thread_t *co = call.thread;
+            mx_thread_t *co = call->thread;
             uint32_t nest = th->nest + th->protects + 1;
-            if (nest >= 200 && call.kind == MX_RUN_PENDING_KIND_RESUME) {
+            if (nest >= 200 && call->kind == MX_RUN_PENDING_KIND_RESUME) {
                 small[0] = mx_obj_of_boolean(false);
                 small[1] = mx_obj_new_string(vm, "C stack overflow");
                 rvals = small;
@@ -2565,7 +2594,7 @@ pending: {
             co->resumer = th;
             co->is_c_resumed = false;
             co->token = vm->token_cur;
-            if (call.kind == MX_RUN_PENDING_KIND_RESUME) {
+            if (call->kind == MX_RUN_PENDING_KIND_RESUME) {
                 co->shape = MX_THREAD_SHAPE_STATUS;
             } else {
                 co->shape = MX_THREAD_SHAPE_WRAP;
@@ -2579,13 +2608,13 @@ pending: {
         case MX_RUN_PENDING_KIND_YIELDK: {
             mx_thread_t *co = th;
             uint32_t keep;
-            if (call.kind == MX_RUN_PENDING_KIND_YIELDK) {
-                keep = 2 * call.kept + 6;
-                slots[cw].bits = mx_link_with_extra(slots[cw].bits, call.kept + 1);
+            if (call->kind == MX_RUN_PENDING_KIND_YIELDK) {
+                keep = 2 * call->kept + 6;
+                slots[cw].bits = mx_link_with_extra(slots[cw].bits, call->kept + 1);
             } else {
                 keep = 0;
             }
-            if (mx_obj_is_truthy(call.extra)) {
+            if (mx_obj_is_truthy(call->extra)) {
                 co->status = MX_THREAD_DEAD;
                 co->frame = MX_THREAD_NONE;
                 co->top = 0;
@@ -2616,16 +2645,16 @@ pending: {
         }
         case MX_RUN_PENDING_KIND_CALLK:
         case MX_RUN_PENDING_KIND_PCALLK: {
-            uint32_t q = cw + 4 + 2 * call.kept;
+            uint32_t q = cw + 4 + 2 * call->kept;
             mx_link_tag_t tag;
-            if (call.kind == MX_RUN_PENDING_KIND_PCALLK) {
+            if (call->kind == MX_RUN_PENDING_KIND_PCALLK) {
                 tag = MX_LINK_K_PROTECT;
             } else {
                 tag = MX_LINK_K;
             }
-            slots[cw].bits = mx_link_with_extra(slots[cw].bits, call.kept + 1);
-            *mx_thread_objs(th, q + 6) = call.extra;
-            mx_version_t *crb = mx_run_push(vm, th, q + 8, mx_link_make(cw, tag), NULL, call.fn, pargs, pn);
+            slots[cw].bits = mx_link_with_extra(slots[cw].bits, call->kept + 1);
+            *mx_thread_objs(th, q + 6) = call->extra;
+            mx_version_t *crb = mx_run_push(vm, th, q + 8, mx_link_make(cw, tag), NULL, call->fn, pargs, pn);
             if (crb == NULL) {
                 ferr = mx_error_raw(vm, "stack overflow");
                 frec = crec;
@@ -2640,7 +2669,7 @@ pending: {
             goto next;
         }
         case MX_RUN_PENDING_KIND_KJUMP: {
-            uint32_t p = (uint32_t)mx_obj_get_int(call.extra);
+            uint32_t p = (uint32_t)mx_obj_get_int(call->extra);
             uint32_t w = mx_link_caller(slots[p].bits);
             const mx_resume_t *rec = (const mx_resume_t *)slots[p + 1].bits;
             for (uint32_t q = th->frame; q != p; q = mx_link_caller(slots[q].bits)) {

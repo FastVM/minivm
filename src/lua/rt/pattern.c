@@ -238,6 +238,15 @@ void mx_pattern_compile(mx_pattern_cache_t *cache, mx_pattern_prog_t *prog, cons
     if (!is_failed) {
         mx_pattern_emit(prog, MX_PATTERN_OP_DONE);
     }
+    uint32_t lead = 0;
+    while (lead < prog->len && (prog->items[lead].op == MX_PATTERN_OP_OPEN || prog->items[lead].op == MX_PATTERN_OP_POSITION)) {
+        lead += 1;
+    }
+    if (lead < prog->len && prog->items[lead].op == MX_PATTERN_OP_ONE && (prog->items[lead].rep == MX_PATTERN_REP_ONE || prog->items[lead].rep == MX_PATTERN_REP_PLUS)) {
+        prog->lead = (int32_t)lead;
+    } else {
+        prog->lead = -1;
+    }
 }
 
 const mx_pattern_prog_t *mx_pattern_prog(mx_pattern_cache_t *cache, mx_pattern_prog_t *own, const char *pat, size_t plen) {
@@ -512,13 +521,9 @@ mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_p
         .undos = undos,
     };
     mx_pattern_result_t res = { .status = MX_PATTERN_NOMATCH };
-    uint32_t lead = 0;
-    while (lead < prog->len && (prog->items[lead].op == MX_PATTERN_OP_OPEN || prog->items[lead].op == MX_PATTERN_OP_POSITION)) {
-        lead += 1;
-    }
     const uint64_t *first_set;
-    if (lead < prog->len && prog->items[lead].op == MX_PATTERN_OP_ONE && (prog->items[lead].rep == MX_PATTERN_REP_ONE || prog->items[lead].rep == MX_PATTERN_REP_PLUS)) {
-        first_set = prog->items[lead].set;
+    if (prog->lead >= 0 && !anchored) {
+        first_set = prog->items[prog->lead].set;
     } else {
         first_set = NULL;
     }
@@ -537,7 +542,12 @@ mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_p
                 s += 1;
             }
         }
-        int64_t stop = mx_pattern_exec(&r, s);
+        int64_t stop;
+        if (first_set != NULL && s >= src_len) {
+            stop = -1;
+        } else {
+            stop = mx_pattern_exec(&r, s);
+        }
         if (r.error != NULL) {
             snprintf(scratch->error, MX_PATTERN_ERROR_CAP, r.error, r.error_arg);
             res = (mx_pattern_result_t) { .status = MX_PATTERN_ERROR, .error = scratch->error };

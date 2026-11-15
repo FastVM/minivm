@@ -96,6 +96,28 @@ static inline uintptr_t *mx_run_cache_find(const mx_resume_cache_t *cache, uintp
     return NULL;
 }
 
+static inline bool mx_run_rest_fits(const uintptr_t *code, uint32_t n, const mx_rets_t *rets) {
+    const mx_version_t *crb = (const mx_version_t *)code[-1];
+    for (uint32_t p = n; p < crb->nparams; p++) {
+        mx_kind_t want;
+        if (p + 1 < crb->nkinds) {
+            want = crb->kinds[p + 1];
+        } else {
+            want = MX_KIND_NIL;
+        }
+        mx_kind_t got;
+        if (p - n < rets->len) {
+            got = rets->vals[p - n].kind;
+        } else {
+            got = MX_KIND_NIL;
+        }
+        if (want != got) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uintptr_t key, uintptr_t code);
 mx_ffi_fast_t *mx_run_fast_of(const mx_t *vm, mx_ffi_t *fn);
 bool mx_run_cells_stale(const mx_resume_t *rec, const mx_val_t *base);

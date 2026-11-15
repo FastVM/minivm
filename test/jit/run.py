@@ -65,14 +65,14 @@ def run_probe(cwd: str, name: str, env_extra: dict[str, str]) -> bytes:
     return proc.stdout + proc.stderr + f"\nexit {proc.returncode}".encode()
 
 
-def show_diff(ours: bytes, theirs: bytes) -> str:
+def show_diff(ours: bytes, theirs: bytes, ours_name: str, theirs_name: str) -> str:
     a: list[str] = ours.decode(errors="replace").splitlines()
     b: list[str] = theirs.decode(errors="replace").splitlines()
     for i in range(max(len(a), len(b))):
         left: str = a[i] if i < len(a) else "<end>"
         right: str = b[i] if i < len(b) else "<end>"
         if left != right:
-            return f"line {i + 1}: jit {left!r} interp {right!r}"
+            return f"line {i + 1}: {ours_name} {left!r} {theirs_name} {right!r}"
     return "identical lines"
 
 
@@ -80,11 +80,11 @@ def check_differential(cwd: str, name: str, expected: bytes | None) -> list[str]
     failures: list[str] = []
     interp: bytes = run_probe(cwd, name, {"MX_JIT": "0"})
     if expected is not None and interp != expected:
-        failures.append(f"{name}: interpreter differs from reference: {show_diff(interp, expected)}")
+        failures.append(f"{name}: interpreter differs from reference: {show_diff(interp, expected, 'interp', 'reference')}")
     for threshold in thresholds:
         got: bytes = run_probe(cwd, name, {"MX_JIT_THRESHOLD": threshold})
         if got != interp:
-            failures.append(f"{name} threshold={threshold}: {show_diff(got, interp)}")
+            failures.append(f"{name} threshold={threshold}: {show_diff(got, interp, 'jit', 'interp')}")
     return failures
 
 

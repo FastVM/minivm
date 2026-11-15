@@ -342,6 +342,125 @@ local function many_cells()
 end
 print(many_cells())
 
+local Point = {}
+Point.__index = Point
+setmetatable(Point, { __call = function(cls, x, y)
+    return setmetatable({ x = x, y = y }, cls)
+end })
+local function make_points(n)
+    local s = 0
+    for i = 1, n do
+        local p = Point(i, i * 2)
+        s = s + p.x + p.y
+    end
+    return s
+end
+print(make_points(60), make_points(5))
+
+local adder = setmetatable({ base = 10 }, { __call = function(self, a, b, c)
+    return self.base + a + (b or 0) + (c or 0)
+end })
+local mult = setmetatable({ base = 2 }, { __call = function(self, a)
+    return self.base * a
+end })
+local function call_objs()
+    local s = 0
+    for i = 1, 60 do
+        s = s + adder(i) + adder(i, 1) + adder(i, 1, 2)
+        if i % 2 == 0 then
+            s = s + mult(i)
+        else
+            s = s + adder(i, 0, 0)
+        end
+    end
+    return s
+end
+print(call_objs())
+
+local function call_poly(objs)
+    local s = 0
+    for round = 1, 40 do
+        for i = 1, #objs do
+            s = s + objs[i](round)
+        end
+    end
+    return s
+end
+local o1 = setmetatable({}, { __call = function(_, x) return x end })
+local o2 = setmetatable({}, { __call = function(_, x) return x * 2 end })
+local o3 = setmetatable({}, { __call = function(_, x) return x * 3 end })
+local o4 = setmetatable({}, { __call = function(...) return select("#", ...) end })
+print(call_poly({ o1 }), call_poly({ o1, o2 }), call_poly({ o1, o2, o3 }), call_poly({ o4, o1 }))
+
+local function call_changing()
+    local mt = { __call = function(_, x) return x + 1 end }
+    local o = setmetatable({}, mt)
+    local s = 0
+    for i = 1, 80 do
+        if i == 40 then
+            mt.__call = function(_, x) return x - 1 end
+        end
+        if i == 60 then
+            mt.__call = print == nil and 0 or setmetatable({}, { __call = function(_, _, x) return x * 10 end })
+        end
+        s = s + o(i)
+    end
+    return s
+end
+print(call_changing())
+
+local function call_c_handler()
+    local o = setmetatable({ 1, 2, 3 }, { __call = rawlen })
+    local s = 0
+    for i = 1, 40 do
+        s = s + o()
+    end
+    return s
+end
+print(call_c_handler())
+
+local function call_errors()
+    local o = setmetatable({}, { __call = function(_, x)
+        if x == 30 then
+            error("thirty", 0)
+        end
+        return x
+    end })
+    local s = 0
+    for i = 1, 40 do
+        local ok, v = pcall(o, i)
+        if ok then
+            s = s + v
+        end
+    end
+    return s, pcall(o, 30)
+end
+print(call_errors())
+
+local function call_meta_removed()
+    local mt = { __call = function(_, x) return x end }
+    local o = setmetatable({}, mt)
+    local s = 0
+    for i = 1, 40 do
+        s = s + o(i)
+    end
+    mt.__call = nil
+    return s, pcall(o, 1)
+end
+print((call_meta_removed()))
+
+local function deep_callable(n)
+    local o
+    o = setmetatable({}, { __call = function(self, k)
+        if k == 0 then
+            return 0
+        end
+        return 1 + self(k - 1)
+    end })
+    return o(n)
+end
+print(deep_callable(5000))
+
 local function tail_ffi(s)
     return string.upper(s)
 end

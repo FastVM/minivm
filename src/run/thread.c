@@ -55,6 +55,7 @@ bool mx_thread_grow(mx_t *vm, mx_thread_t *th, uint32_t need) {
     memset(th->slots + th->cap, 0, sizeof(mx_val_t) * (cap - th->cap));
     mx_gc_note_bytes(vm, sizeof(mx_val_t) * (cap - th->cap));
     th->cap = (uint32_t)cap;
+    mx_thread_rebound(th);
     return true;
 }
 
@@ -65,6 +66,7 @@ void mx_thread_finalize(mx_thread_t *th) {
     th->slots = NULL;
     th->cap = 0;
     th->top = 0;
+    mx_thread_rebound(th);
 }
 
 mx_obj_upval_t *mx_thread_upval_find(mx_t *vm, mx_thread_t *th, uint32_t at, uint32_t kind_at) {

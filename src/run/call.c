@@ -22,9 +22,14 @@ mx_obj_t *mx_call_results(mx_t *vm, uint32_t n) {
 }
 
 void mx_call_pend(mx_t *vm, mx_run_pending_kind_t kind, mx_obj_t fn, mx_obj_t extra, mx_thread_t *thread, uint32_t nargs, const mx_obj_t *args) {
-    mx_obj_t *out = mx_vm_pending_args(vm, nargs);
-    if (nargs != 0) {
-        memmove(out, args, sizeof(mx_obj_t) * nargs);
+    mx_obj_t *out;
+    if (nargs <= vm->pending.cap) {
+        out = vm->pending.args;
+    } else {
+        out = mx_vm_pending_args(vm, nargs);
+    }
+    for (uint32_t i = 0; i < nargs; i++) {
+        out[i] = args[i];
     }
     vm->pending.call = (mx_run_pending_t) {
         .fn = fn,

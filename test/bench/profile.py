@@ -9,7 +9,9 @@ minivm: str = os.path.join(root, "build", "bin", "minivm")
 run_source: str = os.path.join(root, "src", "run", "run.c")
 run_fn: str = "mx_run_body"
 
-usage: str = "usage: profile.py [--top N] [--only FUNCTION] [--lines FUNCTION] [--hops] [--calls] [--callers FUNCTION] [--inclusive] [--cwd DIR] [--exe INTERPRETER] [--event EVENT] -- ARGS..."
+usage: str = "usage: profile.py [--top N] [--only FUNCTION] [--lines FUNCTION] [--hops] [--native DUMP] [--calls] [--callers FUNCTION] [--inclusive] [--cwd DIR] [--exe INTERPRETER] [--event EVENT] -- ARGS..."
+anon_fn: re.Pattern[str] = re.compile(r"^0x[0-9a-f]+$")
+dump_insn: re.Pattern[str] = re.compile(r"^\s+([0-9a-f]+):\t[0-9a-f ]+\t(.*)$")
 
 cost_line: re.Pattern[str] = re.compile(r"^\d+( \d+)+$")
 hop_label: re.Pattern[str] = re.compile(r"^(L_\w+|[a-z_]+):")
@@ -146,6 +148,60 @@ def collect_hops(text: str, event: str, exe: str) -> tuple[dict[str, int], int, 
     return hops, total, body
 
 
+def collect_native(text: str, event: str) -> tuple[dict[int, int], int]:
+    costs: dict[int, int] = {}
+    total: int = 0
+    column: int = 0
+    obj: str = ""
+    is_native: bool = False
+    after_call: bool = False
+    for line in text.splitlines():
+        if line.startswith("events:"):
+            column = line.split()[1:].index(event)
+        elif line.startswith("ob="):
+            obj = line[3:]
+        elif line.startswith("fn="):
+            is_native = obj == "???" and anon_fn.match(re.sub(r"'\d+$", "", line[3:])) is not None
+            after_call = False
+        elif line.startswith("calls="):
+            after_call = True
+        elif line.startswith("summary:"):
+            total = event_cost(line.split()[1:], column)
+        elif line.startswith("0x"):
+            if is_native and not after_call:
+                fields: list[str] = line.split()
+                addr: int = int(fields[0], 16)
+                costs[addr] = costs.get(addr, 0) + event_cost(fields[1:], column)
+            after_call = False
+    return costs, total
+
+
+def print_native(costs: dict[int, int], total: int, dump: str, top: int) -> None:
+    if not costs:
+        print("no native code ran")
+        return
+    hottest: int = max(costs, key=lambda a: costs[a])
+    size: int = os.path.getsize(dump)
+    base: int = min(a for a in costs if hottest - size <= a <= hottest) & ~0xFFF
+    proc = subprocess.run(["objdump", "-D", "-b", "binary", "-m", "i386:x86-64", "-M", "intel", dump], capture_output=True, text=True)
+    insns: dict[int, str] = {}
+    for line in proc.stdout.splitlines():
+        if (got := dump_insn.match(line)) is not None:
+            insns[int(got.group(1), 16)] = got.group(2)
+    windows: dict[int, int] = {}
+    native: int = 0
+    for addr, cost in costs.items():
+        windows[(addr - base) >> 6] = windows.get((addr - base) >> 6, 0) + cost
+        native += cost
+    print(f"total Ir {total:,}, native {native:,}")
+    ranked: list[tuple[int, int]] = sorted(windows.items(), key=lambda kv: kv[1], reverse=True)
+    for window, cost in ranked[:top]:
+        share: float = 100.0 * cost / total if total else 0.0
+        print(f"{share:6.2f}% {cost:>14,} at +0x{window << 6:x}")
+        for off in sorted(o for o in insns if (o >> 6) == window):
+            print(f"  {costs.get(base + off, 0):>12,}  {off:8x}  {insns[off]}")
+
+
 def collect_calls(text: str) -> dict[str, int]:
     calls: dict[str, int] = {}
     callee: str | None = None
@@ -200,6 +256,7 @@ def main() -> None:
     is_inclusive: bool = False
     is_hops: bool = False
     callers_of: str | None = None
+    native_dump: str | None = None
     i: int = 0
     while i < len(opts):
         match opts[i]:
@@ -223,6 +280,8 @@ def main() -> None:
                 lines = opts[i + 1]
             case "--callers":
                 callers_of = opts[i + 1]
+            case "--native":
+                native_dump = os.path.abspath(opts[i + 1])
             case "--cwd":
                 cwd = opts[i + 1]
             case "--exe":
@@ -240,7 +299,7 @@ def main() -> None:
         "--tool=callgrind",
         "--callgrind-out-file=/dev/stderr",
         f"--dump-line={'yes' if lines is not None or is_hops else 'no'}",
-        f"--dump-instr={'yes' if is_hops else 'no'}",
+        f"--dump-instr={'yes' if is_hops or native_dump is not None else 'no'}",
         "--compress-strings=no",
         "--compress-pos=no",
     ]
@@ -251,7 +310,14 @@ def main() -> None:
         command.append(f"--toggle-collect={only}")
     command.append(exe)
     command.extend(args)
-    proc = subprocess.run(command, cwd=cwd, capture_output=True, text=True, errors="replace")
+    env: dict[str, str] = dict(os.environ)
+    if native_dump is not None:
+        env["MX_JIT_DUMP"] = native_dump
+    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, errors="replace")
+    if native_dump is not None:
+        native_costs, native_total = collect_native(proc.stderr, event)
+        print_native(native_costs, native_total, native_dump, top)
+        return
     if callers_of is not None:
         ranked_callers: list[tuple[str, tuple[int, int]]] = sorted(collect_callers(proc.stderr, event, callers_of).items(), key=lambda kv: kv[1][1], reverse=True)
         for name, (count, cost) in ranked_callers[:top]:

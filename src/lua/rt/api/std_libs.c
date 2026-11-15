@@ -11,6 +11,7 @@
 
 const mx_ffi_fast_reg_t mx_std_fasts[] = {
     {mx_ffi_base_type, mx_ffi_base_type_fast},
+    {mx_ffi_base_assert, mx_ffi_base_assert_fast},
     {mx_ffi_base_getmetatable, mx_ffi_base_getmetatable_fast},
     {mx_ffi_base_next, mx_ffi_base_next_fast},
     {mx_ffi_base_inext, mx_ffi_base_inext_fast},
@@ -24,6 +25,7 @@ const mx_ffi_fast_reg_t mx_std_fasts[] = {
     {mx_ffi_string_byte, mx_ffi_string_byte_fast},
     {mx_ffi_string_char, mx_ffi_string_char_fast},
     {mx_ffi_string_sub, mx_ffi_string_sub_fast},
+    {mx_ffi_string_gsub, mx_ffi_string_gsub_fast},
     {mx_ffi_string_rep, mx_ffi_string_rep_fast},
     {mx_ffi_string_len, mx_ffi_string_len_fast},
     {mx_ffi_math_sqrt, mx_ffi_math_sqrt_fast},

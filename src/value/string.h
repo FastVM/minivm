@@ -15,12 +15,17 @@
 #define MX_STR_FORMAT_STAGE 256
 #define MX_STR_DEBUG_KEY_CAP 64
 #define MX_STR_EXACT_FLOAT_MAX 9007199254740992.0
-#define MX_STR_CACHE_LEN_MULT ((uint32_t)131)
 #define MX_STR_FLAT_CONCAT_MAX 256
 
 typedef struct mx_str_rope_t mx_str_rope_t;
 typedef struct mx_str_debug_t mx_str_debug_t;
 typedef struct mx_str_payload_t mx_str_payload_t;
+typedef union mx_str_cache_key_t mx_str_cache_key_t;
+
+union mx_str_cache_key_t {
+    char bytes[24];
+    uint64_t words[3];
+};
 
 struct mx_str_payload_t {
     char *data;
@@ -61,13 +66,29 @@ struct mx_str_debug_t {
 static inline uint32_t mx_str_hashn(const char *bytes, size_t len) {
     uint32_t ret = MX_VM_FNV_OFFSET;
     for (size_t i = 0; i < len; i++) {
-        ret *= MX_VM_FNV_PRIME;
         ret ^= (uint8_t)bytes[i];
+        ret *= MX_VM_FNV_PRIME;
     }
     if (ret == 0) {
         return 1;
     } else {
         return ret;
+    }
+}
+
+static inline void mx_str_copy(char *dst, const char *src, uint32_t n) {
+    if (n > 16) {
+        memcpy(dst, src, n);
+    } else if (n >= 8) {
+        memcpy(dst, src, 8);
+        memcpy(dst + n - 8, src + n - 8, 8);
+    } else if (n >= 4) {
+        memcpy(dst, src, 4);
+        memcpy(dst + n - 4, src + n - 4, 4);
+    } else if (n > 0) {
+        dst[0] = src[0];
+        dst[n / 2] = src[n / 2];
+        dst[n - 1] = src[n - 1];
     }
 }
 
@@ -93,6 +114,8 @@ mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap);
 mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len);
 mx_str_t *mx_str_from_cstr_gc(mx_t *vm, const char *str);
 mx_str_t *mx_str_new_rope_gc(mx_t *vm, mx_str_t *l, mx_str_t *r);
+mx_str_t *mx_str_int_new(mx_t *vm, int64_t v);
+mx_str_t *mx_str_of_int(mx_t *vm, int64_t v);
 mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first);
 
 char *mx_str_sprintf(const char *fmt, ...);

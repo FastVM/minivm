@@ -303,20 +303,49 @@ int32_t mx_std_table_sort(mx_std_state_t *ls) {
     }
     mx_std_settop(ls, 2);
     uint32_t base = vm->holds.len;
-    for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
-        mx_std_geti(ls, 1, i);
-        mx_vm_hold(vm, *mx_std_at(ls, -1));
-        mx_std_pop(ls, 1);
+    mx_obj_t t = *mx_std_at(ls, 1);
+    if (mx_std_table_is_raw(vm, t, n)) {
+        mx_obj_table_t *tbl = mx_obj_get_table(t);
+        for (int64_t i = 0; i < n; i++) {
+            mx_vm_hold(vm, tbl->array[i]);
+        }
+    } else {
+        for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
+            mx_std_geti(ls, 1, i);
+            mx_vm_hold(vm, *mx_std_at(ls, -1));
+            mx_std_pop(ls, 1);
+        }
     }
     if (!vm->std_error.is_set) {
         mx_std_sort_range(ls, cmp, base, 0, n - 1);
     }
-    for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
-        mx_std_push(ls, vm->holds.ptr[base + i - 1]);
-        mx_std_seti(ls, 1, i);
+    if (!vm->std_error.is_set && mx_std_table_is_raw(vm, t, n)) {
+        mx_obj_table_t *tbl = mx_obj_get_table(t);
+        for (int64_t i = 0; i < n; i++) {
+            mx_obj_t v = vm->holds.ptr[base + i];
+            mx_gc_write_barrier_slot(vm, tbl, v);
+            tbl->array[i] = v;
+        }
+    } else {
+        for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
+            mx_std_push(ls, vm->holds.ptr[base + i - 1]);
+            mx_std_seti(ls, 1, i);
+        }
     }
     vm->holds.len = base;
     return 0;
+}
+
+void mx_ffi_table_sort(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    mx_std_dispatch(vm, mx_std_table_sort, "sort", args, (int32_t)nargs);
+}
+
+bool mx_std_table_is_raw(mx_t *vm, mx_obj_t t, int64_t n) {
+    if (t.kind != vm->kinds.table) {
+        return false;
+    }
+    mx_obj_table_t *tbl = mx_obj_get_table(t);
+    return tbl->is_plain && tbl->meta == NULL && n <= (int64_t)tbl->array_len;
 }
 
 int32_t mx_std_table_create(mx_std_state_t *ls) {
@@ -457,17 +486,17 @@ bool mx_ffi_table_concat_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     for (uint32_t k = 0; k < n; k++) {
         mx_obj_t v = t->array[k];
         if (mx_obj_is_string(v)) {
-            mx_str_t *s = mx_obj_get_string(v);
-            memcpy(w, s->buf, s->len);
+            mx_str_t *s = mx_obj_get_string_raw(v);
+            mx_str_copy(w, s->buf, s->len);
             w += s->len;
         } else {
             char tmp[MX_STR_INT_DIGITS];
             uint32_t at = mx_str_int_digits(tmp, mx_obj_get_int(v));
-            memcpy(w, &tmp[at], MX_STR_INT_DIGITS - at);
+            mx_str_copy(w, &tmp[at], MX_STR_INT_DIGITS - at);
             w += MX_STR_INT_DIGITS - at;
         }
         if (seplen > 0 && k + 1 < n) {
-            memcpy(w, sep->buf, seplen);
+            mx_str_copy(w, sep->buf, (uint32_t)seplen);
             w += seplen;
         }
     }
@@ -552,7 +581,7 @@ const mx_std_reg_t mx_std_table_regs[] = {
     {"move", mx_std_table_move, NULL},
     {"pack", mx_std_table_pack, NULL},
     {"remove", mx_std_table_remove, mx_ffi_table_remove},
-    {"sort", mx_std_table_sort, NULL},
+    {"sort", mx_std_table_sort, mx_ffi_table_sort},
     {"unpack", mx_std_table_unpack, mx_ffi_table_unpack},
     {"create", mx_std_table_create, NULL},
     {"keys", mx_std_table_keys, NULL},

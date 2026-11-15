@@ -344,3 +344,82 @@ for i = 1, 40 do
     two_paths(1, i % 2 == 0)
 end
 print(two_paths(1, true), two_paths(1, false), two_paths({}, true), two_paths({}, false))
+
+local function checks(v, flag)
+    local n = 0
+    for i = 1, 40 do
+        assert(v)
+        assert(flag, "flag")
+        local w = assert(v)
+        local a, b = assert(v, "msg")
+        if w == v and a == v and b == "msg" then
+            n = n + 1
+        end
+    end
+    return n
+end
+for round = 1, 3 do
+    checks(1, true)
+    checks("s", 1)
+    checks({}, true)
+    checks(2.5, true)
+end
+print(checks(1, true), checks("s", 0), checks(2.5, true), checks(false ~= true, true))
+print(pcall(checks, 1, false))
+print(pcall(checks, nil, true))
+print(pcall(checks, false, true))
+print(select("#", assert(1, 2, 3)), assert(1, 2, 3))
+local flip = true
+local function late(i)
+    if i == 35 then
+        flip = false
+    end
+    assert(flip, "late " .. i)
+    return i
+end
+print(pcall(function()
+    local s = 0
+    for i = 1, 40 do
+        s = s + late(i)
+    end
+    return s
+end))
+
+local function ints(lo, hi, step)
+    local parts = {}
+    local n = 0
+    for i = lo, hi, step do
+        local s = tostring(i)
+        n = n + #s
+        if i % 97 == 0 then
+            collectgarbage()
+        end
+        parts[#parts + 1] = s
+    end
+    return n, #parts, parts[1], parts[#parts], table.concat(parts, ",", 1, math.min(5, #parts))
+end
+for _ = 1, 3 do
+    ints(0, 50, 1)
+end
+print(ints(-20, 1100, 7))
+print(ints(1020, 1030, 1))
+print(ints(math.maxinteger - 3, math.maxinteger, 1))
+print(ints(0, 2000, 113))
+
+local function reps(src, n)
+    local parts = {}
+    for i = -2, n do
+        parts[#parts + 1] = string.rep(src, i) .. "|" .. string.rep(src, 3) .. "|" .. src:rep(i % 4)
+        if i % 9 == 0 then
+            collectgarbage()
+        end
+    end
+    return #parts, table.concat(parts, ";", 1, math.min(8, #parts)), #table.concat(parts)
+end
+for _ = 1, 3 do
+    reps("ab", 6)
+end
+print(reps("ab", 12))
+print(reps("", 5))
+print(reps("xyz", 20))
+print(reps("q" .. "r", 40))

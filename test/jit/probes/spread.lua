@@ -275,3 +275,42 @@ print(pcall(function()
         id(error("boom " .. i, 0))
     end
 end))
+
+local function last(...)
+    local n = select("#", ...)
+    if n == 0 then
+        return 0, nil
+    end
+    return n, (select(n, ...))
+end
+local function fwd(...)
+    return last(...)
+end
+local function forward_sizes()
+    local out = {}
+    for i = 1, 60 do
+        local args = {}
+        for j = 1, (i * 37) % 300 do
+            args[j] = j * i
+        end
+        local n, v = fwd(table.unpack(args))
+        out[#out + 1] = n .. ":" .. tostring(v)
+    end
+    return table.concat(out, " ")
+end
+print(forward_sizes())
+
+local function forward_nils()
+    local s = 0
+    for i = 1, 40 do
+        local n, v = fwd(nil, i, nil)
+        s = s + n
+        if v == nil then
+            s = s + i
+        end
+        local m = fwd()
+        s = s + m
+    end
+    return s
+end
+print(forward_nils())

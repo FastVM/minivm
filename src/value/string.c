@@ -253,12 +253,21 @@ uint32_t mx_str_int_digits(char *tmp, int64_t v) {
     } else {
         u = (uint64_t)v;
     }
-    bool has_more = true;
-    while (has_more) {
+    while (u >= 100) {
+        uint64_t q = u / 100;
+        uint32_t r = (uint32_t)(u - q * 100);
+        at -= 2;
+        tmp[at] = (char)('0' + r / 10);
+        tmp[at + 1] = (char)('0' + r % 10);
+        u = q;
+    }
+    if (u >= 10) {
+        at -= 2;
+        tmp[at] = (char)('0' + (uint32_t)u / 10);
+        tmp[at + 1] = (char)('0' + (uint32_t)u % 10);
+    } else {
         at -= 1;
-        tmp[at] = (char)('0' + (u % 10));
-        u /= 10;
-        has_more = u != 0;
+        tmp[at] = (char)('0' + (uint32_t)u);
     }
     if (v < 0) {
         tmp[at - 1] = '-';
@@ -563,21 +572,42 @@ mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap) {
 }
 
 mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
-    uint32_t h = mx_str_hashn(bytes, len);
+    mx_str_cache_key_t key = { .words = {0, 0, 0} };
+    mx_str_copy(key.bytes, bytes, len);
+    uint64_t mix = ((key.words[0] * MX_GC_HASH_MULT + key.words[1]) * MX_GC_HASH_MULT + (key.words[2] ^ len)) * MX_GC_HASH_MULT;
     size_t slots = sizeof(vm->str_cache) / sizeof(vm->str_cache[0]);
-    size_t idx = (h ^ (len * MX_STR_CACHE_LEN_MULT)) & (slots - 1);
+    size_t idx = (size_t)(mix >> 32) & (slots - 1);
     mx_str_t *have = vm->str_cache[idx];
     if (have != NULL && have->len == len && memcmp(have->buf, bytes, len) == 0) {
         return have;
     } else {
         mx_str_t *out = mx_str_new_gc_sized(vm, len);
-        memcpy(out->buf, bytes, len);
+        mx_str_copy(out->buf, bytes, len);
         out->buf[len] = '\0';
         out->len = len;
-        out->hash = h;
         vm->str_cache[idx] = out;
         return out;
     }
+}
+
+mx_str_t *mx_str_int_new(mx_t *vm, int64_t v) {
+    char tmp[MX_STR_INT_DIGITS];
+    uint32_t at = mx_str_int_digits(tmp, v);
+    uint32_t n = MX_STR_INT_DIGITS - at;
+    mx_str_t *ret = mx_str_new_gc_sized(vm, n);
+    mx_str_copy(ret->buf, &tmp[at], n);
+    ret->buf[n] = '\0';
+    ret->len = n;
+    return ret;
+}
+
+mx_str_t *mx_str_of_int(mx_t *vm, int64_t v) {
+    if (v < 0 || (uint64_t)v >= sizeof(vm->int_strs) / sizeof(vm->int_strs[0])) {
+        return mx_str_int_new(vm, v);
+    } else if (vm->int_strs[v] == NULL) {
+        vm->int_strs[v] = mx_str_int_new(vm, v);
+    }
+    return vm->int_strs[v];
 }
 
 mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first) {
@@ -588,11 +618,11 @@ mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first)
     if (!s->is_rope && total <= MX_STR_FLAT_CONCAT_MAX) {
         mx_str_t *ret = mx_str_new_gc_sized(vm, (uint32_t)total);
         if (is_int_first) {
-            memcpy(ret->buf, &tmp[at], n);
-            memcpy(ret->buf + n, s->buf, s->len);
+            mx_str_copy(ret->buf, &tmp[at], n);
+            mx_str_copy(ret->buf + n, s->buf, s->len);
         } else {
-            memcpy(ret->buf, s->buf, s->len);
-            memcpy(ret->buf + s->len, &tmp[at], n);
+            mx_str_copy(ret->buf, s->buf, s->len);
+            mx_str_copy(ret->buf + s->len, &tmp[at], n);
         }
         ret->len = (uint32_t)total;
         ret->buf[total] = '\0';
@@ -611,8 +641,8 @@ mx_str_t *mx_str_new_rope_gc(mx_t *vm, mx_str_t *l, mx_str_t *r) {
     uint64_t total = (uint64_t)l->len + (uint64_t)r->len;
     if (!l->is_rope && !r->is_rope && total <= MX_STR_FLAT_CONCAT_MAX) {
         mx_str_t *ret = mx_str_new_gc_sized(vm, (uint32_t)total);
-        memcpy(ret->buf, l->buf, l->len);
-        memcpy(ret->buf + l->len, r->buf, r->len);
+        mx_str_copy(ret->buf, l->buf, l->len);
+        mx_str_copy(ret->buf + l->len, r->buf, r->len);
         ret->len = (uint32_t)total;
         ret->buf[total] = '\0';
         return ret;

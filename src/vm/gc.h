@@ -101,7 +101,10 @@ struct mx_gc_block_t {
     mx_gc_block_t *next;
     mx_gc_block_t *recycle_next;
     mx_obj_head_t *old_head;
-    uint8_t line_mark[MX_GC_LINES_PER_BLOCK];
+    union {
+        uint8_t line_mark[MX_GC_LINES_PER_BLOCK];
+        uint64_t line_marks8[MX_GC_LINES_PER_BLOCK / 8];
+    };
     uint16_t starts[MX_GC_LINES_PER_BLOCK];
     uint8_t card[MX_GC_LINES_PER_BLOCK / 8];
     uint8_t old_only[MX_GC_LINES_PER_BLOCK / 8];
@@ -353,6 +356,11 @@ static inline bool mx_gc_line_is_live(const mx_gc_t *gc, uint8_t mark) {
     return mark == gc->mark_value || mark == MX_GC_MARK_OLD;
 }
 
+static inline bool mx_gc_has_byte(uint64_t word, uint8_t byte) {
+    uint64_t x = word ^ (UINT64_C(0x0101010101010101) * byte);
+    return ((x - UINT64_C(0x0101010101010101)) & ~x & UINT64_C(0x8080808080808080)) != 0;
+}
+
 static inline void mx_gc_head_clear_flags(void *obj) {
     mx_obj_head_t *head = obj;
     *head = (mx_obj_head_t) { .kind = head->kind };
@@ -427,21 +435,29 @@ static inline bool mx_gc_over_budget(const mx_gc_t *gc) {
     return gc->cycle.bytes_since_gc >= gc->cycle.threshold;
 }
 
+static inline bool mx_gc_kind_is_ref_below(mx_kind_t kind, uint32_t nkinds) {
+    uint32_t fixed = (1u << MX_KIND_STRING) | (1u << MX_KIND_CLOSURE) | (1u << MX_KIND_ERROR);
+    if (kind < MX_KIND_FIRST_DATA) {
+        return ((fixed >> kind) & 1) != 0;
+    } else {
+        return kind < nkinds;
+    }
+}
+
 static inline bool mx_gc_kind_is_ref(const mx_t *vm, mx_kind_t kind) {
-    return kind == MX_KIND_STRING || kind == MX_KIND_CLOSURE || kind == MX_KIND_ERROR || (kind >= MX_KIND_FIRST_DATA && kind < vm->kinds.len);
+    return mx_gc_kind_is_ref_below(kind, vm->kinds.len);
 }
 
 void mx_gc_pin(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_mark_obj(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_drain(mx_gc_t *gc);
-void mx_gc_visit(mx_gc_t *gc, mx_obj_t *slot, bool is_old_scan);
 void mx_gc_visit_ptr(mx_gc_t *gc, mx_kind_t kind, void **ptr, bool is_old_scan);
 void mx_gc_stack_value(mx_gc_t *gc, mx_kind_t kind, mx_val_t *val, bool is_pin);
 void mx_gc_stack_objs(mx_gc_t *gc, mx_val_t *from, mx_val_t *to, bool is_pin);
 void mx_gc_scan_lua_frame(mx_gc_t *gc, mx_val_t *base, const mx_kind_t *kinds, uint32_t nkinds, const mx_version_t *rb, bool is_pin);
 void mx_gc_scan_stack(mx_gc_t *gc, mx_thread_t *th, bool is_pin);
 void mx_gc_scan_obj(mx_gc_t *gc, mx_obj_head_t *head, bool is_old_scan);
-void mx_gc_mark_ref(mx_gc_t *gc, mx_obj_t *slot);
+void mx_gc_mark_ref_slow(mx_gc_t *gc, mx_obj_t *slot);
 void mx_gc_mark_entry(mx_gc_t *gc, mx_kind_t kind, mx_val_t *val);
 void mx_gc_mark_holds(mx_gc_t *gc, mx_holds_t *holds);
 void mx_gc_mark_rets(mx_gc_t *gc, mx_rets_t *rets);
@@ -450,6 +466,28 @@ void mx_gc_pin_roots(mx_t *vm, mx_gc_t *gc, bool is_evac);
 void mx_gc_mark_threads(mx_t *vm, mx_gc_t *gc);
 void mx_gc_mark_precise_roots(mx_t *vm);
 void mx_gc_mark_roots(mx_t *vm);
+void mx_gc_scan_old_child(mx_gc_t *gc, mx_obj_t *slot);
+
+static inline __attribute__((always_inline)) void mx_gc_mark_ref(mx_gc_t *gc, mx_obj_t *slot) {
+    mx_obj_head_t *seen = mx_ref_obj(slot->val.ref);
+    if (seen == NULL || !mx_gc_kind_is_ref(gc->vm, slot->kind) || (gc->is_minor && seen->is_old)) {
+        return;
+    } else if (seen->mark == gc->mark_value && !seen->is_forwarded) {
+        if (gc->is_scanning_dirty && !seen->is_old) {
+            gc->has_found_young = true;
+        }
+        return;
+    }
+    mx_gc_mark_ref_slow(gc, slot);
+}
+
+static inline __attribute__((always_inline)) void mx_gc_visit(mx_gc_t *gc, mx_obj_t *slot, bool is_old_scan) {
+    if (is_old_scan) {
+        mx_gc_scan_old_child(gc, slot);
+    } else {
+        mx_gc_mark_ref(gc, slot);
+    }
+}
 
 mx_gc_weak_t mx_gc_table_weak_mode(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_weak_note(mx_gc_t *gc, mx_obj_table_t *table);
@@ -466,7 +504,6 @@ void mx_gc_finalizers_separate(mx_gc_t *gc);
 void mx_gc_finalize_on_close(mx_t *vm);
 bool mx_gc_run_finalizers(mx_t *vm);
 void mx_gc_scan_dirty_cards(mx_gc_t *gc);
-void mx_gc_scan_old_child(mx_gc_t *gc, mx_obj_t *slot);
 
 bool mx_gc_retire_obj_starts(mx_gc_t *gc, mx_gc_block_t *block, size_t line);
 void mx_gc_finalize_dead_line(mx_gc_t *gc, mx_gc_block_t *block, size_t line);

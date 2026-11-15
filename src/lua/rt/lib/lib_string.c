@@ -504,11 +504,30 @@ mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const ch
 
 bool mx_std_pat_has_special(const char *p, size_t plen) {
     for (size_t i = 0; i < plen; i++) {
-        if (strchr("^$*+?.([%-", p[i]) != NULL) {
-            return true;
+        switch (p[i]) {
+            case '\0':
+            case '^':
+            case '$':
+            case '*':
+            case '+':
+            case '?':
+            case '.':
+            case '(':
+            case '[':
+            case '%':
+            case '-': {
+                return true;
+            }
+            default: {
+                break;
+            }
         }
     }
     return false;
+}
+
+bool mx_std_pat_is_plain(const char *p, size_t plen) {
+    return !mx_std_pat_has_special(p, plen) && memchr(p, ')', plen) == NULL;
 }
 
 const char *mx_std_pat_lmemfind(const char *s1, size_t l1, const char *s2, size_t l2) {
@@ -846,7 +865,40 @@ void mx_ffi_string_gmatch(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 void mx_ffi_string_gsub(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_string_gsub, "gsub", args, (int32_t)nargs);
+    if (!mx_ffi_string_gsub_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_string_gsub, "gsub", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_string_gsub_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs != 3 || !mx_obj_is_string(args[0]) || !mx_obj_is_string(args[1])) {
+        return false;
+    }
+    mx_kind_t rk = args[2].kind;
+    bool is_rep = rk == MX_KIND_STRING || mx_kind_is_number(rk) || mx_obj_is_table(args[2]) || rk == MX_KIND_CLOSURE || rk == MX_KIND_FFI || rk == vm->kinds.cfn;
+    mx_str_t *sb = mx_obj_get_string(args[0]);
+    mx_str_t *pb = mx_obj_get_string(args[1]);
+    if (!is_rep || pb->len == 0 || pb->buf[0] == '^') {
+        return false;
+    } else if (mx_std_pat_is_plain(pb->buf, pb->len)) {
+        if (mx_std_pat_lmemfind(sb->buf, sb->len, pb->buf, pb->len) != NULL) {
+            return false;
+        }
+    } else {
+        mx_pattern_prog_t own;
+        const mx_pattern_prog_t *prog = mx_pattern_prog(&mx_lua_of(vm)->patterns, &own, pb->buf, pb->len);
+        mx_pattern_captures_t scratch;
+        mx_pattern_result_t res = mx_pattern_search(&scratch, prog, sb->buf, sb->len, 0, false);
+        if (prog == &own) {
+            mx_pattern_prog_free(&own);
+        }
+        if (res.status != MX_PATTERN_NOMATCH) {
+            return false;
+        }
+    }
+    args[1] = mx_obj_of_int(0);
+    vm->rets.len = 2;
+    return true;
 }
 
 bool mx_ffi_string_len_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -889,12 +941,24 @@ bool mx_ffi_string_match_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
     mx_str_t *sb = mx_obj_get_string(args[0]);
     mx_str_t *pb = mx_obj_get_string(args[1]);
+    if (mx_std_pat_is_plain(pb->buf, pb->len)) {
+        if (mx_std_pat_lmemfind(sb->buf, sb->len, pb->buf, pb->len) == NULL) {
+            args[0] = mx_obj_of_nil();
+        } else {
+            args[0] = args[1];
+        }
+        vm->rets.len = 1;
+        return true;
+    }
     mx_pattern_captures_t scratch;
     mx_pattern_result_t res = mx_pattern_match(&mx_lua_of(vm)->patterns, &scratch, sb->buf, sb->len, pb->buf, pb->len, 0);
     if (res.status == MX_PATTERN_ERROR || (res.status == MX_PATTERN_MATCHED && res.match.is_unfinished)) {
         return false;
     } else if (res.status != MX_PATTERN_MATCHED) {
         args[0] = mx_obj_of_nil();
+        vm->rets.len = 1;
+        return true;
+    } else if (res.match.len == 0 && res.match.start == 0 && res.match.stop == sb->len) {
         vm->rets.len = 1;
         return true;
     } else if (res.match.len == 0) {
@@ -1036,7 +1100,11 @@ bool mx_ffi_string_rep_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
     mx_str_t *buf = mx_obj_get_string(args[0]);
     int64_t n = mx_obj_get_int(args[1]);
-    if (n <= 0 || buf->len == 0) {
+    size_t nslots = sizeof(vm->rep_cache) / sizeof(vm->rep_cache[0]);
+    mx_rep_cache_t *slot = &vm->rep_cache[(((uintptr_t)buf >> 4) ^ (uint64_t)n) & (nslots - 1)];
+    if (slot->src == buf && slot->count == n) {
+        args[0] = mx_obj_of_string(slot->out);
+    } else if (n <= 0 || buf->len == 0) {
         args[0] = mx_obj_intern_strn(vm, "", 0);
     } else if ((uint64_t)n > MX_STD_MAX_STRING / buf->len || !mx_mem_fits(sizeof(mx_str_t) + (size_t)n * buf->len + 1)) {
         return false;
@@ -1051,6 +1119,7 @@ bool mx_ffi_string_rep_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
             }
         }
         args[0] = mx_obj_intern_strn(vm, tmp, len);
+        *slot = (mx_rep_cache_t) { .src = buf, .out = mx_obj_get_string(args[0]), .count = n };
     } else if (n > 1) {
         mx_str_t *out = mx_str_new_gc_sized(vm, (uint32_t)((uint64_t)buf->len * (uint64_t)n));
         for (int64_t i = 0; i < n; i++) {

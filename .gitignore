@@ -33,5 +33,6 @@ out.*
 package-lock.json
 perf.*
 test/fuzz/out
+test/jit/out/
 test/parity/out/
 vgcore.*

@@ -319,6 +319,180 @@ end
 for _ = 1, 12 do nores() end
 show(nores())
 
+local function count_args(...)
+    return select("#", ...)
+end
+local function pick(i)
+    if i % 3 == 0 then
+        return
+    elseif i % 3 == 1 then
+        return i
+    end
+    return "s" .. i
+end
+local function into_multi()
+    local n = 0
+    for i = 1, 40 do
+        n = n + count_args(pick(i)) + count_args(one()) * 10 + count_args(zero()) * 100
+    end
+    return n
+end
+for _ = 1, 3 do into_multi() end
+show(into_multi())
+local function pass_on(i)
+    return pick(i)
+end
+local function tail_multi()
+    local out = {}
+    for i = 1, 30 do
+        out[#out + 1] = tostring(select("#", pass_on(i))) .. tostring((pass_on(i)))
+    end
+    return table.concat(out, ",")
+end
+show(tail_multi())
+local function rawpairs(t)
+    return next, t, nil
+end
+local function pair2(i)
+    return i, i * 2
+end
+local function padded()
+    local n = 0
+    local src = { a = 1, b = 2, c = 3 }
+    for round = 1, 30 do
+        for k, v in rawpairs(src) do
+            n = n + v
+        end
+        local x, y, z = pair2(round)
+        if z == nil then
+            n = n + x + y
+        end
+    end
+    return n
+end
+for _ = 1, 3 do padded() end
+show(padded())
+local function spills(a, ...)
+    if a % 10 == 0 then
+        collectgarbage()
+    end
+    local n, t = select("#", ...), {...}
+    local s = 0
+    for i = 1, n do
+        if type(t[i]) == "table" then
+            s = s + t[i][1]
+        elseif type(t[i]) == "number" then
+            s = s + t[i]
+        end
+    end
+    return s + n
+end
+local function feed()
+    local s = 0
+    for i = 1, 40 do
+        s = s + spills(i) + spills(i, 1) + spills(i, {i}, "x", 2.5, {i * 2}, nil)
+    end
+    return s
+end
+show(feed())
+local function sink(a, ...)
+    local n = select("#", ...)
+    local last = select(n > 0 and n or 1, ...)
+    if a % 7 == 0 then
+        collectgarbage()
+    end
+    return a + n, last
+end
+local function forward(a, ...)
+    return sink(a, ...)
+end
+local function forward2(a, b, ...)
+    local x, y = sink(a, b, ...)
+    return x + b, y
+end
+local function rests()
+    local out = {}
+    for i = 1, 40 do
+        local x, y = forward(i)
+        local p, q = forward(i, "s", nil, {i})
+        local r, s = forward2(i, 1, 2.5, nil, nil)
+        out[#out + 1] = tostring(x) .. tostring(y) .. tostring(p) .. type(q) .. tostring(r) .. tostring(s)
+    end
+    return table.concat(out, ",")
+end
+show(rests())
+local function two_of(a, b, c)
+    return tostring(a) .. tostring(b) .. tostring(c)
+end
+local function one_value(i)
+    if i % 3 == 0 then
+        return i
+    elseif i % 3 == 1 then
+        return "s"
+    end
+    return 2.5
+end
+local function tail_spread(i)
+    return two_of(i, one_value(i))
+end
+local function va_target(...)
+    return select("#", ...)
+end
+local function fixed_target(a, b)
+    return tostring(a) .. tostring(b)
+end
+local function tail_mixed(f, i)
+    return f(i, i + 1)
+end
+local function tails()
+    local out = {}
+    for i = 1, 40 do
+        out[#out + 1] = tail_spread(i)
+        out[#out + 1] = tostring(tail_mixed(va_target, i))
+        out[#out + 1] = tostring(tail_mixed(fixed_target, i))
+    end
+    return table.concat(out, ",")
+end
+show(tails())
+local function named3(a, b, c, ...)
+    if a == 25 then
+        collectgarbage()
+    end
+    return tostring(a) .. tostring(b) .. tostring(c) .. select("#", ...)
+end
+local function named2(a, b)
+    return tostring(a) .. tostring(b)
+end
+local function pass(f, ...)
+    local r = f(...)
+    return r
+end
+local function pass1(f, x, ...)
+    local r = f(x, ...)
+    return r
+end
+local function forwards()
+    local out = {}
+    for i = 1, 40 do
+        local m = i % 4
+        if m == 0 then
+            out[#out + 1] = pass(named3, i, "b", 2.5, {}, nil)
+            out[#out + 1] = pass(named2, i, i + 0.5)
+        elseif m == 1 then
+            out[#out + 1] = pass(named3, i)
+            out[#out + 1] = pass(named2, "s")
+        elseif m == 2 then
+            out[#out + 1] = pass(named3, i, nil, true)
+            out[#out + 1] = pass(named2)
+        else
+            out[#out + 1] = pass1(named3, i, "x")
+            out[#out + 1] = pass1(named2, i, i, i)
+        end
+    end
+    return table.concat(out, ",")
+end
+show(forwards())
+
 local callable = setmetatable({}, {__call = function(self, a, b) return "callable", a, b end})
 local function callit(f)
     return f(1, 2)

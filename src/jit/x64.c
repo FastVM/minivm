@@ -134,6 +134,10 @@ void mx_x64_store32(mx_x64_t *a, mx_x64_reg_t base, int32_t disp, mx_x64_reg_t s
     mx_x64_rm(a, 0x89, s, base, disp);
 }
 
+void mx_x64_store8(mx_x64_t *a, mx_x64_reg_t base, int32_t disp, mx_x64_reg_t s) {
+    mx_x64_rm(a, 0x88, s, base, disp);
+}
+
 void mx_x64_store_i32(mx_x64_t *a, mx_x64_reg_t base, int32_t disp, int32_t imm) {
     mx_x64_rm(a, MX_X64_REX_W | 0xc7, 0, base, disp);
     mx_x64_u32(a, (uint32_t)imm);
@@ -330,6 +334,10 @@ void mx_x64_cqo(mx_x64_t *a) {
     mx_x64_u8(a, 0x99);
 }
 
+void mx_x64_mul(mx_x64_t *a, mx_x64_reg_t r) {
+    mx_x64_rr(a, MX_X64_REX_W | 0xf7, 4, r);
+}
+
 void mx_x64_idiv(mx_x64_t *a, mx_x64_reg_t r) {
     mx_x64_rr(a, MX_X64_REX_W | 0xf7, 7, r);
 }
@@ -430,6 +438,10 @@ void mx_x64_sqrtsd_rr(mx_x64_t *a, uint32_t d, uint32_t s) {
 
 void mx_x64_cvttsd2si(mx_x64_t *a, mx_x64_reg_t r, uint32_t x) {
     mx_x64_rr(a, MX_X64_PF2 | MX_X64_REX_W | MX_X64_0F | 0x2c, r, x);
+}
+
+void mx_x64_bts_mr(mx_x64_t *a, mx_x64_reg_t base, int32_t disp, mx_x64_reg_t bit) {
+    mx_x64_rm(a, MX_X64_REX_W | MX_X64_0F | 0xab, bit, base, disp);
 }
 
 void mx_x64_btr_i(mx_x64_t *a, mx_x64_reg_t r, uint8_t bit) {
