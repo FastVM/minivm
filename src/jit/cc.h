@@ -1,0 +1,306 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_CC)
+#define MX_HEADER_JIT_CC
+
+#include "jit.h"
+#include "x64.h"
+#include "../ir/ir.h"
+#include "../lua/rt/api/std.h"
+#include "../lua/rt/lua.h"
+#include "../lua/rt/meta.h"
+#include "../lua/rt/prim.h"
+#include "../run/thread.h"
+#include "../value/obj.h"
+#include "../value/table.h"
+#include "../vm/gc.h"
+
+#if !defined(MX_JIT_THRESHOLD_DEFAULT)
+#define MX_JIT_THRESHOLD_DEFAULT 10
+#endif
+
+#define MX_JIT_REGION_BYTES ((size_t)1 << 28)
+#define MX_JIT_COLD_OFFSET ((size_t)1 << 27)
+#define MX_JIT_MARGIN 65536
+#define MX_JIT_HOP_ROOM 8192
+#define MX_JIT_NONE 0xff
+#define MX_JIT_NGPR 10
+#define MX_JIT_NXMM 14
+#define MX_JIT_XMM_SCRATCH 15
+#define MX_JIT_STITCH_MAX 32
+#define MX_JIT_RECOMPILE_MAX 8
+#define MX_JIT_INLINE_DEPTH 3
+#define MX_JIT_INLINE_MAX 8
+#define MX_JIT_INLINE_BLOCKS 16
+#define MX_JIT_MISS_RECOMPILE 256
+#define MX_JIT_WANT_MAX 6
+#define MX_JIT_FACT (UINT32_C(1) << 31)
+#define MX_JIT_FACT_UPVAL (UINT32_C(1) << 30)
+#define MX_JIT_FACT_SLOT (UINT32_C(1) << 29)
+#define MX_JIT_FACT_ARRAY (UINT32_C(1) << 28)
+#define MX_JIT_BLANK_BITS 9
+#define MX_JIT_EDGE_SIDE (UINT32_C(1) << 30)
+#define MX_JIT_KEY_BLOCK ((UINT64_C(1) << 48) - 1)
+#define MX_JIT_NHOME (MX_JIT_NGPR + MX_JIT_NXMM)
+#define MX_JIT_XMM_ID 16
+#define MX_JIT_NPHYS (MX_JIT_XMM_ID + MX_JIT_NXMM)
+#define MX_JIT_FRAME_BYTES (8 + (int32_t)(sizeof(mx_obj_t) * MX_RUN_SMALL))
+
+typedef uint8_t mx_jit_slot_t;
+enum {
+    MX_JIT_SLOT_HOP,
+    MX_JIT_SLOT_CMP,
+    MX_JIT_SLOT_SET,
+    MX_JIT_SLOT_GET_SK,
+    MX_JIT_SLOT_GET_IR,
+    MX_JIT_SLOT_GET_IK,
+    MX_JIT_SLOT_GET_VAR,
+    MX_JIT_SLOT_GET_METHOD,
+    MX_JIT_SLOT_GET_UPVAL,
+    MX_JIT_SLOT_CALL_FAST,
+    MX_JIT_SLOT_TABLE_NEW,
+    MX_JIT_SLOT_CONCAT,
+    MX_JIT_SLOT_CLOSURE,
+    MX_JIT_SLOT_CLOSE,
+    MX_JIT_SLOT_EQ_STR,
+    MX_JIT_SLOT_LINK,
+    MX_JIT_SLOT_DELIVER,
+    MX_JIT_SLOT_FFI,
+    MX_JIT_SLOT_FFI_AFTER,
+    MX_JIT_SLOT_RETURN,
+    MX_JIT_SLOT_CALL_LUA,
+    MX_JIT_SLOT_TAILCALL_LUA,
+    MX_JIT_SLOT_META_CMP,
+    MX_JIT_SLOT_CELL,
+    MX_JIT_SLOT_UNPACK,
+    MX_JIT_SLOT_HEAD_MISS,
+    MX_JIT_SLOT_RETURN_VALS,
+    MX_JIT_SLOT_PROBE,
+    MX_JIT_SLOT_PROBE_INT,
+    MX_JIT_SLOT_STRCAT,
+    MX_JIT_SLOT_CHAIN,
+    MX_JIT_SLOT_RET_WAYS,
+    MX_JIT_SLOT_DELIVER2,
+    MX_JIT_SLOT_DELIVER3,
+    MX_JIT_SLOT_NEXT,
+    MX_JIT_SLOT_LOOKUP,
+    MX_JIT_SLOT_LOOKUP_REF,
+    MX_JIT_SLOT_T_FFI,
+    MX_JIT_SLOT_T_FFI_AFTER,
+    MX_JIT_SLOT_T_CALL_LUA,
+    MX_JIT_SLOT_T_TAILCALL_LUA,
+    MX_JIT_SLOT_T_RETURN,
+    MX_JIT_SLOT_T_GET_SK,
+    MX_JIT_SLOT_T_GET_IR,
+    MX_JIT_SLOT_T_GET_IK,
+    MX_JIT_SLOT_T_GET_VAR,
+    MX_JIT_SLOT_T_GET_METHOD,
+    MX_JIT_SLOT_T_GET_UPVAL,
+    MX_JIT_SLOT_MISS,
+    MX_JIT_SLOT_COUNT,
+};
+
+typedef uint8_t mx_jit_form_t;
+enum {
+    MX_JIT_FORM_RR,
+    MX_JIT_FORM_RI,
+    MX_JIT_FORM_IR,
+};
+
+typedef uint8_t mx_jit_plan_t;
+enum {
+    MX_JIT_PLAN_NONE,
+    MX_JIT_PLAN_TAKEN,
+    MX_JIT_PLAN_OTHER,
+};
+
+typedef struct mx_jit_cache_t mx_jit_cache_t;
+typedef struct mx_jit_cc_t mx_jit_cc_t;
+typedef struct mx_jit_opnd_t mx_jit_opnd_t;
+typedef struct mx_jit_home_t mx_jit_home_t;
+typedef struct mx_jit_homes_t mx_jit_homes_t;
+typedef struct mx_jit_move_t mx_jit_move_t;
+typedef struct mx_jit_inline_t mx_jit_inline_t;
+typedef struct mx_jit_way_t mx_jit_way_t;
+typedef struct mx_jit_pair_way_t mx_jit_pair_way_t;
+typedef struct mx_jit_miss_t mx_jit_miss_t;
+typedef struct mx_jit_ways_t mx_jit_ways_t;
+
+struct mx_jit_way_t {
+    uint8_t *code;
+    mx_kind_t kind;
+};
+
+struct mx_jit_pair_way_t {
+    uint8_t *code;
+    mx_kind_t k0;
+    mx_kind_t k1;
+};
+
+struct mx_jit_miss_t {
+    uint8_t *start;
+    uint8_t *found;
+    uint8_t *absent;
+};
+
+struct mx_jit_ways_t {
+    uint64_t keys[MX_RESUME_WAYS];
+    uint8_t *codes[MX_RESUME_WAYS];
+    uint32_t n;
+};
+
+struct mx_jit_cache_t {
+    uint64_t bits;
+    uint32_t reg;
+    uint32_t age;
+    bool is_used: 1;
+    bool is_dirty: 1;
+    bool is_pinned: 1;
+    bool is_const: 1;
+};
+
+struct mx_jit_home_t {
+    uint64_t bits;
+    uint32_t reg;
+    uint8_t phys;
+    bool is_dirty: 1;
+    bool is_const: 1;
+};
+
+struct mx_jit_homes_t {
+    mx_jit_home_t at[MX_JIT_NHOME];
+    uint32_t n;
+};
+
+struct mx_jit_move_t {
+    uint8_t src;
+    uint8_t dst;
+};
+
+struct mx_jit_inline_t {
+    const mx_resume_t *rec;
+    mx_version_t *rb;
+    uint8_t *code;
+    uint8_t *tail;
+    uint8_t *link_tail;
+    uint32_t k;
+    uint32_t nregs;
+    uint32_t frame;
+    uint32_t room;
+    uint32_t chain;
+};
+
+struct mx_jit_label_t {
+    uint8_t *code;
+    uint8_t *at;
+    uint32_t chain;
+    uint32_t nhome;
+    mx_jit_home_t homes[MX_JIT_NHOME];
+};
+
+struct mx_jit_pend_t {
+    uint8_t *code;
+    uint8_t *from;
+    uint8_t *call_ip;
+    uint64_t call_key;
+    uint8_t *site;
+    mx_version_t *rb;
+    uint8_t *tail;
+    uint8_t *link_tail;
+    uint32_t off;
+    uint32_t nregs;
+    uint32_t frame;
+    uint32_t room;
+    uint32_t chain;
+    uint32_t ninline;
+    uint32_t nhome;
+    uint32_t val_out;
+    mx_kind_t val_kind;
+    bool has_val: 1;
+    mx_jit_inline_t stack[MX_JIT_INLINE_DEPTH];
+    mx_jit_home_t homes[MX_JIT_NHOME];
+};
+
+struct mx_jit_cc_t {
+    mx_t *vm;
+    mx_version_t *rb;
+    uint8_t *code;
+    uint8_t *first;
+    uint8_t *ip;
+    uint8_t *entry;
+    uint8_t *tail;
+    uint8_t *link_tail;
+    uint8_t *hop_exit;
+    uint8_t *slow_join;
+    uint8_t *first_tail;
+    uint8_t *fact_label;
+    uint8_t *head_label;
+    mx_jit_label_t *labels;
+    mx_jit_pend_t *pend;
+    mx_x64_t hot;
+    mx_x64_t cold;
+    uint32_t nregs;
+    uint32_t frame;
+    uint32_t room;
+    uint32_t age;
+    uint32_t nhead;
+    uint32_t nsnap;
+    uint32_t nseen;
+    uint32_t nlabels;
+    uint32_t npend;
+    uint32_t pend_at;
+    uint32_t off;
+    uint32_t chain;
+    uint32_t next_chain;
+    uint32_t ninline;
+    uint32_t inlined;
+    uint32_t fresh;
+    uint32_t fresh_len;
+    mx_kind_t fresh_kinds[MX_TABLE_INLINE_ARRAY];
+    mx_jit_cache_t g[16];
+    mx_jit_cache_t x[MX_JIT_NXMM];
+    mx_jit_home_t head[MX_JIT_NHOME];
+    mx_jit_home_t snap[MX_JIT_NHOME];
+    mx_jit_home_t seen[MX_JIT_NGPR];
+    mx_jit_inline_t stack[MX_JIT_INLINE_DEPTH];
+};
+
+struct mx_jit_opnd_t {
+    uint64_t value;
+    bool is_imm: 1;
+};
+
+extern const mx_x64_reg_t mx_jit_gprs[MX_JIT_NGPR];
+
+static inline uint32_t mx_jit_key_len(uint64_t key) {
+    return (uint32_t)(key >> 48) & 0x3fff;
+}
+
+static inline mx_kind_t mx_jit_key_kind(uint64_t key, uint32_t n, uint32_t i) {
+    if (n <= 3) {
+        return (mx_kind_t)(key >> (16 * i));
+    } else {
+        return (mx_kind_t)((key >> (8 * i)) & 0xff);
+    }
+}
+
+#include "arith.h"
+#include "branch.h"
+#include "call.h"
+#include "dispatch.h"
+#include "emit.h"
+#include "exit.h"
+#include "fact.h"
+#include "get.h"
+#include "init.h"
+#include "intrinsic.h"
+#include "regs.h"
+#include "ret.h"
+#include "str.h"
+#include "stub.h"
+#include "table.h"
+#include "unit.h"
+#include "upval.h"
+
+#endif

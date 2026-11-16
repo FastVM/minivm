@@ -316,7 +316,17 @@ void mx_gc_stat_dump(mx_t *vm);
 
 size_t mx_gc_block_index_slot(mx_gc_t *gc, uintptr_t base);
 void mx_gc_block_index_rebuild(mx_gc_t *gc);
-bool mx_gc_block_owned(mx_gc_t *gc, void *ptr);
+bool mx_gc_block_owned_slow(mx_gc_t *gc, void *ptr);
+
+static inline bool mx_gc_block_owned(mx_gc_t *gc, void *ptr) {
+    uintptr_t base = (uintptr_t)ptr & ~(uintptr_t)(MX_GC_BLOCK_SIZE - 1);
+    size_t slot = (base / MX_GC_BLOCK_SIZE) & (MX_GC_OWNED_CACHE_SLOTS - 1);
+    if (!gc->block_index.is_dirty && base != 0 && gc->owned_cache[slot] == base) {
+        return true;
+    } else {
+        return mx_gc_block_owned_slow(gc, ptr);
+    }
+}
 void mx_gc_interns_sweep(mx_t *vm, mx_gc_t *gc);
 bool mx_gc_obj_start_test(mx_gc_block_t *block, void *ptr);
 uint8_t *mx_gc_block_data(mx_gc_block_t *block);

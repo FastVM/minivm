@@ -1,0 +1,26 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_ARITH)
+#define MX_HEADER_JIT_ARITH
+
+#include "cc.h"
+
+void mx_jit_alu(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint32_t b);
+void mx_jit_alu_i(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint64_t imm);
+void mx_jit_sub_ir(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint64_t imm);
+void mx_jit_mul(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint32_t b);
+void mx_jit_mul_i(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint64_t imm);
+void mx_jit_load_opnd(mx_jit_cc_t *cc, mx_x64_reg_t d, mx_jit_opnd_t o);
+void mx_jit_divmod(mx_jit_cc_t *cc, bool is_mod, uint32_t out, mx_jit_opnd_t a, mx_jit_opnd_t d);
+bool mx_jit_divmod_pow2(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, int64_t d);
+bool mx_jit_divmod_const(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, int64_t d);
+void mx_jit_shift_i(mx_jit_cc_t *cc, bool is_left, uint32_t out, uint32_t a, int64_t count);
+void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint32_t b);
+void mx_jit_sse_ri(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm);
+void mx_jit_sse_ir(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm);
+void mx_jit_to_f64(mx_jit_cc_t *cc, uint32_t x, uint32_t reg);
+void mx_jit_neg_f64(mx_jit_cc_t *cc, uint32_t out, uint32_t a);
+void mx_jit_unary_i(mx_jit_cc_t *cc, bool is_neg, uint32_t out, uint32_t a);
+
+#endif

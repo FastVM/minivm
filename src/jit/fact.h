@@ -1,0 +1,27 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_FACT)
+#define MX_HEADER_JIT_FACT
+
+#include "cc.h"
+
+uint8_t mx_jit_fact_of(const mx_jit_cc_t *cc, uint32_t abs);
+uint32_t mx_jit_boff_fact(uint32_t off);
+bool mx_jit_is_boff(uint32_t reg);
+uint8_t mx_jit_use_boff(mx_jit_cc_t *cc);
+void mx_jit_load_boff(mx_jit_cc_t *cc, mx_x64_reg_t e);
+uint32_t mx_jit_fact_owner(uint32_t reg);
+void mx_jit_drop_arrays(mx_jit_cc_t *cc, uint32_t abs);
+uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint32_t index);
+void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index);
+uint8_t mx_jit_slot_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key);
+void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key);
+void mx_jit_make_slot(mx_jit_cc_t *cc, uint32_t abs, uint64_t key, int32_t at);
+uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index);
+void mx_jit_drop_facts(mx_jit_cc_t *cc);
+void mx_jit_drop_upvals(mx_jit_cc_t *cc);
+void mx_jit_make_fact(mx_jit_cc_t *cc, mx_x64_reg_t t, uint32_t abs, uint32_t size);
+bool mx_jit_note_upval(mx_jit_cc_t *cc, uint32_t index, mx_kind_t kind);
+
+#endif

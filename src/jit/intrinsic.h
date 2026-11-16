@@ -1,0 +1,21 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_INTRINSIC)
+#define MX_HEADER_JIT_INTRINSIC
+
+#include "cc.h"
+
+uint8_t *mx_jit_intrinsic_stub(mx_jit_cc_t *cc);
+void mx_jit_fast_seq(mx_jit_cc_t *cc);
+uint32_t mx_jit_intrinsic_done(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t kind);
+mx_jit_way_t mx_jit_inext_way(const mx_resume_t *rec);
+uint32_t mx_jit_inext(mx_jit_cc_t *cc, mx_jit_way_t way);
+uint32_t mx_jit_next(mx_jit_cc_t *cc, uint8_t *code, mx_kind_t k0, mx_kind_t k1);
+uint32_t mx_jit_assert(mx_jit_cc_t *cc);
+uint32_t mx_jit_pairs(mx_jit_cc_t *cc, bool is_ipairs);
+mx_jit_pair_way_t mx_jit_next_way(const mx_resume_t *rec);
+uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc);
+uint32_t mx_jit_intrinsic_one(mx_jit_cc_t *cc);
+
+#endif

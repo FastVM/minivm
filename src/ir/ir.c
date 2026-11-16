@@ -469,16 +469,15 @@ mx_location_range_t mx_ir_block_range(const mx_ir_block_t *block, uint32_t at) {
     }
 }
 
-mx_ir_branch_args_t mx_ir_branch_args(const mx_ir_branch_t *br) {
-    mx_ir_branch_args_t out = (mx_ir_branch_args_t) { .n = br->arg_count };
+void mx_ir_branch_args(const mx_ir_branch_t *br, mx_ir_branch_args_t *out) {
+    out->n = br->arg_count;
     const uint8_t *p = br->args_enc;
     for (uint16_t i = 0; i < br->arg_count; i++) {
         mx_ir_arg_read_t got = mx_ir_arg_read(p);
-        out.args[i] = got.arg;
+        out->args[i] = got.arg;
         p = got.next;
     }
-    out.args[br->arg_count] = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_NONE };
-    return out;
+    out->args[br->arg_count] = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_NONE };
 }
 
 void mx_ir_blocks_seal(mx_t *vm, mx_ir_blocks_t *blocks, uint32_t from) {
@@ -541,7 +540,8 @@ void mx_ir_live_local(mx_ir_block_t *block, uint64_t *uevar, uint64_t *kill, uin
     }
     if (block->branch_op != MX_IR_BRANCH_OPCODE_FALL) {
         mx_ir_branch_t br = mx_ir_block_branch(block);
-        mx_ir_branch_args_t decoded = mx_ir_branch_args(&br);
+        mx_ir_branch_args_t decoded;
+        mx_ir_branch_args(&br, &decoded);
         for (uint16_t i = 0; i < decoded.n; i++) {
             mx_ir_live_use_arg(uevar, kill, decoded.args[i], nregs);
         }
@@ -690,7 +690,8 @@ void mx_ir_format_branch(mx_str_t *out, mx_ir_branch_t val) {
         mx_str_format(out, " <- ");
     }
     mx_str_format(out, "%s", mx_ir_branch_names[val.op]);
-    mx_ir_branch_args_t decoded = mx_ir_branch_args(&val);
+    mx_ir_branch_args_t decoded;
+    mx_ir_branch_args(&val, &decoded);
     for (uint16_t i = 0; i < decoded.n; i++) {
         mx_str_format(out, " ");
         mx_ir_format_arg(out, decoded.args[i]);

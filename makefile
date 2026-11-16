@@ -28,6 +28,10 @@ BASE_LDFLAGS := ${OPT} ${LDFLAGS} ${LIBM_FLAGS} ${LIBDL} ${EXPORT_DYNAMIC}
 CMODS := build/cmod/luamod.so build/cmod/luajson.so build/cmod/luaabi.so build/cmod/mxmod.so
 CMOD_LDFLAGS ?=
 
+BENCH_CC ?= gcc
+BENCH_OPT ?= -O2
+BENCH_C := ${patsubst test/bench/c/%.c,build/bench/c/%,${wildcard test/bench/c/*.c}}
+
 SRCS := ${shell find src -name '*.c'}
 IC_SRCS := vendor/isocline/src/isocline.c
 MAIN_SRCS = ${SRCS} ${IC_SRCS}
@@ -49,6 +53,8 @@ lib: build/lib/libminivm.a
 
 embed: build/embed/host${EXE}
 
+bench-c: ${BENCH_C}
+
 clean: .dummy
 	rm -rf build
 
@@ -60,6 +66,10 @@ install: build/bin/minivm .dummy
 build/cmod/%.so: test/cmod/%.c include/lua.h include/lauxlib.h include/luaconf.h
 	@mkdir -p ${dir ${@}}
 	${CC} -shared -fPIC -Iinclude ${OPT} -o ${@} ${<} ${CMOD_LDFLAGS}
+
+build/bench/c/%: test/bench/c/%.c test/bench/c/bench.h
+	@mkdir -p ${dir ${@}}
+	${BENCH_CC} ${BENCH_OPT} -o ${@} ${<} -lm
 
 build/lib/libminivm.a: ${LIB_OBJS}
 	@mkdir -p ${dir ${@}}

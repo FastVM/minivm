@@ -1,0 +1,39 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_CALL)
+#define MX_HEADER_JIT_CALL
+
+#include "cc.h"
+
+void mx_jit_call_next(mx_jit_cc_t *cc);
+void mx_jit_call_probe(const mx_jit_cc_t *cc, mx_x64_t *a, mx_jit_slot_t slot);
+void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_x64_reg_t src, int32_t kind_at, int32_t val_at, uint8_t *stub, uint64_t flags, bool is_call);
+void mx_jit_reg_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, uint8_t *stub);
+bool mx_jit_cold_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot);
+void mx_jit_meta_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, const mx_code_way_t *way, uint8_t *exit);
+void mx_jit_call_meta(mx_jit_cc_t *cc);
+bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code);
+uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *stub);
+void mx_jit_spread_guard(mx_jit_cc_t *cc, mx_kind_t kind, uint8_t *stub);
+uint32_t mx_jit_call_lua(mx_jit_cc_t *cc);
+mx_jit_ways_t mx_jit_call_ways(const mx_resume_cache_t *cache, bool is_spread);
+void mx_jit_lua_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *fail);
+bool mx_jit_tail_overlaps(const mx_code_arg_t *args, uint32_t n);
+uint32_t mx_jit_tailcall_lua(mx_jit_cc_t *cc);
+bool mx_jit_can_tail_stitch(const mx_jit_cc_t *cc, uint8_t *code);
+uint32_t mx_jit_tail_stitch(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *exit);
+void mx_jit_tail_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *fail);
+void mx_jit_frame_seq(mx_jit_cc_t *cc, mx_x64_t *a, mx_jit_slot_t slot);
+uint8_t *mx_jit_frame_stub(mx_jit_cc_t *cc, mx_jit_slot_t slot);
+void mx_jit_code_call(mx_jit_cc_t *cc, mx_jit_slot_t slot, mx_hop_t hop);
+void mx_jit_call_frame(mx_jit_cc_t *cc, mx_jit_slot_t slot);
+uint32_t mx_jit_many(mx_jit_cc_t *cc, const mx_resume_t *rec, uint64_t key, uint8_t *code, mx_x64_reg_t src, int32_t at, uint8_t *stub);
+uint8_t *mx_jit_ways_stub(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_x64_reg_t src, int32_t at, uint8_t *fallback);
+uint32_t mx_jit_call_ffi_result(mx_jit_cc_t *cc, const mx_resume_t *rec, int32_t at, uint8_t *after);
+uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc);
+void mx_jit_call_fast_rt(mx_jit_cc_t *cc);
+uint32_t mx_jit_call_fast(mx_jit_cc_t *cc);
+uint32_t mx_jit_call_fast_direct(mx_jit_cc_t *cc);
+
+#endif

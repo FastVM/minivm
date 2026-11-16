@@ -1033,7 +1033,8 @@ void mx_lower_table_get(mx_lower_t *l, mx_ir_branch_t *br, mx_ir_arg_t *args) {
 }
 
 void mx_lower_branch(mx_lower_t *l, mx_ir_branch_t *br) {
-    mx_ir_branch_args_t decoded = mx_ir_branch_args(br);
+    mx_ir_branch_args_t decoded;
+    mx_ir_branch_args(br, &decoded);
     mx_ir_arg_t *args = decoded.args;
     uint32_t nargs = decoded.n;
     switch (br->op) {
@@ -1123,7 +1124,8 @@ bool mx_lower_chain(mx_lower_t *l, mx_ir_block_t *target) {
 
 bool mx_lower_guard(mx_lower_t *l, mx_ir_branch_t *br) {
     const mx_ir_func_t *func = l->block->func;
-    mx_ir_branch_args_t decoded = mx_ir_branch_args(br);
+    mx_ir_branch_args_t decoded;
+    mx_ir_branch_args(br, &decoded);
     uint32_t index = (uint32_t)mx_obj_get_int(decoded.args[0].lit);
     mx_kind_t seen = func->upval_seen[index];
     mx_ir_block_t *target = br->targets[0];
@@ -1267,7 +1269,8 @@ mx_lower_step_t mx_lower_block(mx_lower_t *l) {
         mx_lower_finish(l);
         return MX_LOWER_STEP_FINISH;
     } else {
-        mx_ir_branch_args_t bdecoded = mx_ir_branch_args(&br);
+        mx_ir_branch_args_t bdecoded;
+        mx_ir_branch_args(&br, &bdecoded);
         uint32_t unknown = mx_lower_unknown_reg(l, bdecoded.args, bdecoded.n);
         if (unknown != UINT32_MAX) {
             mx_lower_cell(l, unknown);

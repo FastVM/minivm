@@ -1,0 +1,35 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_TABLE)
+#define MX_HEADER_JIT_TABLE
+
+#include "cc.h"
+
+void mx_jit_check_size(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t t, uint32_t size, uint8_t *miss);
+void mx_jit_no_meta_key(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t other, uint64_t key, uint8_t *helper);
+void mx_jit_no_newindex(mx_jit_cc_t *cc, mx_x64_reg_t t, uint8_t *stub);
+void mx_jit_len_table(mx_jit_cc_t *cc);
+bool mx_jit_kind_is_ref(mx_kind_t kind);
+void mx_jit_barrier(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, uint8_t *stub);
+uint32_t mx_jit_size_for(uint64_t hint);
+void mx_jit_check_kinds(mx_jit_cc_t *cc, int32_t at, mx_kind_t val_kind, uint8_t *miss);
+void mx_jit_check_slot(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t val_kind, uint8_t *miss);
+uint32_t mx_jit_size_max(uint64_t hint, uint32_t hash);
+void mx_jit_insert_key(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+void mx_jit_check_entries(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint8_t *miss);
+bool mx_jit_set_slot(mx_jit_cc_t *cc);
+void mx_jit_set_sk(mx_jit_cc_t *cc);
+void mx_jit_init_sk(mx_jit_cc_t *cc);
+void mx_jit_init_ik(mx_jit_cc_t *cc);
+void mx_jit_table_new(mx_jit_cc_t *cc);
+void mx_jit_bump_table(mx_jit_cc_t *cc, bool is_full, uint8_t *stub);
+void mx_jit_varargs(mx_jit_cc_t *cc);
+void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop);
+void mx_jit_set_var(mx_jit_cc_t *cc);
+mx_jit_miss_t mx_jit_set_probe(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+void mx_jit_insert_str(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+uint8_t *mx_jit_append(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+void mx_jit_unpack(mx_jit_cc_t *cc);
+
+#endif

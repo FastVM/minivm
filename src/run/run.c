@@ -339,7 +339,7 @@ bool mx_run_site_is_prim(const mx_resume_t *rec) {
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }
-    return mx_ir_branch_args(&br).args[0].type == MX_IR_ARG_TYPE_LIT;
+    return mx_ir_arg_read(br.args_enc).arg.type == MX_IR_ARG_TYPE_LIT;
 }
 
 mx_obj_t mx_run_msgh(mx_t *vm, mx_obj_t handler, mx_obj_t err) {

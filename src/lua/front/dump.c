@@ -207,7 +207,8 @@ void mx_dump_func(mx_dump_writer_t *w, mx_ir_block_t *head) {
         mx_str_append_byte(w->out, (char)(block->branch_len != 0));
         if (block->branch_len != 0) {
             mx_ir_branch_t br = mx_ir_block_branch(block);
-            mx_ir_branch_args_t decoded = mx_ir_branch_args(&br);
+            mx_ir_branch_args_t decoded;
+            mx_ir_branch_args(&br, &decoded);
             uint16_t nargs = decoded.n;
             mx_dump_range(w, &br.range);
             if (br.out.type == MX_IR_ARG_TYPE_REG) {

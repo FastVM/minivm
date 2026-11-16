@@ -1,0 +1,21 @@
+
+#pragma once
+
+#if !defined(MX_HEADER_JIT_GET)
+#define MX_HEADER_JIT_GET
+
+#include "cc.h"
+
+bool mx_jit_has_hot(const mx_code_hot_t *hot);
+uint32_t mx_jit_finish_get(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_code_edge_t *edge, mx_kind_t kind, mx_x64_reg_t src, int32_t disp);
+uint32_t mx_jit_finish_rax(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_code_edge_t *edge, mx_kind_t kind);
+mx_jit_way_t mx_jit_value_way(const mx_resume_t *rec);
+mx_jit_way_t mx_jit_any_way(const mx_resume_t *rec);
+void mx_jit_cold_nil(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uint8_t *code);
+mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, int32_t at, uint8_t *stub, uint32_t land_size, bool is_own);
+uint32_t mx_jit_get_sk(mx_jit_cc_t *cc);
+uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop);
+uint32_t mx_jit_method_get(mx_jit_cc_t *cc);
+uint32_t mx_jit_get_var(mx_jit_cc_t *cc);
+
+#endif

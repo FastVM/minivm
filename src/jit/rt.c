@@ -1,5 +1,5 @@
 
-#include "jit.h"
+#include "cc.h"
 #include "../run/op.h"
 #include "../value/num.h"
 #include "../value/obj.h"
@@ -736,14 +736,18 @@ uint8_t *mx_jit_rt_found(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, mx_ru
             mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, code);
         }
         base[rec->out] = got.value.val;
-        if (first->recompiles < MX_JIT_RECOMPILE_MAX) {
-            first->misses += 1;
-            if (first->misses >= MX_JIT_MISS_RECOMPILE) {
-                first->misses = 0;
-                mx_jit_recompile(vm, first);
-            }
-        }
+        mx_jit_rt_miss(vm, first);
         return code;
+    }
+}
+
+void mx_jit_rt_miss(mx_t *vm, mx_version_t *first) {
+    if (first->recompiles < MX_JIT_RECOMPILE_MAX) {
+        first->misses += 1;
+        if (first->misses >= MX_JIT_MISS_RECOMPILE) {
+            first->misses = 0;
+            mx_jit_recompile(vm, first);
+        }
     }
 }
 

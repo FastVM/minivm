@@ -325,7 +325,7 @@ void mx_gc_block_index_rebuild(mx_gc_t *gc) {
     }
 }
 
-bool mx_gc_block_owned(mx_gc_t *gc, void *ptr) {
+bool mx_gc_block_owned_slow(mx_gc_t *gc, void *ptr) {
     uintptr_t base = (uintptr_t)ptr & ~(MX_GC_BLOCK_SIZE - 1);
     if (gc->block_index.is_dirty) {
         mx_gc_block_index_rebuild(gc);

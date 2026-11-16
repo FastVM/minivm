@@ -14,8 +14,8 @@ bool mx_trace_is_close_call(const mx_resume_t *site) {
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }
-    mx_ir_branch_args_t decoded = mx_ir_branch_args(&br);
-    return decoded.args[0].type == MX_IR_ARG_TYPE_LIT && decoded.args[0].lit.kind == MX_KIND_FFI && mx_obj_get_ffi(decoded.args[0].lit) == mx_prim_close_call;
+    mx_ir_arg_t fn = mx_ir_arg_read(br.args_enc).arg;
+    return fn.type == MX_IR_ARG_TYPE_LIT && fn.lit.kind == MX_KIND_FFI && mx_obj_get_ffi(fn.lit) == mx_prim_close_call;
 }
 
 mx_trace_name_t mx_trace_namewhat(const mx_frame_t *f) {
