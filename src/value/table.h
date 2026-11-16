@@ -14,7 +14,7 @@
 #define MX_TABLE_HASH_INT_MULT 31
 #define MX_TABLE_HASH_FLOAT_MULT 37
 #define MX_TABLE_HASH_PTR_SHIFT 4
-#define MX_TABLE_HASH_MIN_CAP 2
+#define MX_TABLE_HASH_MIN_CAP ((size_t)2)
 #define MX_TABLE_LOAD_NUM 3
 #define MX_TABLE_LOAD_DEN 4
 
@@ -84,7 +84,7 @@ struct mx_obj_table_t {
 #define MX_TABLE_SHORT_SIZE (sizeof(mx_obj_table_t) - sizeof(mx_obj_t) * MX_TABLE_INLINE_ARRAY)
 
 static inline size_t mx_table_hash_cap_of(uint8_t size) {
-    return (size_t)MX_TABLE_HASH_MIN_CAP << size;
+    return MX_TABLE_HASH_MIN_CAP << size;
 }
 
 static inline size_t mx_table_hash_cap(const mx_obj_table_t *tbl) {

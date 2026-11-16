@@ -6,6 +6,7 @@
 #include "../prim.h"
 #include "../trace.h"
 #include "../../front/dump.h"
+#include "../../front/lex.h"
 #include "../../../vm/gc.h"
 #include "../../../value/error.h"
 #include "../../../value/obj.h"
@@ -400,7 +401,9 @@ void lua_xmove(lua_State *from, lua_State *to, int n) {
     mx_std_state_t *dst = (mx_std_state_t *)to;
     if (src != dst && n > 0) {
         mx_obj_t *tmp = mx_mem_alloc(sizeof(mx_obj_t) * (size_t)n);
-        memcpy(tmp, mx_std_slots(src) + src->top - n, sizeof(mx_obj_t) * (size_t)n);
+        for (int32_t i = 0; i < n; i++) {
+            tmp[i] = mx_std_slots(src)[src->top - n + i];
+        }
         mx_std_pop(src, n);
         for (int32_t i = 0; i < n; i++) {
             mx_std_push(dst, tmp[i]);
@@ -565,12 +568,12 @@ const void *lua_topointer(lua_State *L, int idx) {
 
 void lua_arith(lua_State *L, int op) {
     mx_std_state_t *ls = (mx_std_state_t *)L;
-    const mx_op_t ops[] = {
+    const mx_op_t *ops = (const mx_op_t[]) {
         MX_OP_ADD, MX_OP_SUB, MX_OP_MUL, MX_OP_MOD, MX_OP_POW, MX_OP_DIV, MX_OP_IDIV,
         MX_OP_BAND, MX_OP_BOR, MX_OP_BXOR, MX_OP_SHL, MX_OP_SHR, MX_OP_UNM, MX_OP_BNOT,
     };
     mx_obj_t *slots = mx_std_slots(ls);
-    mx_obj_t pair[2];
+    mx_obj_t *pair = (mx_obj_t[2]) {};
     if (op == LUA_OPUNM || op == LUA_OPBNOT) {
         pair[0] = slots[ls->top - 1];
         pair[1] = pair[0];
@@ -598,7 +601,7 @@ int lua_rawequal(lua_State *L, int idx1, int idx2) {
 
 int lua_compare(lua_State *L, int idx1, int idx2, int op) {
     mx_std_state_t *ls = (mx_std_state_t *)L;
-    const mx_op_t ops[] = {MX_OP_EQ, MX_OP_LT, MX_OP_LE};
+    const mx_op_t *ops = (const mx_op_t[]) {MX_OP_EQ, MX_OP_LT, MX_OP_LE};
     bool got = mx_std_compare(ls, idx1, idx2, ops[op]);
     mx_luaapi_check(ls);
     return mx_luaapi_bool(got);
@@ -646,24 +649,6 @@ const char *lua_pushstring(lua_State *L, const char *s) {
     }
 }
 
-void mx_luaapi_add_utf8(mx_str_t *out, unsigned long x) {
-    char buf[8];
-    int32_t n = 1;
-    if (x < 0x80) {
-        buf[7] = (char)x;
-    } else {
-        unsigned long mfb = 0x3f;
-        do {
-            buf[8 - n] = (char)(0x80 | (x & 0x3f));
-            n += 1;
-            x >>= 6;
-            mfb >>= 1;
-        } while (x > mfb);
-        buf[8 - n] = (char)((~mfb << 1) | x);
-    }
-    mx_str_append(out, &buf[8 - n], (uint32_t)n);
-}
-
 const char *lua_pushvfstring(lua_State *L, const char *fmt, va_list argp) {
     mx_std_state_t *ls = (mx_std_state_t *)L;
     mx_str_t *out = mx_str_new();
@@ -703,7 +688,7 @@ const char *lua_pushvfstring(lua_State *L, const char *fmt, va_list argp) {
                 break;
             }
             case 'U': {
-                mx_luaapi_add_utf8(out, (unsigned long)va_arg(argp, long));
+                mx_lex_utf8_encode(out, (uint64_t)va_arg(argp, long));
                 break;
             }
             case '%': {
@@ -1174,7 +1159,7 @@ int lua_gc(lua_State *L, int what, ...) {
             return mx_luaapi_bool(mx_gc_step(vm, kilobytes));
         }
         case LUA_GCPARAM: {
-            const mx_gc_param_t params[LUA_GCPN] = {
+            const mx_gc_param_t *params = (const mx_gc_param_t[LUA_GCPN]) {
                 [LUA_GCPMINORMUL] = MX_GC_PARAM_MINORMUL,
                 [LUA_GCPMAJORMINOR] = MX_GC_PARAM_MAJORMINOR,
                 [LUA_GCPMINORMAJOR] = MX_GC_PARAM_MINORMAJOR,
@@ -1331,7 +1316,7 @@ void lua_toclose(lua_State *L, int idx) {
     } else {
         v = mx_obj_of_nil();
     }
-    mx_obj_t args[2] = {v, mx_obj_intern(ls->vm, "?")};
+    mx_obj_t *args = (mx_obj_t[2]) {v, mx_obj_intern(ls->vm, "?")};
     mx_prim_close_check(ls->vm, 2, args);
     if (mx_obj_is_error(args[0])) {
         mx_error_locate(ls->vm, mx_obj_get_error(args[0]), NULL);
@@ -1389,7 +1374,7 @@ int lua_getinfo(lua_State *L, const char *what, lua_Debug *ar) {
     bool is_fn = what[0] == '>';
     mx_frame_t f;
     if (is_fn) {
-        f = (mx_frame_t) {0};
+        f = (mx_frame_t) {};
     } else {
         f = mx_frame_at_level(ls->th, (uint32_t)((uintptr_t)ar->i_ci - 1));
     }
@@ -1467,7 +1452,7 @@ int lua_getinfo(lua_State *L, const char *what, lua_Debug *ar) {
                 if (f.is_valid) {
                     named = mx_trace_namewhat(&f);
                 } else {
-                    named = (mx_trace_name_t) {0};
+                    named = (mx_trace_name_t) {};
                 }
                 ar->name = named.name;
                 if (named.what == NULL) {
@@ -1659,7 +1644,7 @@ void lua_upvaluejoin(lua_State *L, int fidx1, int n1, int fidx2, int n2) {
 }
 
 int32_t mx_luaapi_hook_adapter(mx_std_state_t *ls) {
-    const char *const events[] = {"call", "return", "line", "count", "tail call", NULL};
+    const char *const *events = (const char *const[]) {"call", "return", "line", "count", "tail call", NULL};
     const char *name = mx_std_tostring(ls, 1).ptr;
     int event = 0;
     while (events[event] != NULL && strcmp(events[event], name) != 0) {
@@ -2334,7 +2319,7 @@ int luaopen_utf8(lua_State *L) {
 }
 
 void luaL_openselectedlibs(lua_State *L, int load, int preload) {
-    const lua_CFunction opens[] = {
+    const lua_CFunction *opens = (const lua_CFunction[]) {
         luaopen_base, luaopen_package, luaopen_coroutine, luaopen_debug, luaopen_io,
         luaopen_math, luaopen_os, luaopen_string, luaopen_table, luaopen_utf8,
     };

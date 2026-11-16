@@ -40,7 +40,7 @@ mx_obj_table_t *mx_std_io_check_file(mx_std_state_t *ls, mx_std_slot_t slot) {
 }
 
 bool mx_std_io_isopen_table(const mx_obj_table_t *t) {
-    return (t->hidden & ~(uint64_t)1) != 0;
+    return (t->hidden & ~UINT64_C(1)) != 0;
 }
 
 bool mx_std_io_ispipe_table(const mx_obj_table_t *t) {
@@ -48,7 +48,7 @@ bool mx_std_io_ispipe_table(const mx_obj_table_t *t) {
 }
 
 FILE *mx_std_io_file_of_table(const mx_obj_table_t *t) {
-    return (FILE *)(uintptr_t)(t->hidden & ~(uint64_t)1);
+    return (FILE *)(uintptr_t)(t->hidden & ~UINT64_C(1));
 }
 
 FILE *mx_std_io_tofile(mx_std_state_t *ls, mx_std_slot_t slot) {
@@ -429,8 +429,8 @@ int32_t mx_std_file_write(mx_std_state_t *ls) {
 }
 
 int32_t mx_std_file_seek(mx_std_state_t *ls) {
-    const int32_t mode[] = {SEEK_SET, SEEK_CUR, SEEK_END};
-    const char *const modenames[] = {"set", "cur", "end", NULL};
+    const int32_t *mode = (const int32_t[]) {SEEK_SET, SEEK_CUR, SEEK_END};
+    const char *const *modenames = (const char *const[]) {"set", "cur", "end", NULL};
     FILE *fp = mx_std_io_tofile(ls, 1);
     if (fp == NULL) {
         return 0;
@@ -446,8 +446,8 @@ int32_t mx_std_file_seek(mx_std_state_t *ls) {
 }
 
 int32_t mx_std_file_setvbuf(mx_std_state_t *ls) {
-    const int32_t mode[] = {_IONBF, _IOFBF, _IOLBF};
-    const char *const modenames[] = {"no", "full", "line", NULL};
+    const int32_t *mode = (const int32_t[]) {_IONBF, _IOFBF, _IOLBF};
+    const char *const *modenames = (const char *const[]) {"no", "full", "line", NULL};
     FILE *fp = mx_std_io_tofile(ls, 1);
     if (fp == NULL) {
         return 0;
@@ -591,29 +591,29 @@ int32_t mx_std_io_lines(mx_std_state_t *ls) {
 }
 
 const mx_std_reg_t mx_std_file_regs[] = {
-    {"read", mx_std_file_read, NULL},
-    {"write", mx_std_file_write, NULL},
-    {"lines", mx_std_file_lines, NULL},
-    {"close", mx_std_file_close, NULL},
-    {"seek", mx_std_file_seek, NULL},
-    {"flush", mx_std_file_flush, NULL},
-    {"setvbuf", mx_std_file_setvbuf, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "read", .fn = mx_std_file_read },
+    (mx_std_reg_t) { .name = "write", .fn = mx_std_file_write },
+    (mx_std_reg_t) { .name = "lines", .fn = mx_std_file_lines },
+    (mx_std_reg_t) { .name = "close", .fn = mx_std_file_close },
+    (mx_std_reg_t) { .name = "seek", .fn = mx_std_file_seek },
+    (mx_std_reg_t) { .name = "flush", .fn = mx_std_file_flush },
+    (mx_std_reg_t) { .name = "setvbuf", .fn = mx_std_file_setvbuf },
+    (mx_std_reg_t) {},
 };
 
 const mx_std_reg_t mx_std_io_regs[] = {
-    {"write", mx_std_io_write, NULL},
-    {"read", mx_std_io_read, NULL},
-    {"open", mx_std_io_open, NULL},
-    {"close", mx_std_io_close, NULL},
-    {"lines", mx_std_io_lines, NULL},
-    {"input", mx_std_io_input, NULL},
-    {"output", mx_std_io_output, NULL},
-    {"flush", mx_std_io_flush, NULL},
-    {"type", mx_std_io_type, NULL},
-    {"tmpfile", mx_std_io_tmpfile, NULL},
-    {"popen", mx_std_io_popen, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "write", .fn = mx_std_io_write },
+    (mx_std_reg_t) { .name = "read", .fn = mx_std_io_read },
+    (mx_std_reg_t) { .name = "open", .fn = mx_std_io_open },
+    (mx_std_reg_t) { .name = "close", .fn = mx_std_io_close },
+    (mx_std_reg_t) { .name = "lines", .fn = mx_std_io_lines },
+    (mx_std_reg_t) { .name = "input", .fn = mx_std_io_input },
+    (mx_std_reg_t) { .name = "output", .fn = mx_std_io_output },
+    (mx_std_reg_t) { .name = "flush", .fn = mx_std_io_flush },
+    (mx_std_reg_t) { .name = "type", .fn = mx_std_io_type },
+    (mx_std_reg_t) { .name = "tmpfile", .fn = mx_std_io_tmpfile },
+    (mx_std_reg_t) { .name = "popen", .fn = mx_std_io_popen },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_io(mx_std_state_t *ls) {

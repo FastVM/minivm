@@ -20,7 +20,7 @@ int32_t mx_std_math_abs(mx_std_state_t *ls) {
     if (mx_std_isinteger(ls, 1)) {
         int64_t n = mx_std_checkinteger(ls, 1);
         if (n < 0) {
-            mx_std_pushinteger(ls, (int64_t)((uint64_t)0 - (uint64_t)n));
+            mx_std_pushinteger(ls, (int64_t)(UINT64_C(0) - (uint64_t)n));
         } else {
             mx_std_pushinteger(ls, n);
         }
@@ -137,12 +137,12 @@ int32_t mx_std_math_log(mx_std_state_t *ls) {
 }
 
 int32_t mx_std_math_deg(mx_std_state_t *ls) {
-    mx_std_pushfloat(ls, mx_std_checkfloat(ls, 1) * 57.29577951308232);
+    mx_std_pushfloat(ls, mx_std_checkfloat(ls, 1) * (180.0 / M_PI));
     return 1;
 }
 
 int32_t mx_std_math_rad(mx_std_state_t *ls) {
-    mx_std_pushfloat(ls, mx_std_checkfloat(ls, 1) * 0.017453292519943295);
+    mx_std_pushfloat(ls, mx_std_checkfloat(ls, 1) * (M_PI / 180.0));
     return 1;
 }
 
@@ -461,7 +461,7 @@ bool mx_ffi_math_abs_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (nargs >= 1 && mx_obj_is_int(args[0])) {
         int64_t n = mx_obj_get_int(args[0]);
         if (n < 0) {
-            args[0] = mx_obj_of_int((int64_t)((uint64_t)0 - (uint64_t)n));
+            args[0] = mx_obj_of_int((int64_t)(UINT64_C(0) - (uint64_t)n));
         }
         vm->rets.len = 1;
         return true;
@@ -517,37 +517,37 @@ void mx_ffi_math_min(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 const mx_std_reg_t mx_std_math_regs[] = {
-    {"abs", mx_std_math_abs, mx_ffi_math_abs},
-    {"ceil", mx_std_math_ceil, mx_ffi_math_ceil},
-    {"floor", mx_std_math_floor, mx_ffi_math_floor},
-    {"fmod", mx_std_math_fmod, mx_ffi_math_fmod},
-    {"modf", mx_std_math_modf, mx_ffi_math_modf},
-    {"sqrt", mx_std_math_sqrt, mx_ffi_math_sqrt},
-    {"ult", mx_std_math_ult, mx_ffi_math_ult},
-    {"log", mx_std_math_log, mx_ffi_math_log},
-    {"exp", mx_std_math_exp, mx_ffi_math_exp},
-    {"deg", mx_std_math_deg, mx_ffi_math_deg},
-    {"rad", mx_std_math_rad, mx_ffi_math_rad},
-    {"sin", mx_std_math_sin, mx_ffi_math_sin},
-    {"cos", mx_std_math_cos, mx_ffi_math_cos},
-    {"tan", mx_std_math_tan, mx_ffi_math_tan},
-    {"asin", mx_std_math_asin, mx_ffi_math_asin},
-    {"acos", mx_std_math_acos, mx_ffi_math_acos},
-    {"atan", mx_std_math_atan, mx_ffi_math_atan},
-    {"frexp", mx_std_math_frexp, mx_ffi_math_frexp},
-    {"ldexp", mx_std_math_ldexp, mx_ffi_math_ldexp},
-    {"tointeger", mx_std_math_tointeger, mx_ffi_math_tointeger},
-    {"type", mx_std_math_type, mx_ffi_math_type},
-    {"min", mx_std_math_min, mx_ffi_math_min},
-    {"max", mx_std_math_max, mx_ffi_math_max},
-    {"random", mx_std_math_random, mx_ffi_math_random},
-    {"randomseed", mx_std_math_randomseed, mx_ffi_math_randomseed},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "abs", .fn = mx_std_math_abs, .ffi = mx_ffi_math_abs },
+    (mx_std_reg_t) { .name = "ceil", .fn = mx_std_math_ceil, .ffi = mx_ffi_math_ceil },
+    (mx_std_reg_t) { .name = "floor", .fn = mx_std_math_floor, .ffi = mx_ffi_math_floor },
+    (mx_std_reg_t) { .name = "fmod", .fn = mx_std_math_fmod, .ffi = mx_ffi_math_fmod },
+    (mx_std_reg_t) { .name = "modf", .fn = mx_std_math_modf, .ffi = mx_ffi_math_modf },
+    (mx_std_reg_t) { .name = "sqrt", .fn = mx_std_math_sqrt, .ffi = mx_ffi_math_sqrt },
+    (mx_std_reg_t) { .name = "ult", .fn = mx_std_math_ult, .ffi = mx_ffi_math_ult },
+    (mx_std_reg_t) { .name = "log", .fn = mx_std_math_log, .ffi = mx_ffi_math_log },
+    (mx_std_reg_t) { .name = "exp", .fn = mx_std_math_exp, .ffi = mx_ffi_math_exp },
+    (mx_std_reg_t) { .name = "deg", .fn = mx_std_math_deg, .ffi = mx_ffi_math_deg },
+    (mx_std_reg_t) { .name = "rad", .fn = mx_std_math_rad, .ffi = mx_ffi_math_rad },
+    (mx_std_reg_t) { .name = "sin", .fn = mx_std_math_sin, .ffi = mx_ffi_math_sin },
+    (mx_std_reg_t) { .name = "cos", .fn = mx_std_math_cos, .ffi = mx_ffi_math_cos },
+    (mx_std_reg_t) { .name = "tan", .fn = mx_std_math_tan, .ffi = mx_ffi_math_tan },
+    (mx_std_reg_t) { .name = "asin", .fn = mx_std_math_asin, .ffi = mx_ffi_math_asin },
+    (mx_std_reg_t) { .name = "acos", .fn = mx_std_math_acos, .ffi = mx_ffi_math_acos },
+    (mx_std_reg_t) { .name = "atan", .fn = mx_std_math_atan, .ffi = mx_ffi_math_atan },
+    (mx_std_reg_t) { .name = "frexp", .fn = mx_std_math_frexp, .ffi = mx_ffi_math_frexp },
+    (mx_std_reg_t) { .name = "ldexp", .fn = mx_std_math_ldexp, .ffi = mx_ffi_math_ldexp },
+    (mx_std_reg_t) { .name = "tointeger", .fn = mx_std_math_tointeger, .ffi = mx_ffi_math_tointeger },
+    (mx_std_reg_t) { .name = "type", .fn = mx_std_math_type, .ffi = mx_ffi_math_type },
+    (mx_std_reg_t) { .name = "min", .fn = mx_std_math_min, .ffi = mx_ffi_math_min },
+    (mx_std_reg_t) { .name = "max", .fn = mx_std_math_max, .ffi = mx_ffi_math_max },
+    (mx_std_reg_t) { .name = "random", .fn = mx_std_math_random, .ffi = mx_ffi_math_random },
+    (mx_std_reg_t) { .name = "randomseed", .fn = mx_std_math_randomseed, .ffi = mx_ffi_math_randomseed },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_math(mx_std_state_t *ls) {
     mx_std_newlib(ls, "math", mx_std_math_regs);
-    mx_std_pushfloat(ls, 3.141592653589793);
+    mx_std_pushfloat(ls, M_PI);
     mx_std_setfield(ls, -2, "pi");
     mx_std_pushfloat(ls, (double)HUGE_VAL);
     mx_std_setfield(ls, -2, "huge");

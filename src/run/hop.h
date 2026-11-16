@@ -4,7 +4,9 @@
 #if !defined(MX_HEADER_RUN_HOP)
 #define MX_HEADER_RUN_HOP
 
-#include "../value/val.h"
+#include "../value/kind.h"
+#include "../value/table.h"
+#include "../version/version.h"
 
 typedef uint32_t mx_hop_t;
 enum {
@@ -146,5 +148,421 @@ enum {
     MX_HOP_ENTRY,
     MX_HOP_COUNT,
 };
+
+typedef struct mx_code_t mx_code_t;
+typedef struct mx_code_arg_t mx_code_arg_t;
+typedef struct mx_code_edge_t mx_code_edge_t;
+typedef struct mx_code_hot_t mx_code_hot_t;
+typedef struct mx_code_void_t mx_code_void_t;
+typedef struct mx_code_way_t mx_code_way_t;
+typedef struct mx_code_entry_t mx_code_entry_t;
+typedef struct mx_code_rr_t mx_code_rr_t;
+typedef struct mx_code_move_i_t mx_code_move_i_t;
+typedef struct mx_code_set_kind_t mx_code_set_kind_t;
+typedef struct mx_code_rrr_t mx_code_rrr_t;
+typedef struct mx_code_rri_t mx_code_rri_t;
+typedef struct mx_code_rr_rec_t mx_code_rr_rec_t;
+typedef struct mx_code_rrr_rec_t mx_code_rrr_rec_t;
+typedef struct mx_code_rri_rec_t mx_code_rri_rec_t;
+typedef struct mx_code_table_new_t mx_code_table_new_t;
+typedef struct mx_code_table_set_t mx_code_table_set_t;
+typedef struct mx_code_table_set_sk_t mx_code_table_set_sk_t;
+typedef struct mx_code_table_set_ir_t mx_code_table_set_ir_t;
+typedef struct mx_code_table_set_ik_t mx_code_table_set_ik_t;
+typedef struct mx_code_table_init_t mx_code_table_init_t;
+typedef struct mx_code_table_init_ik_t mx_code_table_init_ik_t;
+typedef struct mx_code_table_init_sk_t mx_code_table_init_sk_t;
+typedef struct mx_code_closure_t mx_code_closure_t;
+typedef struct mx_code_varargs_t mx_code_varargs_t;
+typedef struct mx_code_unpack_t mx_code_unpack_t;
+typedef struct mx_code_upval_set_t mx_code_upval_set_t;
+typedef struct mx_code_upval_guard_t mx_code_upval_guard_t;
+typedef struct mx_code_close_t mx_code_close_t;
+typedef struct mx_code_hook_t mx_code_hook_t;
+typedef struct mx_code_goto_t mx_code_goto_t;
+typedef struct mx_code_br_t mx_code_br_t;
+typedef struct mx_code_br_rr_t mx_code_br_rr_t;
+typedef struct mx_code_br_ri_t mx_code_br_ri_t;
+typedef struct mx_code_get_t mx_code_get_t;
+typedef struct mx_code_get_sk_t mx_code_get_sk_t;
+typedef struct mx_code_get_ir_t mx_code_get_ir_t;
+typedef struct mx_code_get_ik_t mx_code_get_ik_t;
+typedef struct mx_code_method_get_t mx_code_method_get_t;
+typedef struct mx_code_upval_get_t mx_code_upval_get_t;
+typedef struct mx_code_cell_t mx_code_cell_t;
+typedef struct mx_code_meta_op_t mx_code_meta_op_t;
+typedef struct mx_code_meta_cmp_t mx_code_meta_cmp_t;
+typedef struct mx_code_call_lua_t mx_code_call_lua_t;
+typedef struct mx_code_tailcall_lua_t mx_code_tailcall_lua_t;
+typedef struct mx_code_call_t mx_code_call_t;
+typedef struct mx_code_return1_t mx_code_return1_t;
+typedef struct mx_code_return_t mx_code_return_t;
+
+struct __attribute__((packed)) mx_code_t {
+    void *hop;
+};
+
+struct __attribute__((packed)) mx_code_arg_t {
+    uint64_t value;
+    uint16_t tag;
+};
+
+struct __attribute__((packed)) mx_code_edge_t {
+    mx_ir_block_t *block;
+    uint8_t *code;
+};
+
+struct __attribute__((packed)) mx_code_hot_t {
+    uint8_t *code;
+    mx_kind_t kind;
+};
+
+struct __attribute__((packed)) mx_code_void_t {
+    const mx_resume_t *rec;
+    const mx_kind_t *kinds;
+    mx_ir_block_t *site;
+    uint32_t slot;
+    uint32_t site_at;
+    uint32_t resume_at;
+    uint16_t nkinds;
+};
+
+struct __attribute__((packed)) mx_code_way_t {
+    mx_obj_table_t *meta;
+    mx_table_entry_t *entries;
+    uint8_t *code;
+    uintptr_t key;
+    uint64_t handler;
+    uint32_t slot;
+};
+
+struct __attribute__((packed)) mx_code_entry_t {
+    void *hop;
+    uint8_t *entry;
+    uint32_t count;
+};
+
+struct __attribute__((packed)) mx_code_rr_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+};
+
+struct __attribute__((packed)) mx_code_move_i_t {
+    void *hop;
+    uint32_t out;
+    uint64_t bits;
+};
+
+struct __attribute__((packed)) mx_code_set_kind_t {
+    void *hop;
+    uint32_t slot;
+    mx_kind_t kind;
+};
+
+struct __attribute__((packed)) mx_code_rrr_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+    uint32_t b;
+};
+
+struct __attribute__((packed)) mx_code_rri_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+    uint64_t imm;
+};
+
+struct __attribute__((packed)) mx_code_rr_rec_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_rrr_rec_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+    uint32_t b;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_rri_rec_t {
+    void *hop;
+    uint32_t out;
+    uint32_t a;
+    uint64_t imm;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_table_new_t {
+    void *hop;
+    uint32_t out;
+    uint32_t hint;
+};
+
+struct __attribute__((packed)) mx_code_table_set_t {
+    void *hop;
+    mx_code_arg_t t;
+    mx_code_arg_t k;
+    mx_code_arg_t v;
+    mx_code_void_t desc;
+};
+
+struct __attribute__((packed)) mx_code_table_set_sk_t {
+    void *hop;
+    uint32_t t;
+    uint64_t key;
+    mx_code_arg_t v;
+    mx_code_void_t desc;
+};
+
+struct __attribute__((packed)) mx_code_table_set_ir_t {
+    void *hop;
+    uint32_t t;
+    uint32_t k;
+    mx_code_arg_t v;
+    mx_code_void_t desc;
+};
+
+struct __attribute__((packed)) mx_code_table_set_ik_t {
+    void *hop;
+    uint32_t t;
+    int64_t k;
+    mx_code_arg_t v;
+    mx_code_void_t desc;
+};
+
+struct __attribute__((packed)) mx_code_table_init_t {
+    void *hop;
+    uint32_t t;
+    mx_code_arg_t k;
+    mx_code_arg_t v;
+};
+
+struct __attribute__((packed)) mx_code_table_init_ik_t {
+    void *hop;
+    uint32_t t;
+    int64_t k;
+    mx_code_arg_t v;
+};
+
+struct __attribute__((packed)) mx_code_table_init_sk_t {
+    void *hop;
+    uint32_t t;
+    uint64_t key;
+    mx_code_arg_t v;
+    uint32_t slot;
+};
+
+struct __attribute__((packed)) mx_code_closure_t {
+    void *hop;
+    uint32_t out;
+    mx_ir_block_t *child;
+    uint32_t kslot;
+    mx_kind_t kinds[];
+};
+
+struct __attribute__((packed)) mx_code_varargs_t {
+    void *hop;
+    uint32_t out;
+    bool has_n;
+};
+
+struct __attribute__((packed)) mx_code_unpack_t {
+    void *hop;
+    uint32_t pack;
+    const mx_resume_t *rec;
+    bool has_n;
+};
+
+struct __attribute__((packed)) mx_code_upval_set_t {
+    void *hop;
+    uint32_t index;
+    mx_code_arg_t v;
+};
+
+struct __attribute__((packed)) mx_code_upval_guard_t {
+    void *hop;
+    uint32_t out;
+    uint32_t index;
+    mx_kind_t kind;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_close_t {
+    void *hop;
+    uint32_t from;
+};
+
+struct __attribute__((packed)) mx_code_hook_t {
+    void *hop;
+    const mx_resume_t *rec;
+    uint8_t event;
+};
+
+struct __attribute__((packed)) mx_code_goto_t {
+    void *hop;
+    mx_code_edge_t edge;
+};
+
+struct __attribute__((packed)) mx_code_br_t {
+    void *hop;
+    mx_code_edge_t edges[2];
+    uint32_t a;
+};
+
+struct __attribute__((packed)) mx_code_br_rr_t {
+    void *hop;
+    mx_code_edge_t edges[2];
+    uint32_t a;
+    uint32_t b;
+};
+
+struct __attribute__((packed)) mx_code_br_ri_t {
+    void *hop;
+    mx_code_edge_t edges[2];
+    uint32_t a;
+    uint64_t imm;
+};
+
+struct __attribute__((packed)) mx_code_get_t {
+    void *hop;
+    uint32_t out;
+    mx_code_arg_t t;
+    mx_code_arg_t k;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_get_sk_t {
+    void *hop;
+    uint32_t out;
+    uint32_t t;
+    uint64_t key;
+    const mx_resume_t *rec;
+    uint32_t slot;
+    mx_code_hot_t hot;
+};
+
+struct __attribute__((packed)) mx_code_get_ir_t {
+    void *hop;
+    uint32_t out;
+    uint32_t t;
+    uint32_t k;
+    const mx_resume_t *rec;
+    mx_code_hot_t hot;
+};
+
+struct __attribute__((packed)) mx_code_get_ik_t {
+    void *hop;
+    uint32_t out;
+    uint32_t t;
+    int64_t k;
+    const mx_resume_t *rec;
+    mx_code_hot_t hot;
+};
+
+struct __attribute__((packed)) mx_code_method_get_t {
+    void *hop;
+    uint32_t out;
+    uint32_t t;
+    uint64_t key;
+    const mx_resume_t *rec;
+    uint32_t slot;
+    mx_kind_t kind;
+    mx_code_hot_t hot;
+};
+
+struct __attribute__((packed)) mx_code_upval_get_t {
+    void *hop;
+    uint32_t out;
+    uint32_t index;
+    const mx_resume_t *rec;
+    mx_kind_t *seen;
+    mx_code_hot_t hot;
+};
+
+struct __attribute__((packed)) mx_code_cell_t {
+    void *hop;
+    uint32_t reg;
+    uint32_t slot;
+    const mx_resume_t *rec;
+};
+
+struct __attribute__((packed)) mx_code_meta_op_t {
+    void *hop;
+    mx_op_t op;
+    uint8_t nargs;
+    const mx_resume_t *rec;
+    mx_code_arg_t args[];
+};
+
+struct __attribute__((packed)) mx_code_meta_cmp_t {
+    void *hop;
+    mx_op_t op;
+    const mx_resume_t *rec;
+    mx_code_arg_t a;
+    mx_code_arg_t b;
+};
+
+struct __attribute__((packed)) mx_code_call_lua_t {
+    void *hop;
+    uint32_t fn;
+    uint16_t n;
+    bool is_spread;
+    const mx_resume_t *rec;
+    mx_resume_cache_t cache;
+    mx_code_arg_t args[];
+};
+
+struct __attribute__((packed)) mx_code_tailcall_lua_t {
+    void *hop;
+    uint32_t fn;
+    uint16_t n;
+    bool is_spread;
+    mx_resume_cache_t cache;
+    mx_code_arg_t args[];
+};
+
+struct __attribute__((packed)) mx_code_call_t {
+    void *hop;
+    mx_code_arg_t fn;
+    uint16_t n;
+    bool is_spread;
+    const mx_resume_t *rec;
+    uint64_t ffi;
+    mx_ffi_fast_t *fast;
+    mx_code_arg_t args[];
+};
+
+struct __attribute__((packed)) mx_code_return1_t {
+    void *hop;
+    mx_code_arg_t v;
+};
+
+struct __attribute__((packed)) mx_code_return_t {
+    void *hop;
+    uint16_t n;
+    bool is_spread;
+    mx_code_arg_t args[];
+};
+
+static inline void *mx_code_hop(const uint8_t *ip) {
+    return ((const mx_code_t *)(const void *)ip)->hop;
+}
+
+static inline mx_version_t *mx_code_version(const uint8_t *code) {
+    return ((mx_version_t *const *)(const void *)code)[-1];
+}
+
+static inline mx_code_entry_t *mx_code_entry(uint8_t *code) {
+    return (mx_code_entry_t *)(void *)code;
+}
+
+static inline mx_code_way_t *mx_code_call_ways(mx_code_call_t *op) {
+    return (mx_code_way_t *)(void *)(op->args + op->n);
+}
 
 #endif

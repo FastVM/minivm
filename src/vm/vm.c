@@ -143,7 +143,7 @@ mx_arena_t mx_arena_new(bool is_tracking) {
 }
 
 void *mx_arena_take(mx_arena_t *arena, size_t size, size_t align) {
-    size_t header = (sizeof(mx_arena_chunk_t) + MX_ARENA_ALIGN - 1) & ~(size_t)(MX_ARENA_ALIGN - 1);
+    size_t header = (sizeof(mx_arena_chunk_t) + MX_ARENA_ALIGN - 1) & ~(MX_ARENA_ALIGN - 1);
     mx_arena_chunk_t *cur = arena->chunks;
     size_t aligned;
     if (cur != NULL) {
@@ -202,7 +202,7 @@ const char *mx_arena_strdup(mx_arena_t *arena, const char *str) {
 
 mx_arena_mark_t mx_arena_mark(const mx_arena_t *arena) {
     if (arena->chunks == NULL) {
-        return (mx_arena_mark_t) {0};
+        return (mx_arena_mark_t) {};
     } else {
         return (mx_arena_mark_t) { .chunk = arena->chunks, .used = arena->chunks->used };
     }
@@ -221,7 +221,7 @@ void mx_arena_release(mx_arena_t *arena, mx_arena_mark_t mark) {
 }
 
 void mx_arena_free(mx_arena_t *arena) {
-    mx_arena_release(arena, (mx_arena_mark_t) {0});
+    mx_arena_release(arena, (mx_arena_mark_t) {});
     mx_arena_chunk_t *chunk = arena->spare;
     while (chunk != NULL) {
         mx_arena_chunk_t *next = chunk->next;
@@ -247,7 +247,7 @@ mx_t *mx_vm_new(void) {
     mx_kind_init(vm);
     mx_run_body(vm, &(mx_run_entry_t) { .start = MX_RUN_START_INIT });
     mx_jit_init(vm);
-    vm->main = mx_thread_new(vm, mx_obj_of_raw(MX_KIND_NIL, (mx_val_t) {0}));
+    vm->main = mx_thread_new(vm, mx_obj_of_raw(MX_KIND_NIL, (mx_val_t) {}));
     vm->main->status = MX_THREAD_RUNNING;
     vm->thread = vm->main;
     mx_vm_rets_reserve(vm, 1);
@@ -335,7 +335,7 @@ void mx_vm_rets_push(mx_t *vm) {
     }
     vm->rets_saved.ptr[vm->rets_saved.len] = vm->rets;
     vm->rets_saved.len += 1;
-    vm->rets = (mx_rets_t) {0};
+    vm->rets = (mx_rets_t) {};
     mx_vm_rets_reserve(vm, 1);
 }
 

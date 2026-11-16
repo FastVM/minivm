@@ -53,7 +53,7 @@ int32_t mx_std_table_insert(mx_std_state_t *ls) {
             pos = mx_std_checkinteger(ls, 2);
             if (ls->vm->std_error.is_set) {
                 return 0;
-            } else if ((uint64_t)pos - (uint64_t)1 >= (uint64_t)e) {
+            } else if ((uint64_t)pos - UINT64_C(1) >= (uint64_t)e) {
                 return mx_std_argerror(ls, 2, "position out of bounds");
             }
             for (int64_t i = e; i > pos && !ls->vm->std_error.is_set; i--) {
@@ -76,7 +76,7 @@ int32_t mx_std_table_remove(mx_std_state_t *ls) {
     int64_t pos = mx_std_optinteger(ls, 2, size);
     if (ls->vm->std_error.is_set) {
         return 0;
-    } else if (pos != size && (uint64_t)pos - (uint64_t)1 >= (uint64_t)size + (uint64_t)1) {
+    } else if (pos != size && (uint64_t)pos - UINT64_C(1) >= (uint64_t)size + UINT64_C(1)) {
         return mx_std_argerror(ls, 2, "position out of bounds");
     }
     mx_std_geti(ls, 1, pos);
@@ -196,7 +196,7 @@ bool mx_std_sort_lt(mx_std_state_t *ls, mx_obj_t cmp, mx_obj_t a, mx_obj_t b) {
     if (vm->std_error.is_set) {
         return false;
     } else if (!mx_obj_is_nil(cmp)) {
-        mx_obj_t args[2] = {a, b};
+        mx_obj_t *args = (mx_obj_t[2]) {a, b};
         got = mx_call(vm, cmp, 2, args);
     } else if (mx_obj_is_number(a) && mx_obj_is_number(b)) {
         return mx_obj_num_lt(a, b);
@@ -361,7 +361,7 @@ int32_t mx_std_table_create(mx_std_state_t *ls) {
         return mx_std_argerror(ls, 1, "out of range");
     } else if (nhash < 0 || nhash > INT32_MAX) {
         return mx_std_argerror(ls, 2, "out of range");
-    } else if (nhash > (int64_t)1 << 30) {
+    } else if (nhash > INT64_C(1) << 30) {
         return mx_std_error_noloc(ls, "table overflow");
     } else if (!mx_mem_fits((size_t)narr * sizeof(mx_obj_t) + (size_t)nhash * 3 * sizeof(mx_table_entry_t))) {
         return mx_std_error_noloc(ls, "not enough memory");
@@ -580,17 +580,17 @@ void mx_ffi_table_remove(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 const mx_std_reg_t mx_std_table_regs[] = {
-    {"concat", mx_std_table_concat, mx_ffi_table_concat},
-    {"insert", mx_std_table_insert, mx_ffi_table_insert},
-    {"move", mx_std_table_move, NULL},
-    {"pack", mx_std_table_pack, NULL},
-    {"remove", mx_std_table_remove, mx_ffi_table_remove},
-    {"sort", mx_std_table_sort, mx_ffi_table_sort},
-    {"unpack", mx_std_table_unpack, mx_ffi_table_unpack},
-    {"create", mx_std_table_create, NULL},
-    {"keys", mx_std_table_keys, NULL},
-    {"values", mx_std_table_values, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "concat", .fn = mx_std_table_concat, .ffi = mx_ffi_table_concat },
+    (mx_std_reg_t) { .name = "insert", .fn = mx_std_table_insert, .ffi = mx_ffi_table_insert },
+    (mx_std_reg_t) { .name = "move", .fn = mx_std_table_move },
+    (mx_std_reg_t) { .name = "pack", .fn = mx_std_table_pack },
+    (mx_std_reg_t) { .name = "remove", .fn = mx_std_table_remove, .ffi = mx_ffi_table_remove },
+    (mx_std_reg_t) { .name = "sort", .fn = mx_std_table_sort, .ffi = mx_ffi_table_sort },
+    (mx_std_reg_t) { .name = "unpack", .fn = mx_std_table_unpack, .ffi = mx_ffi_table_unpack },
+    (mx_std_reg_t) { .name = "create", .fn = mx_std_table_create },
+    (mx_std_reg_t) { .name = "keys", .fn = mx_std_table_keys },
+    (mx_std_reg_t) { .name = "values", .fn = mx_std_table_values },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_table(mx_std_state_t *ls) {

@@ -61,7 +61,7 @@ void mx_intern_grow(mx_t *vm) {
     vm->interns.tombs = 0;
 }
 
-mx_obj_t mx_intern_insert(mx_t *vm, const char *bytes, uint32_t len) {
+mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len) {
     if (vm->interns.cap == 0) {
         mx_intern_grow(vm);
     }
@@ -111,10 +111,6 @@ mx_obj_t mx_intern_insert(mx_t *vm, const char *bytes, uint32_t len) {
     vm->interns.slots[slot] = buf;
     vm->interns.used += 1;
     return mx_obj_of_string(buf);
-}
-
-mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len) {
-    return mx_intern_insert(vm, bytes, len);
 }
 
 void mx_intern_remove(mx_t *vm, mx_str_t *buf) {

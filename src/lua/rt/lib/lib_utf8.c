@@ -12,7 +12,7 @@ bool mx_std_utf8_iscont(uint8_t c) {
 }
 
 mx_std_utf8_decode_t mx_std_utf8_decode(const char *s, size_t avail, bool strict) {
-    mx_std_utf8_decode_t bad = (mx_std_utf8_decode_t) {0};
+    mx_std_utf8_decode_t bad = (mx_std_utf8_decode_t) {};
     uint8_t lead = (uint8_t)s[0];
     uint32_t n;
     if (lead < 0x80) {
@@ -212,12 +212,12 @@ int32_t mx_std_utf8_codes(mx_std_state_t *ls) {
 }
 
 const mx_std_reg_t mx_std_utf8_regs[] = {
-    {"offset", mx_std_utf8_offset, NULL},
-    {"codepoint", mx_std_utf8_codepoint, NULL},
-    {"char", mx_std_utf8_char, NULL},
-    {"len", mx_std_utf8_len, NULL},
-    {"codes", mx_std_utf8_codes, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "offset", .fn = mx_std_utf8_offset },
+    (mx_std_reg_t) { .name = "codepoint", .fn = mx_std_utf8_codepoint },
+    (mx_std_reg_t) { .name = "char", .fn = mx_std_utf8_char },
+    (mx_std_reg_t) { .name = "len", .fn = mx_std_utf8_len },
+    (mx_std_reg_t) { .name = "codes", .fn = mx_std_utf8_codes },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_utf8(mx_std_state_t *ls) {

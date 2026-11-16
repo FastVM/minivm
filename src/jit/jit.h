@@ -9,12 +9,6 @@
 #include "../run/run.h"
 #include "../value/table.h"
 
-#if defined(__x86_64__) && defined(__linux__)
-#define MX_JIT_SUPPORTED 1
-#else
-#define MX_JIT_SUPPORTED 0
-#endif
-
 #if !defined(MX_JIT_THRESHOLD_DEFAULT)
 #define MX_JIT_THRESHOLD_DEFAULT 10
 #endif
@@ -27,7 +21,6 @@
 #define MX_JIT_NGPR 10
 #define MX_JIT_NXMM 14
 #define MX_JIT_XMM_SCRATCH 15
-#define MX_JIT_ENTRY_WORDS 3
 #define MX_JIT_STITCH_MAX 32
 #define MX_JIT_RECOMPILE_MAX 8
 #define MX_JIT_INLINE_DEPTH 3
@@ -35,14 +28,14 @@
 #define MX_JIT_INLINE_BLOCKS 16
 #define MX_JIT_MISS_RECOMPILE 256
 #define MX_JIT_WANT_MAX 6
-#define MX_JIT_FACT ((uint32_t)1 << 31)
-#define MX_JIT_FACT_UPVAL ((uint32_t)1 << 30)
-#define MX_JIT_FACT_SLOT ((uint32_t)1 << 29)
-#define MX_JIT_FACT_ARRAY ((uint32_t)1 << 28)
+#define MX_JIT_FACT (UINT32_C(1) << 31)
+#define MX_JIT_FACT_UPVAL (UINT32_C(1) << 30)
+#define MX_JIT_FACT_SLOT (UINT32_C(1) << 29)
+#define MX_JIT_FACT_ARRAY (UINT32_C(1) << 28)
 #define MX_JIT_BLANK_BITS 9
-#define MX_JIT_EDGE_SIDE ((uint32_t)1 << 30)
-#define MX_JIT_KEY_BLOCK (((uintptr_t)1 << 48) - 1)
-#define MX_JIT_KEY_REST ((uintptr_t)0xffff)
+#define MX_JIT_EDGE_SIDE (UINT32_C(1) << 30)
+#define MX_JIT_KEY_BLOCK ((UINT64_C(1) << 48) - 1)
+#define MX_JIT_KEY_REST UINT64_C(0xffff)
 #define MX_JIT_NHOME (MX_JIT_NGPR + MX_JIT_NXMM)
 #define MX_JIT_XMM_ID 16
 #define MX_JIT_NPHYS (MX_JIT_XMM_ID + MX_JIT_NXMM)
@@ -128,12 +121,12 @@ typedef struct mx_jit_miss_t mx_jit_miss_t;
 typedef struct mx_jit_ways_t mx_jit_ways_t;
 
 struct mx_jit_way_t {
-    uintptr_t *code;
+    uint8_t *code;
     mx_kind_t kind;
 };
 
 struct mx_jit_pair_way_t {
-    uintptr_t *code;
+    uint8_t *code;
     mx_kind_t k0;
     mx_kind_t k1;
 };
@@ -145,8 +138,8 @@ struct mx_jit_miss_t {
 };
 
 struct mx_jit_ways_t {
-    uintptr_t keys[MX_RESUME_WAYS];
-    uintptr_t *codes[MX_RESUME_WAYS];
+    uint64_t keys[MX_RESUME_WAYS];
+    uint8_t *codes[MX_RESUME_WAYS];
     uint32_t n;
 };
 
@@ -181,7 +174,7 @@ struct mx_jit_move_t {
 struct mx_jit_inline_t {
     const mx_resume_t *rec;
     mx_version_t *rb;
-    uintptr_t *code;
+    uint8_t *code;
     uint8_t *tail;
     uint8_t *link_tail;
     uint32_t k;
@@ -192,7 +185,7 @@ struct mx_jit_inline_t {
 };
 
 struct mx_jit_label_t {
-    uintptr_t *code;
+    uint8_t *code;
     uint8_t *at;
     uint32_t chain;
     uint32_t nhome;
@@ -200,10 +193,10 @@ struct mx_jit_label_t {
 };
 
 struct mx_jit_pend_t {
-    uintptr_t *code;
-    uintptr_t *from;
-    uintptr_t *call_ip;
-    uintptr_t call_key;
+    uint8_t *code;
+    uint8_t *from;
+    uint8_t *call_ip;
+    uint64_t call_key;
     uint8_t *site;
     mx_version_t *rb;
     uint8_t *tail;
@@ -225,9 +218,9 @@ struct mx_jit_pend_t {
 struct mx_jit_cc_t {
     mx_t *vm;
     mx_version_t *rb;
-    uintptr_t *code;
-    uintptr_t *first;
-    uintptr_t *ip;
+    uint8_t *code;
+    uint8_t *first;
+    uint8_t *ip;
     uint8_t *entry;
     uint8_t *tail;
     uint8_t *link_tail;
@@ -273,11 +266,11 @@ struct mx_jit_opnd_t {
 
 extern const mx_x64_reg_t mx_jit_gprs[MX_JIT_NGPR];
 
-static inline uint32_t mx_jit_key_len(uintptr_t key) {
+static inline uint32_t mx_jit_key_len(uint64_t key) {
     return (uint32_t)(key >> 48) & 0x3fff;
 }
 
-static inline mx_kind_t mx_jit_key_kind(uintptr_t key, uint32_t n, uint32_t i) {
+static inline mx_kind_t mx_jit_key_kind(uint64_t key, uint32_t n, uint32_t i) {
     if (n <= 3) {
         return (mx_kind_t)(key >> (16 * i));
     } else {
@@ -289,36 +282,36 @@ void mx_jit_init(mx_t *vm);
 void mx_jit_free(mx_t *vm);
 bool mx_jit_compile(mx_t *vm, mx_version_t *rb);
 
-void mx_jit_rt_hop(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_hop_t hop);
-bool mx_jit_rt_cmp(mx_t *vm, mx_val_t *base, const uintptr_t *ip, mx_hop_t hop);
-bool mx_jit_rt_set(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_hop_t hop);
-uintptr_t *mx_jit_rt_found(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, mx_run_found_t got, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_sk(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_ir(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_ik(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_var(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_method(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-uintptr_t *mx_jit_rt_get_upval(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *first);
-void mx_jit_rt_table_new(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-void mx_jit_rt_concat(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-void mx_jit_rt_closure(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-void mx_jit_rt_close(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-bool mx_jit_rt_eq_str(mx_t *vm, mx_val_t *base, const uintptr_t *ip);
-uintptr_t *mx_jit_rt_call_fast(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-uintptr_t *mx_jit_rt_multi(mx_t *vm, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t n);
-uintptr_t *mx_jit_rt_deliver(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals);
-uintptr_t *mx_jit_rt_deliver_n(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t got, bool is_resumed);
-mx_jit_exit_t mx_jit_rt_ffi(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *rb);
-mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uintptr_t *ip, mx_version_t *rb);
-mx_jit_exit_t mx_jit_rt_return(mx_t *vm, mx_val_t *base, const uintptr_t *ip, mx_hop_t hop);
+void mx_jit_rt_hop(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_hop_t hop);
+bool mx_jit_rt_cmp(mx_t *vm, mx_val_t *base, const uint8_t *ip, mx_hop_t hop);
+bool mx_jit_rt_set(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_hop_t hop);
+uint8_t *mx_jit_rt_found(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, mx_run_found_t got, mx_version_t *first);
+uint8_t *mx_jit_rt_get_sk(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+uint8_t *mx_jit_rt_get_ir(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+uint8_t *mx_jit_rt_get_ik(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+uint8_t *mx_jit_rt_get_var(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+uint8_t *mx_jit_rt_get_method(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+uint8_t *mx_jit_rt_get_upval(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first);
+void mx_jit_rt_table_new(mx_t *vm, mx_val_t *base, uint8_t *ip);
+void mx_jit_rt_concat(mx_t *vm, mx_val_t *base, uint8_t *ip);
+void mx_jit_rt_closure(mx_t *vm, mx_val_t *base, uint8_t *ip);
+void mx_jit_rt_close(mx_t *vm, mx_val_t *base, uint8_t *ip);
+bool mx_jit_rt_eq_str(mx_t *vm, mx_val_t *base, const uint8_t *ip);
+uint8_t *mx_jit_rt_call_fast(mx_t *vm, mx_val_t *base, uint8_t *ip);
+uint8_t *mx_jit_rt_multi(mx_t *vm, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t n);
+uint8_t *mx_jit_rt_deliver(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals);
+uint8_t *mx_jit_rt_deliver_n(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t got, bool is_resumed);
+mx_jit_exit_t mx_jit_rt_ffi(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
+mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uint8_t *ip, mx_version_t *rb);
+mx_jit_exit_t mx_jit_rt_return(mx_t *vm, mx_val_t *base, const uint8_t *ip, mx_hop_t hop);
 mx_jit_exit_t mx_jit_rt_return_vals(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals);
-mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *rb);
-mx_jit_exit_t mx_jit_rt_tailcall_lua(mx_t *vm, mx_val_t *base, uintptr_t *ip, mx_version_t *rb);
-uintptr_t *mx_jit_rt_meta_cmp(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-uintptr_t *mx_jit_rt_cell(mx_t *vm, mx_val_t *base, uintptr_t *ip);
-bool mx_jit_rt_unpack(mx_t *vm, mx_val_t *base, uintptr_t *ip);
+mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
+mx_jit_exit_t mx_jit_rt_tailcall_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
+uint8_t *mx_jit_rt_meta_cmp(mx_t *vm, mx_val_t *base, uint8_t *ip);
+uint8_t *mx_jit_rt_cell(mx_t *vm, mx_val_t *base, uint8_t *ip);
+bool mx_jit_rt_unpack(mx_t *vm, mx_val_t *base, uint8_t *ip);
 void mx_jit_rt_head_miss(mx_t *vm, mx_version_t *rb);
-uintptr_t *mx_jit_rt_link(mx_t *vm, uintptr_t *word, uint32_t site, uint32_t info, mx_version_t *rb, mx_version_t *first);
+uint8_t *mx_jit_rt_link(mx_t *vm, mx_code_edge_t *edge, uint32_t site, uint32_t info, mx_version_t *rb, mx_version_t *first);
 
 mx_jit_bit_t mx_jit_probe(const void *zeroed, size_t size);
 mx_jit_layout_t mx_jit_layout(void);
@@ -349,15 +342,15 @@ void mx_jit_spill(const mx_jit_cc_t *cc, mx_x64_t *a);
 void mx_jit_flush(mx_jit_cc_t *cc);
 bool mx_jit_keep(const mx_jit_cc_t *cc, uint32_t reg, const uint64_t *live0, const uint64_t *live1);
 void mx_jit_flush_live(mx_jit_cc_t *cc, mx_x64_t *a, uint32_t skip, const uint64_t *live0, const uint64_t *live1);
-bool mx_jit_can_stitch(const mx_jit_cc_t *cc, const uintptr_t *code);
+bool mx_jit_can_stitch(const mx_jit_cc_t *cc, uint8_t *code);
 bool mx_jit_reaches(const mx_ir_block_t *from, const mx_ir_block_t *to, uint32_t depth);
 void mx_jit_tails(mx_jit_cc_t *cc);
-uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uintptr_t *code);
-uint32_t mx_jit_continue(mx_jit_cc_t *cc, uintptr_t *code);
-bool mx_jit_has_label(const mx_jit_cc_t *cc, const uintptr_t *code);
+uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uint8_t *code);
+uint32_t mx_jit_continue(mx_jit_cc_t *cc, uint8_t *code);
+bool mx_jit_has_label(const mx_jit_cc_t *cc, const uint8_t *code);
 void mx_jit_back_poll(mx_jit_cc_t *cc, const mx_jit_label_t *label, mx_version_t *target);
 void mx_jit_stitch_poll(mx_jit_cc_t *cc, mx_version_t *target);
-const mx_jit_label_t *mx_jit_label_of(const mx_jit_cc_t *cc, const uintptr_t *code);
+const mx_jit_label_t *mx_jit_label_of(const mx_jit_cc_t *cc, const uint8_t *code);
 mx_jit_homes_t mx_jit_capture(const mx_jit_cc_t *cc);
 void mx_jit_restore(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n);
 void mx_jit_snapshot(mx_jit_cc_t *cc);
@@ -365,8 +358,8 @@ void mx_jit_move_phys(mx_jit_cc_t *cc, uint8_t dst, uint8_t src);
 void mx_jit_parallel_moves(mx_jit_cc_t *cc, mx_jit_move_t *moves, uint32_t n);
 void mx_jit_merge(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const uint64_t *live);
 void mx_jit_back_edge(mx_jit_cc_t *cc);
-void mx_jit_push_pend(mx_jit_cc_t *cc, uintptr_t *code, uint8_t *site);
-void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_x64_reg_t src, int32_t kind_at, int32_t val_at, uint8_t *stub, uintptr_t flags, bool is_call);
+void mx_jit_push_pend(mx_jit_cc_t *cc, uint8_t *code, uint8_t *site);
+void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_x64_reg_t src, int32_t kind_at, int32_t val_at, uint8_t *stub, uint64_t flags, bool is_call);
 uint32_t mx_jit_resume(mx_jit_cc_t *cc);
 void mx_jit_unit(mx_jit_cc_t *cc);
 void mx_jit_recompile(mx_t *vm, mx_version_t *rb);
@@ -377,26 +370,26 @@ uint8_t *mx_jit_exit_stub(mx_jit_cc_t *cc);
 void mx_jit_stop(mx_jit_cc_t *cc);
 void mx_jit_call_rt(mx_jit_cc_t *cc, mx_x64_t *a, mx_jit_slot_t slot, mx_hop_t hop);
 uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop);
-uint32_t mx_jit_hop_words(mx_hop_t hop);
+uint32_t mx_jit_hop_bytes(mx_hop_t hop);
 void mx_jit_slow_join(mx_jit_cc_t *cc);
 uint8_t *mx_jit_get_stub(mx_jit_cc_t *cc, mx_hop_t hop);
 mx_jit_slot_t mx_jit_get_slot(mx_hop_t hop);
 mx_jit_slot_t mx_jit_hop_slot(mx_hop_t hop);
 void mx_jit_hop_call(mx_jit_cc_t *cc, mx_hop_t hop);
-uint8_t *mx_jit_entry_of(const mx_jit_cc_t *cc, const uintptr_t *code, uint32_t info);
-void mx_jit_edge_stub(mx_jit_cc_t *cc, uint8_t *site, uintptr_t *word, uint32_t info);
-void mx_jit_edge(mx_jit_cc_t *cc, mx_x64_cc_t cond, uintptr_t *word, uint32_t info);
-void mx_jit_edge_jmp(mx_jit_cc_t *cc, uintptr_t *word, uint32_t info);
+uint8_t *mx_jit_entry_of(const mx_jit_cc_t *cc, uint8_t *code, uint32_t info);
+void mx_jit_edge_stub(mx_jit_cc_t *cc, uint8_t *site, mx_code_edge_t *edge, uint32_t info);
+void mx_jit_edge(mx_jit_cc_t *cc, mx_x64_cc_t cond, mx_code_edge_t *edge, uint32_t info);
+void mx_jit_edge_jmp(mx_jit_cc_t *cc, mx_code_edge_t *edge, uint32_t info);
 
 uint8_t *mx_jit_label(mx_x64_t *a, mx_x64_cc_t cond);
 uint8_t *mx_jit_label_jmp(mx_x64_t *a);
 bool mx_jit_fits32(uint64_t imm);
-uintptr_t *mx_jit_cell(mx_jit_cc_t *cc, const uintptr_t *code);
+mx_code_edge_t *mx_jit_cell(mx_jit_cc_t *cc, uint8_t *code);
 const uint8_t *mx_jit_pool(mx_jit_cc_t *cc, uint64_t bits);
 void mx_jit_load_lit_x(mx_jit_cc_t *cc, uint32_t x, uint64_t bits);
 void mx_jit_load_reg(mx_jit_cc_t *cc, mx_x64_reg_t d, uint32_t reg);
-void mx_jit_load_arg(mx_jit_cc_t *cc, mx_x64_reg_t d, const uintptr_t *arg);
-void mx_jit_store_arg(mx_jit_cc_t *cc, mx_x64_reg_t base, int32_t disp, const uintptr_t *arg, mx_x64_reg_t scratch);
+void mx_jit_load_arg(mx_jit_cc_t *cc, mx_x64_reg_t d, const mx_code_arg_t *arg);
+void mx_jit_store_arg(mx_jit_cc_t *cc, mx_x64_reg_t base, int32_t disp, const mx_code_arg_t *arg, mx_x64_reg_t scratch);
 void mx_jit_move_r(mx_jit_cc_t *cc, uint32_t out, uint32_t a);
 void mx_jit_move_i(mx_jit_cc_t *cc, uint32_t out, uint64_t bits);
 mx_x64_reg_t mx_jit_target_g(mx_jit_cc_t *cc, uint32_t out, uint32_t a, mx_x64_reg_t ra);
@@ -419,14 +412,14 @@ void mx_jit_neg_f64(mx_jit_cc_t *cc, uint32_t out, uint32_t a);
 void mx_jit_unary_i(mx_jit_cc_t *cc, bool is_neg, uint32_t out, uint32_t a);
 mx_jit_plan_t mx_jit_plan(const mx_jit_cc_t *cc);
 void mx_jit_flush_plan(mx_jit_cc_t *cc, mx_jit_plan_t plan);
-uint8_t *mx_jit_side(mx_jit_cc_t *cc, uintptr_t *word, mx_ir_block_t *block);
+uint8_t *mx_jit_side(mx_jit_cc_t *cc, mx_code_edge_t *edge);
 uint32_t mx_jit_edges(mx_jit_cc_t *cc, mx_jit_plan_t plan, mx_x64_cc_t taken);
 uint32_t mx_jit_br_i(mx_jit_cc_t *cc, mx_x64_cc_t rel, mx_x64_cc_t swapped, mx_jit_form_t form);
 uint32_t mx_jit_br_f(mx_jit_cc_t *cc, uint32_t rel, mx_jit_form_t form);
 uint32_t mx_jit_br_bool(mx_jit_cc_t *cc);
 uint32_t mx_jit_br_rt(mx_jit_cc_t *cc, mx_hop_t hop);
 uint32_t mx_jit_br_mixed(mx_jit_cc_t *cc, mx_hop_t hop);
-void mx_jit_away(mx_jit_cc_t *cc, uint8_t *site, mx_ir_block_t *block, uintptr_t *code);
+void mx_jit_away(mx_jit_cc_t *cc, uint8_t *site, mx_ir_block_t *block, uint8_t *code);
 void mx_jit_no_meta_key(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t other, uint64_t key, uint8_t *helper);
 void mx_jit_no_newindex(mx_jit_cc_t *cc, mx_x64_reg_t t, uint8_t *stub);
 uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc);
@@ -437,7 +430,7 @@ uint32_t mx_jit_size_for(uint64_t hint);
 void mx_jit_check_kinds(mx_jit_cc_t *cc, int32_t at, mx_kind_t val_kind, uint8_t *miss);
 void mx_jit_check_slot(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t val_kind, uint8_t *miss);
 uint32_t mx_jit_size_max(uint64_t hint, uint32_t hash);
-void mx_jit_insert_key(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub);
+void mx_jit_insert_key(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint64_t key, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
 void mx_jit_check_entries(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t hint, uint8_t *miss);
 void mx_jit_init_sk(mx_jit_cc_t *cc);
 void mx_jit_init_ik(mx_jit_cc_t *cc);
@@ -446,10 +439,10 @@ void mx_jit_table_new(mx_jit_cc_t *cc);
 void mx_jit_bump_table(mx_jit_cc_t *cc, bool is_full, uint8_t *stub);
 void mx_jit_varargs(mx_jit_cc_t *cc);
 void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop);
-uint8_t *mx_jit_append(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub);
-bool mx_jit_has_hot(const uintptr_t *hot);
-uint32_t mx_jit_finish_get(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uintptr_t *word, mx_kind_t kind, mx_x64_reg_t src, int32_t disp);
-uint32_t mx_jit_finish_rax(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uintptr_t *word, mx_kind_t kind);
+uint8_t *mx_jit_append(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+bool mx_jit_has_hot(const mx_code_hot_t *hot);
+uint32_t mx_jit_finish_get(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_code_edge_t *edge, mx_kind_t kind, mx_x64_reg_t src, int32_t disp);
+uint32_t mx_jit_finish_rax(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_code_edge_t *edge, mx_kind_t kind);
 uint8_t mx_jit_fact_of(const mx_jit_cc_t *cc, uint32_t abs);
 uint32_t mx_jit_fact_owner(uint32_t reg);
 uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index);
@@ -474,18 +467,18 @@ bool mx_jit_head_ready(const mx_jit_cc_t *cc);
 uint8_t *mx_jit_head_miss_stub(mx_jit_cc_t *cc);
 void mx_jit_make_fact(mx_jit_cc_t *cc, mx_x64_reg_t t, uint32_t abs, uint32_t size);
 void mx_jit_check_size(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t t, uint32_t size, uint8_t *miss);
-void mx_jit_exit_at(mx_jit_cc_t *cc, mx_x64_t *a, const uintptr_t *ip);
+void mx_jit_exit_at(mx_jit_cc_t *cc, mx_x64_t *a, const uint8_t *ip);
 mx_jit_way_t mx_jit_value_way(const mx_resume_t *rec);
 mx_jit_way_t mx_jit_any_way(const mx_resume_t *rec);
 void mx_jit_upval_fetch(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index);
 void mx_jit_reg_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, uint8_t *stub);
-void mx_jit_lua_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t *code, uint8_t *fail);
-void mx_jit_tail_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t *code, uint8_t *fail);
+void mx_jit_lua_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *fail);
+void mx_jit_tail_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *fail);
 mx_jit_ways_t mx_jit_call_ways(const mx_resume_cache_t *cache, bool is_spread);
 void mx_jit_set_var(mx_jit_cc_t *cc);
-mx_jit_miss_t mx_jit_set_probe(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub);
-void mx_jit_insert_str(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint64_t lit, mx_kind_t kind, const uintptr_t *arg, uint8_t *stub);
-void mx_jit_cold_nil(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uintptr_t *code);
+mx_jit_miss_t mx_jit_set_probe(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+void mx_jit_insert_str(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
+void mx_jit_cold_nil(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uint8_t *code);
 mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, int32_t at, uint8_t *stub, uint32_t land_size, bool is_own);
 void mx_jit_stub_lookup_ref(mx_jit_t *jit, mx_x64_t *a);
 void mx_jit_stub_probe(mx_jit_t *jit, mx_x64_t *a);
@@ -512,13 +505,13 @@ void mx_jit_upval_load(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index, mx_kind
 uint32_t mx_jit_upval_get(mx_jit_cc_t *cc);
 void mx_jit_upval_guard(mx_jit_cc_t *cc);
 const mx_jit_cache_t *mx_jit_const_of(const mx_jit_cc_t *cc, uint32_t reg);
-uint32_t mx_jit_goto_side(mx_jit_cc_t *cc, uintptr_t *word, mx_ir_block_t *block);
-uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uintptr_t *code);
+uint32_t mx_jit_goto_side(mx_jit_cc_t *cc, mx_code_edge_t *edge);
+uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code);
 uint32_t mx_jit_intrinsic_done(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t kind);
-void mx_jit_move_arg(mx_jit_cc_t *cc, uint32_t out, const uintptr_t *arg);
+void mx_jit_move_arg(mx_jit_cc_t *cc, uint32_t out, const mx_code_arg_t *arg);
 mx_jit_way_t mx_jit_inext_way(const mx_resume_t *rec);
 uint32_t mx_jit_inext(mx_jit_cc_t *cc, mx_jit_way_t way);
-uint32_t mx_jit_next(mx_jit_cc_t *cc, uintptr_t *code, mx_kind_t k0, mx_kind_t k1);
+uint32_t mx_jit_next(mx_jit_cc_t *cc, uint8_t *code, mx_kind_t k0, mx_kind_t k1);
 uint32_t mx_jit_pairs(mx_jit_cc_t *cc, bool is_ipairs);
 uint32_t mx_jit_assert(mx_jit_cc_t *cc);
 uint8_t *mx_jit_intrinsic_stub(mx_jit_cc_t *cc);
@@ -526,14 +519,14 @@ void mx_jit_fast_seq(mx_jit_cc_t *cc);
 mx_jit_pair_way_t mx_jit_next_way(const mx_resume_t *rec);
 uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc);
 uint32_t mx_jit_intrinsic_one(mx_jit_cc_t *cc);
-void mx_jit_meta_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, const uintptr_t *way, uint8_t *exit);
+void mx_jit_meta_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, const mx_code_way_t *way, uint8_t *exit);
 void mx_jit_call_meta(mx_jit_cc_t *cc);
-bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, const uintptr_t *code);
-uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uintptr_t key, uintptr_t *code, uint8_t *stub);
-uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const uintptr_t *arg);
+bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code);
+uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *stub);
+uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg);
 void mx_jit_spread_guard(mx_jit_cc_t *cc, mx_kind_t kind, uint8_t *stub);
 uint32_t mx_jit_call_lua(mx_jit_cc_t *cc);
-bool mx_jit_tail_overlaps(const uintptr_t *args, uint32_t n);
+bool mx_jit_tail_overlaps(const mx_code_arg_t *args, uint32_t n);
 void mx_jit_tailcall_lua(mx_jit_cc_t *cc);
 void mx_jit_call_fast_rt(mx_jit_cc_t *cc);
 uint32_t mx_jit_call_fast(mx_jit_cc_t *cc);
@@ -546,7 +539,7 @@ void mx_jit_code_call(mx_jit_cc_t *cc, mx_jit_slot_t slot, mx_hop_t hop);
 void mx_jit_call_frame(mx_jit_cc_t *cc, mx_jit_slot_t slot);
 uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc);
 uint32_t mx_jit_call_ffi_result(mx_jit_cc_t *cc, const mx_resume_t *rec, int32_t at, uint8_t *after);
-uint32_t mx_jit_many(mx_jit_cc_t *cc, const mx_resume_t *rec, uintptr_t key, uintptr_t *code, mx_x64_reg_t src, int32_t at, uint8_t *stub);
+uint32_t mx_jit_many(mx_jit_cc_t *cc, const mx_resume_t *rec, uint64_t key, uint8_t *code, mx_x64_reg_t src, int32_t at, uint8_t *stub);
 uint32_t mx_jit_get_var(mx_jit_cc_t *cc);
 uint32_t mx_jit_br_eq_str(mx_jit_cc_t *cc);
 uint32_t mx_jit_br_eq_f(mx_jit_cc_t *cc, uint32_t left, uint32_t right);
@@ -556,7 +549,7 @@ void mx_jit_return_tail(mx_jit_cc_t *cc);
 void mx_jit_return_head(mx_jit_cc_t *cc, uint8_t *exit);
 void mx_jit_return_enter(mx_jit_cc_t *cc);
 void mx_jit_return1(mx_jit_cc_t *cc);
-void mx_jit_return_multi(mx_jit_cc_t *cc, const uintptr_t *arg, uint8_t *exit);
+void mx_jit_return_multi(mx_jit_cc_t *cc, const mx_code_arg_t *arg, uint8_t *exit);
 void mx_jit_return0(mx_jit_cc_t *cc);
 void mx_jit_unpack(mx_jit_cc_t *cc);
 uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop);

@@ -1,5 +1,6 @@
 
 #include "scratch.h"
+#include "../value/string.h"
 
 void mx_scratch_init(mx_t *vm) {
     vm->scratch = mx_mem_calloc(sizeof(mx_scratch_t));
@@ -8,14 +9,6 @@ void mx_scratch_init(mx_t *vm) {
 void mx_scratch_free(mx_t *vm) {
     mx_mem_free(vm->scratch);
     vm->scratch = NULL;
-}
-
-uint32_t mx_scratch_hash(const char *str, size_t len) {
-    uint32_t h = MX_VM_FNV_OFFSET;
-    for (size_t i = 0; i < len; i++) {
-        h = (h ^ (uint8_t)str[i]) * MX_VM_FNV_PRIME;
-    }
-    return h;
 }
 
 void mx_scratch_push(mx_t *vm, mx_arena_t *arena) {
@@ -33,12 +26,12 @@ void mx_scratch_push(mx_t *vm, mx_arena_t *arena) {
 
 void mx_scratch_pop(mx_t *vm) {
     mx_arena_free(&vm->scratch->temp);
-    *vm->scratch = (mx_scratch_t) {0};
+    *vm->scratch = (mx_scratch_t) {};
 }
 
 const char *mx_scratch_intern_range(mx_t *vm, const char *str, size_t len) {
     mx_scratch_t *c = vm->scratch;
-    uint32_t hash = mx_scratch_hash(str, len);
+    uint32_t hash = mx_str_hashn(str, len);
     size_t mask = c->intern.cap - 1;
     size_t i = hash & mask;
     while (c->intern.slots[i] != NULL) {

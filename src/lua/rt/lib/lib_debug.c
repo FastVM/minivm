@@ -20,7 +20,7 @@ mx_std_debug_target_t mx_std_debug_target(mx_std_state_t *ls) {
 
 mx_frame_t mx_std_debug_frame(mx_thread_t *th, int64_t level) {
     if (level < 0 || level > UINT32_MAX) {
-        return (mx_frame_t) {0};
+        return (mx_frame_t) {};
     } else {
         return mx_frame_at_level(th, (uint32_t)level);
     }
@@ -84,7 +84,7 @@ void mx_std_debug_activelines(mx_std_state_t *ls, mx_ir_block_t *head) {
     head->is_marked = true;
     for (uint32_t i = 0; i < todo.len; i++) {
         mx_ir_block_t *block = todo.ptr[i];
-        mx_ir_cursor_t cur = (mx_ir_cursor_t) {0};
+        mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
         for (mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur); step.is_valid; step = mx_ir_block_next(block, block->code_len, &cur)) {
             if (step.instr.op != MX_IR_INSTR_OPCODE_KEEP && step.instr.op != MX_IR_INSTR_OPCODE_VARARGS) {
                 mx_std_pushboolean(ls, true);
@@ -141,7 +141,7 @@ int32_t mx_std_debug_getinfo(mx_std_state_t *ls) {
     mx_frame_t f;
     mx_obj_t fn;
     if (mx_std_isfunction(ls, tg.arg + 1)) {
-        f = (mx_frame_t) {0};
+        f = (mx_frame_t) {};
         fn = *mx_std_at(ls, tg.arg + 1);
     } else if (mx_std_isnumber(ls, tg.arg + 1)) {
         f = mx_std_debug_frame(tg.th, mx_std_checkinteger(ls, tg.arg + 1));
@@ -199,7 +199,7 @@ int32_t mx_std_debug_getinfo(mx_std_state_t *ls) {
         if (f.is_valid) {
             named = mx_trace_namewhat(&f);
         } else {
-            named = (mx_trace_name_t) {0};
+            named = (mx_trace_name_t) {};
         }
         if (named.what != NULL) {
             mx_std_pushstring(ls, named.name);
@@ -551,7 +551,7 @@ mx_obj_t mx_std_debug_hook_fire(mx_t *vm, const char *event, int64_t line) {
     } else {
         at = mx_obj_of_nil();
     }
-    mx_obj_t args[2] = { mx_obj_intern(vm, event), at };
+    mx_obj_t *args = (mx_obj_t[2]) { mx_obj_intern(vm, event), at };
     hook->is_in_hook = true;
     mx_obj_t got = mx_call(vm, hook->fn, 2, args);
     hook->is_in_hook = false;
@@ -790,23 +790,23 @@ int32_t mx_std_debug_getregistry(mx_std_state_t *ls) {
 }
 
 const mx_std_reg_t mx_std_debug_regs[] = {
-    {"traceback", mx_std_debug_traceback, NULL},
-    {"getinfo", mx_std_debug_getinfo, NULL},
-    {"debug", mx_std_debug_debug, NULL},
-    {"sethook", mx_std_debug_sethook, NULL},
-    {"gethook", mx_std_debug_gethook, NULL},
-    {"getlocal", mx_std_debug_getlocal, NULL},
-    {"setlocal", mx_std_debug_setlocal, NULL},
-    {"getupvalue", mx_std_debug_getupvalue, NULL},
-    {"setupvalue", mx_std_debug_setupvalue, NULL},
-    {"upvalueid", mx_std_debug_upvalueid, NULL},
-    {"upvaluejoin", mx_std_debug_upvaluejoin, NULL},
-    {"getuservalue", mx_std_debug_getuservalue, NULL},
-    {"setuservalue", mx_std_debug_setuservalue, NULL},
-    {"getmetatable", mx_std_debug_getmetatable, NULL},
-    {"setmetatable", mx_std_debug_setmetatable, NULL},
-    {"getregistry", mx_std_debug_getregistry, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "traceback", .fn = mx_std_debug_traceback },
+    (mx_std_reg_t) { .name = "getinfo", .fn = mx_std_debug_getinfo },
+    (mx_std_reg_t) { .name = "debug", .fn = mx_std_debug_debug },
+    (mx_std_reg_t) { .name = "sethook", .fn = mx_std_debug_sethook },
+    (mx_std_reg_t) { .name = "gethook", .fn = mx_std_debug_gethook },
+    (mx_std_reg_t) { .name = "getlocal", .fn = mx_std_debug_getlocal },
+    (mx_std_reg_t) { .name = "setlocal", .fn = mx_std_debug_setlocal },
+    (mx_std_reg_t) { .name = "getupvalue", .fn = mx_std_debug_getupvalue },
+    (mx_std_reg_t) { .name = "setupvalue", .fn = mx_std_debug_setupvalue },
+    (mx_std_reg_t) { .name = "upvalueid", .fn = mx_std_debug_upvalueid },
+    (mx_std_reg_t) { .name = "upvaluejoin", .fn = mx_std_debug_upvaluejoin },
+    (mx_std_reg_t) { .name = "getuservalue", .fn = mx_std_debug_getuservalue },
+    (mx_std_reg_t) { .name = "setuservalue", .fn = mx_std_debug_setuservalue },
+    (mx_std_reg_t) { .name = "getmetatable", .fn = mx_std_debug_getmetatable },
+    (mx_std_reg_t) { .name = "setmetatable", .fn = mx_std_debug_setmetatable },
+    (mx_std_reg_t) { .name = "getregistry", .fn = mx_std_debug_getregistry },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_debug(mx_std_state_t *ls) {

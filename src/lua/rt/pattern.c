@@ -6,7 +6,7 @@ bool mx_pattern_set_has(const uint64_t *set, uint8_t c) {
 }
 
 void mx_pattern_set_add(uint64_t *set, uint8_t c) {
-    set[c >> 6] |= (uint64_t)1 << (c & 63);
+    set[c >> 6] |= UINT64_C(1) << (c & 63);
 }
 
 void mx_pattern_set_escape(mx_pattern_cache_t *cache, uint64_t *set, uint8_t cl) {
@@ -16,7 +16,7 @@ void mx_pattern_set_escape(mx_pattern_cache_t *cache, uint64_t *set, uint8_t cl)
     } else {
         uint32_t index = (uint32_t)(lower - 'a');
         uint64_t *cached = cache->sets[index];
-        if ((cache->ready & ((uint32_t)1 << index)) == 0) {
+        if ((cache->ready & (UINT32_C(1) << index)) == 0) {
             for (size_t w = 0; w < 4; w++) {
                 cached[w] = 0;
             }
@@ -25,7 +25,7 @@ void mx_pattern_set_escape(mx_pattern_cache_t *cache, uint64_t *set, uint8_t cl)
                     mx_pattern_set_add(cached, (uint8_t)c);
                 }
             }
-            cache->ready |= (uint32_t)1 << index;
+            cache->ready |= UINT32_C(1) << index;
         }
         bool is_negated = isupper(cl) != 0;
         for (size_t w = 0; w < 4; w++) {
@@ -256,9 +256,8 @@ const mx_pattern_prog_t *mx_pattern_prog(mx_pattern_cache_t *cache, mx_pattern_p
         mx_pattern_compile(cache, own, pat, plen);
         return own;
     }
-    uint64_t h = ((uint64_t)(uintptr_t)pat ^ plen) * UINT64_C(0x9E3779B97F4A7C15);
-    uint32_t at = (uint32_t)(h >> 32) & (MX_PATTERN_CACHE_WAYS - 1);
-    mx_pattern_cached_t *pair[2] = {&cache->progs[at], &cache->progs[at ^ 1]};
+    uint32_t at = (uint32_t)mx_vm_hash_slot((uintptr_t)pat ^ plen, MX_PATTERN_CACHE_WAYS);
+    mx_pattern_cached_t **pair = (mx_pattern_cached_t *[2]) {&cache->progs[at], &cache->progs[at ^ 1]};
     for (uint32_t i = 0; i < 2; i++) {
         mx_pattern_cached_t *e = pair[i];
         if (e->prog.items != NULL && e->len == plen && memcmp(e->pat, pat, plen) == 0) {

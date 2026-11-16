@@ -8,7 +8,7 @@
 #include "../vm/vm.h"
 
 #define MX_THREAD_MIN_WORDS 1024
-#define MX_THREAD_MAX_WORDS ((uint32_t)1 << 22)
+#define MX_THREAD_MAX_WORDS (UINT32_C(1) << 22)
 #define MX_THREAD_NONE UINT32_MAX
 
 typedef uint8_t mx_link_tag_t;
@@ -91,7 +91,7 @@ static inline uint32_t mx_link_extra(uintptr_t link) {
 }
 
 static inline uintptr_t mx_link_with_tail(uintptr_t link) {
-    return mx_link_with_extra(link, (uint32_t)1 << 23);
+    return mx_link_with_extra(link, UINT32_C(1) << 23);
 }
 
 static inline bool mx_link_is_tail(uintptr_t link) {

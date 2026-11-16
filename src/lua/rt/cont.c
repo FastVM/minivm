@@ -33,7 +33,7 @@ void mx_cont_start(mx_t *vm, size_t nargs, mx_obj_t *args, bool allow_table) {
         args[0] = mx_error_raw(vm, "attempt to use '%s' across a C-call boundary", name);
     } else {
         mx_thread_t *th = vm->thread;
-        mx_obj_t ups[3] = {
+        mx_obj_t *ups = (mx_obj_t[3]) {
             mx_obj_of_thread(th),
             mx_obj_of_int((int64_t)th->frame + 6),
             mx_obj_of_int(0),

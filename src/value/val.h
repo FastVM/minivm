@@ -5,10 +5,12 @@
 #define MX_HEADER_VALUE_VAL
 
 #include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <locale.h>
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,6 +20,13 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+
+#if defined(__x86_64__) && defined(__linux__)
+#define MX_JIT_SUPPORTED 1
+#include <sys/mman.h>
+#else
+#define MX_JIT_SUPPORTED 0
+#endif
 
 typedef struct mx_ref_t mx_ref_t;
 typedef union mx_val_t mx_val_t;

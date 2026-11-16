@@ -4,6 +4,7 @@
 #if !defined(MX_HEADER_RUN)
 #define MX_HEADER_RUN
 
+#include "hop.h"
 #include "thread.h"
 #include "../version/version.h"
 #include "../value/kind.h"
@@ -14,8 +15,8 @@
 #define MX_RUN_SMALL 16
 #define MX_RUN_MAX_CHAIN 2000
 #define MX_RUN_C_DEPTH 200
-#define MX_RUN_KEY_HOOKED ((uintptr_t)1 << 63)
-#define MX_RUN_KEY_RESUMED ((uintptr_t)1 << 62)
+#define MX_RUN_KEY_HOOKED (UINT64_C(1) << 63)
+#define MX_RUN_KEY_RESUMED (UINT64_C(1) << 62)
 
 typedef uint8_t mx_run_status_t;
 enum {
@@ -60,16 +61,16 @@ struct mx_run_eq_t {
     bool is_known: 1;
 };
 
-static inline mx_obj_t mx_run_arg(const uintptr_t *p, const mx_val_t *base) {
-    if ((p[1] & 1) != 0) {
-        return mx_obj_of_raw((mx_kind_t)(p[1] >> 1), (mx_val_t) { .bits = p[0] });
+static inline mx_obj_t mx_run_arg(const mx_code_arg_t *arg, const mx_val_t *base) {
+    if ((arg->tag & 1) != 0) {
+        return mx_obj_of_raw((mx_kind_t)(arg->tag >> 1), (mx_val_t) { .bits = arg->value });
     } else {
-        return mx_obj_of_raw((mx_kind_t)(p[1] >> 1), base[p[0]]);
+        return mx_obj_of_raw((mx_kind_t)(arg->tag >> 1), base[arg->value]);
     }
 }
 
-static inline uintptr_t mx_run_key_flags(mx_t *vm, bool is_resumed) {
-    return ((uintptr_t)vm->is_hooked * MX_RUN_KEY_HOOKED) | ((uintptr_t)is_resumed * MX_RUN_KEY_RESUMED);
+static inline uint64_t mx_run_key_flags(mx_t *vm, bool is_resumed) {
+    return ((uint64_t)vm->is_hooked * MX_RUN_KEY_HOOKED) | ((uint64_t)is_resumed * MX_RUN_KEY_RESUMED);
 }
 
 static inline mx_val_t *mx_run_reserve(mx_t *vm, mx_val_t *base, uint32_t above) {
@@ -79,25 +80,25 @@ static inline mx_val_t *mx_run_reserve(mx_t *vm, mx_val_t *base, uint32_t above)
     return th->slots + boff;
 }
 
-static inline uintptr_t mx_run_key1(mx_t *vm, mx_kind_t kind, bool is_resumed) {
+static inline uint64_t mx_run_key1(mx_t *vm, mx_kind_t kind, bool is_resumed) {
     return mx_version_kinds_key(&kind, 1) | mx_run_key_flags(vm, is_resumed);
 }
 
-static inline uintptr_t *mx_run_cache_find(const mx_resume_cache_t *cache, uintptr_t key) {
-    if (cache->code != 0 && cache->key == key) {
-        return (uintptr_t *)cache->code;
+static inline uint8_t *mx_run_cache_find(const mx_resume_cache_t *cache, uint64_t key) {
+    if (cache->code != NULL && cache->key == key) {
+        return cache->code;
     } else if (cache->more != NULL) {
         for (uint32_t i = 0; i < MX_RESUME_WAYS - 1; i++) {
-            if (cache->more[2 * i + 1] != 0 && cache->more[2 * i] == key) {
-                return (uintptr_t *)cache->more[2 * i + 1];
+            if (cache->more[i].code != NULL && cache->more[i].key == key) {
+                return cache->more[i].code;
             }
         }
     }
     return NULL;
 }
 
-static inline bool mx_run_rest_fits(const uintptr_t *code, uint32_t n, const mx_rets_t *rets) {
-    const mx_version_t *crb = (const mx_version_t *)code[-1];
+static inline bool mx_run_rest_fits(const uint8_t *code, uint32_t n, const mx_rets_t *rets) {
+    const mx_version_t *crb = mx_code_version(code);
     for (uint32_t p = n; p < crb->nparams; p++) {
         mx_kind_t want;
         if (p + 1 < crb->nkinds) {
@@ -118,19 +119,19 @@ static inline bool mx_run_rest_fits(const uintptr_t *code, uint32_t n, const mx_
     return true;
 }
 
-void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uintptr_t key, uintptr_t code);
+void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uint64_t key, uint8_t *code);
 mx_ffi_fast_t *mx_run_fast_of(const mx_t *vm, mx_ffi_t *fn);
 bool mx_run_cells_stale(const mx_resume_t *rec, const mx_val_t *base);
 void mx_run_cells_write(const mx_resume_t *rec, mx_val_t *base, const mx_kind_t *kinds, uint32_t n);
 mx_run_found_t mx_run_index_chain(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 mx_run_found_t mx_run_get(mx_t *vm, mx_obj_t t, mx_obj_t key);
 mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn);
-uintptr_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, uintptr_t *ic);
+mx_code_way_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, mx_code_way_t *ways);
 bool mx_run_set_is_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
 bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key);
-mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uintptr_t *slot);
-const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, uintptr_t *desc, uintptr_t *next_ip);
+mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uint32_t *slot);
+const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, mx_code_void_t *desc, uint8_t *next_ip);
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b);
 mx_version_t *mx_run_push(mx_t *vm, mx_thread_t *th, uint32_t p, uintptr_t link, const mx_resume_t *rec, mx_obj_t fn, const mx_obj_t *args, uint32_t n);
 void mx_run_spill(mx_val_t *base, uint32_t frame, const mx_obj_t *extra, uint32_t n);

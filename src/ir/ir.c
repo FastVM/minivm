@@ -326,7 +326,7 @@ void mx_ir_block_retarget(mx_ir_block_t *block, uint32_t at, uint32_t reg) {
 
 mx_ir_step_t mx_ir_block_next(const mx_ir_block_t *block, uint32_t limit, mx_ir_cursor_t *cur) {
     if (cur->off >= limit) {
-        return (mx_ir_step_t) {0};
+        return (mx_ir_step_t) {};
     }
     const uint8_t *head = &block->code[cur->off];
     uint8_t meta = head[1];
@@ -513,7 +513,7 @@ void mx_ir_live_use_range(uint64_t *uevar, const uint64_t *kill, uint32_t from, 
 }
 
 void mx_ir_live_local(mx_ir_block_t *block, uint64_t *uevar, uint64_t *kill, uint32_t nregs) {
-    mx_ir_cursor_t cur = (mx_ir_cursor_t) {0};
+    mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
     if (nregs != 0) {
         mx_ir_live_set(uevar, 0);
     }
@@ -719,7 +719,7 @@ void mx_ir_format_instr(mx_str_t *out, mx_ir_instr_t val) {
 
 void mx_ir_format_block(mx_str_t *out, mx_ir_block_t *val) {
     mx_str_format(out, ".%zu:\n", (size_t)val->id);
-    mx_ir_cursor_t cur = (mx_ir_cursor_t) {0};
+    mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
     mx_ir_step_t step = mx_ir_block_next(val, val->code_len, &cur);
     while (step.is_valid) {
         mx_str_format(out, "    ");

@@ -12,21 +12,19 @@
 #include "../value/string.h"
 #include "../value/table.h"
 
-void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uintptr_t key, uintptr_t code) {
-    if (cache->code != 0) {
+void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uint64_t key, uint8_t *code) {
+    if (cache->code != NULL) {
         if (cache->more == NULL) {
-            cache->more = mx_ir_alloc(vm, sizeof(uintptr_t) * 2 * (MX_RESUME_WAYS - 1));
-            for (uint32_t i = 0; i < 2 * (MX_RESUME_WAYS - 1); i++) {
-                cache->more[i] = 0;
+            cache->more = mx_ir_alloc(vm, sizeof(mx_resume_way_t) * (MX_RESUME_WAYS - 1));
+            for (uint32_t i = 0; i < MX_RESUME_WAYS - 1; i++) {
+                cache->more[i] = (mx_resume_way_t) {};
             }
-            vm->stats.version_bytes += (uint32_t)(sizeof(uintptr_t) * 2 * (MX_RESUME_WAYS - 1));
+            vm->stats.version_bytes += (uint32_t)(sizeof(mx_resume_way_t) * (MX_RESUME_WAYS - 1));
         }
         for (uint32_t i = MX_RESUME_WAYS - 2; i > 0; i--) {
-            cache->more[2 * i] = cache->more[2 * i - 2];
-            cache->more[2 * i + 1] = cache->more[2 * i - 1];
+            cache->more[i] = cache->more[i - 1];
         }
-        cache->more[0] = cache->key;
-        cache->more[1] = cache->code;
+        cache->more[0] = (mx_resume_way_t) { .key = cache->key, .code = cache->code };
     }
     cache->key = key;
     cache->code = code;
@@ -116,7 +114,7 @@ mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn) {
     }
 }
 
-uintptr_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, uintptr_t *ic) {
+mx_code_way_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, mx_code_way_t *ways) {
     mx_obj_table_t *mt = mx_obj_get_table(fn)->meta;
     mx_obj_t op = vm->kinds.ptr[fn.kind].ops[MX_OP_CALL];
     if (mt == NULL || !mx_obj_is_ffi(op) || mx_obj_get_ffi(op) != vm->meta_call.fn) {
@@ -126,16 +124,14 @@ uintptr_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, uintptr_t *ic) {
     if (got.slot < 0 || !mx_obj_is_closure(got.value)) {
         return NULL;
     }
-    for (uint32_t i = 0; i < 6; i++) {
-        ic[6 + i] = ic[i];
-    }
-    ic[0] = (uintptr_t)mt;
-    ic[1] = (uintptr_t)mt->entries;
-    ic[2] = (uintptr_t)got.slot;
-    ic[3] = got.value.val.bits;
-    ic[4] = 0;
-    ic[5] = 0;
-    return ic;
+    ways[1] = ways[0];
+    ways[0] = (mx_code_way_t) {
+        .meta = mt,
+        .entries = mt->entries,
+        .handler = got.value.val.bits,
+        .slot = (uint32_t)got.slot,
+    };
+    return ways;
 }
 
 bool mx_run_set_is_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key) {
@@ -197,7 +193,7 @@ bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key) {
     }
 }
 
-mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uintptr_t *slot) {
+mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uint32_t *slot) {
     if (mx_obj_is_nil(key)) {
         return mx_error_raw(vm, "table index is nil");
     } else if (mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
@@ -236,7 +232,7 @@ mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t va
             got = fast;
         }
         if (got >= 0) {
-            *slot = (uintptr_t)got;
+            *slot = (uint32_t)got;
         }
         return mx_obj_of_nil();
     }
@@ -244,18 +240,17 @@ mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t va
     return mx_obj_of_nil();
 }
 
-const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, uintptr_t *desc, uintptr_t *next_ip) {
-    if (desc[0] == 0) {
+const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, mx_code_void_t *desc, uint8_t *next_ip) {
+    if (desc->rec == NULL) {
         mx_resume_t *rec = mx_arena_alloc(&vm->arenas.code, sizeof(mx_resume_t));
-        mx_ir_block_t *site = (mx_ir_block_t *)desc[4];
         *rec = (mx_resume_t) {
             .rb = rb,
-            .kinds = (const mx_kind_t *)desc[2],
-            .nkinds = (uint16_t)desc[3],
-            .site = site,
-            .target = site,
-            .site_at = (uint32_t)desc[5],
-            .resume_at = (uint32_t)(desc[5] >> 32),
+            .kinds = desc->kinds,
+            .nkinds = desc->nkinds,
+            .site = desc->site,
+            .target = desc->site,
+            .site_at = desc->site_at,
+            .resume_at = desc->resume_at,
             .kind = MX_RESUME_VOID,
             .is_meta = true,
             .meta = MX_OP_SET,
@@ -263,9 +258,9 @@ const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, uintptr_t *desc, 
         };
         vm->stats.version_bytes += sizeof(mx_resume_t);
         vm->stats.recs[MX_RESUME_VOID] += 1;
-        desc[0] = (uintptr_t)rec;
+        desc->rec = rec;
     }
-    return (const mx_resume_t *)desc[0];
+    return desc->rec;
 }
 
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b) {
@@ -395,7 +390,7 @@ bool mx_run_collect(mx_t *vm) {
 #define MX_STAT(field) ((void)0)
 #endif
 
-#define MX_DISPATCH() goto *(void *)ip[0]
+#define MX_DISPATCH() goto *mx_code_hop(ip)
 
 #define MX_NEXT() \
     do { \
@@ -407,27 +402,28 @@ bool mx_run_collect(mx_t *vm) {
 
 #define MX_ENTER(code) \
     do { \
-        ip = (uintptr_t *)(code); \
-        rb = (mx_version_t *)ip[-1]; \
+        ip = (code); \
+        rb = mx_code_version(ip); \
         MX_NEXT(); \
     } while (0)
 
 #define MX_JUMP(code) \
     do { \
-        ip = (uintptr_t *)(code); \
-        rb = (mx_version_t *)ip[-1]; \
+        ip = (code); \
+        rb = mx_code_version(ip); \
         MX_DISPATCH(); \
     } while (0)
 
 #define MX_BRANCH(cond) \
     do { \
+        mx_code_br_t *br_op = (mx_code_br_t *)(void *)ip; \
         if (cond) { \
-            bc = ip + 3; \
+            edge = &br_op->edges[0]; \
         } else { \
-            bc = ip + 4; \
+            edge = &br_op->edges[1]; \
         } \
-        if (__builtin_expect(*bc != 0, 1)) { \
-            MX_ENTER(*bc); \
+        if (__builtin_expect(edge->code != NULL, 1)) { \
+            MX_ENTER(edge->code); \
         } \
         goto branch; \
     } while (0)
@@ -436,19 +432,19 @@ bool mx_run_collect(mx_t *vm) {
     do { \
         const mx_resume_t *d1_rec = (recp); \
         mx_obj_t d1_v = (value); \
-        uintptr_t *d1_hot = (hot); \
+        mx_code_hot_t *d1_hot = (hot); \
         if (!d1_rec->has_cell_out) { \
             base[d1_rec->out] = d1_v.val; \
-            uintptr_t d1_key = mx_run_key1(vm, d1_v.kind, false); \
+            uint64_t d1_key = mx_run_key1(vm, d1_v.kind, false); \
             if (d1_rec->cache.key == d1_key) { \
                 MX_STAT(deliver_fast); \
-                if (d1_hot != NULL && d1_hot[0] == MX_KIND_MIXED) { \
-                    d1_hot[0] = d1_v.kind; \
-                    d1_hot[1] = d1_rec->cache.code; \
+                if (d1_hot != NULL && d1_hot->kind == MX_KIND_MIXED) { \
+                    d1_hot->kind = d1_v.kind; \
+                    d1_hot->code = d1_rec->cache.code; \
                 } \
                 MX_JUMP(d1_rec->cache.code); \
             } \
-            uintptr_t *d1_code = mx_run_cache_find(&d1_rec->cache, d1_key); \
+            uint8_t *d1_code = mx_run_cache_find(&d1_rec->cache, d1_key); \
             if (d1_code != NULL) { \
                 MX_STAT(deliver_fast); \
                 MX_JUMP(d1_code); \
@@ -468,13 +464,13 @@ bool mx_run_collect(mx_t *vm) {
         const mx_obj_t *dr_vals = (vals); \
         uint32_t dr_n = (n); \
         if (dr_rec->kind == MX_RESUME_VALUES && dr_rec->want <= 3 && !dr_rec->has_cell_out) { \
-            uintptr_t dr_head = ((uintptr_t)(dr_rec->want + 1) << 48) | mx_run_key_flags(vm, true); \
-            uintptr_t dr_key; \
+            uint64_t dr_head = ((uint64_t)(dr_rec->want + 1) << 48) | mx_run_key_flags(vm, true); \
+            uint64_t dr_key; \
             if (dr_rec->want == 1 && dr_n != 0) { \
                 base[dr_rec->out] = dr_vals[0].val; \
                 dr_key = dr_head | dr_vals[0].kind; \
             } else { \
-                uintptr_t dr_kinds = 0; \
+                uint64_t dr_kinds = 0; \
                 for (uint32_t dr_i = 0; dr_i < dr_rec->want; dr_i++) { \
                     mx_obj_t dr_v; \
                     if (dr_i < dr_n) { \
@@ -483,7 +479,7 @@ bool mx_run_collect(mx_t *vm) {
                         dr_v = mx_obj_of_nil(); \
                     } \
                     base[dr_rec->out + dr_i] = dr_v.val; \
-                    dr_kinds |= (uintptr_t)dr_v.kind << (16 * dr_i); \
+                    dr_kinds |= (uint64_t)dr_v.kind << (16 * dr_i); \
                 } \
                 dr_key = dr_head | dr_kinds; \
             } \
@@ -491,7 +487,7 @@ bool mx_run_collect(mx_t *vm) {
                 MX_STAT(deliver_resumed_fast); \
                 MX_JUMP(dr_rec->cache.code); \
             } \
-            uintptr_t *dr_code = mx_run_cache_find(&dr_rec->cache, dr_key); \
+            uint8_t *dr_code = mx_run_cache_find(&dr_rec->cache, dr_key); \
             if (dr_code != NULL) { \
                 MX_STAT(deliver_resumed_fast); \
                 MX_JUMP(dr_code); \
@@ -585,7 +581,8 @@ mx_run_result_t mx_run_body(mx_t *vm, const mx_run_entry_t *entry) {
         [MX_HOP_VARARGS] = &&L_VARARGS,
         [MX_HOP_UNPACK] = &&L_UNPACK,
         [MX_HOP_UPVAL_SET] = &&L_UPVAL_SET,
-        [MX_HOP_UPVAL_GUARD] = &&L_UPVAL_GUARD,        [MX_HOP_CLOSE] = &&L_CLOSE,
+        [MX_HOP_UPVAL_GUARD] = &&L_UPVAL_GUARD,
+        [MX_HOP_CLOSE] = &&L_CLOSE,
         [MX_HOP_HOOK] = &&L_HOOK,
         [MX_HOP_GOTO] = &&L_GOTO,
         [MX_HOP_GOTO_HOT] = &&L_GOTO_HOT,
@@ -650,8 +647,8 @@ mx_run_result_t mx_run_body(mx_t *vm, const mx_run_entry_t *entry) {
     vm->token_cur = vm->run_token;
     mx_val_t *base;
     mx_version_t *rb;
-    uintptr_t *ip;
-    uintptr_t *bc;
+    uint8_t *ip;
+    mx_code_edge_t *edge;
     mx_obj_t small[MX_RUN_SMALL];
     mx_kind_t kinds[MX_IR_BRANCH_MAX_ARGS + 1];
     const mx_resume_t *drec;
@@ -669,12 +666,16 @@ mx_run_result_t mx_run_body(mx_t *vm, const mx_run_entry_t *entry) {
     mx_obj_t st;
     mx_obj_t sk;
     mx_obj_t sv;
-    uintptr_t *sdesc;
+    mx_code_void_t *sdesc;
     mx_thread_t *sw_to;
     const mx_obj_t *sw_vals;
     uint32_t sw_n;
     uint8_t kstatus;
     int64_t gk;
+    uint32_t gt;
+    uint32_t gout;
+    const mx_resume_t *grec;
+    mx_code_hot_t *ghot;
     mx_run_result_t result;
     if (entry->start == MX_RUN_START_CALL) {
         rb = entry->rb;
@@ -692,368 +693,430 @@ mx_run_result_t mx_run_body(mx_t *vm, const mx_run_entry_t *entry) {
     goto switch_to;
 
 L_MOVE_R: {
-    base[ip[1]] = base[ip[2]];
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out] = base[op->a];
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOVE_I: {
-    base[ip[1]].bits = ip[2];
-    ip += 3;
+    const mx_code_move_i_t *op = (const void *)ip;
+    base[op->out].bits = op->bits;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SET_KIND: {
-    base[ip[1]].bits = ip[2];
-    ip += 3;
+    const mx_code_set_kind_t *op = (const void *)ip;
+    base[op->slot].bits = op->kind;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_I64_RR: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_add(base[op->a].i64, base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_I64_RI: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_add(base[op->a].i64, (int64_t)op->imm);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_I64_IR: {
-    base[ip[1]].i64 = mx_num_add((int64_t)ip[3], base[ip[2]].i64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_add((int64_t)op->imm, base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_I64_RR: {
-    base[ip[1]].i64 = mx_num_sub(base[ip[2]].i64, base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_sub(base[op->a].i64, base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_I64_RI: {
-    base[ip[1]].i64 = mx_num_sub(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_sub(base[op->a].i64, (int64_t)op->imm);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_I64_IR: {
-    base[ip[1]].i64 = mx_num_sub((int64_t)ip[3], base[ip[2]].i64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_sub((int64_t)op->imm, base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_I64_RR: {
-    base[ip[1]].i64 = mx_num_mul(base[ip[2]].i64, base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_mul(base[op->a].i64, base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_I64_RI: {
-    base[ip[1]].i64 = mx_num_mul(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_mul(base[op->a].i64, (int64_t)op->imm);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_I64_IR: {
-    base[ip[1]].i64 = mx_num_mul((int64_t)ip[3], base[ip[2]].i64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_mul((int64_t)op->imm, base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_I64_RR: {
-    int64_t d = base[ip[3]].i64;
+    const mx_code_rrr_rec_t *op = (const void *)ip;
+    int64_t d = base[op->b].i64;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to divide by zero");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_idiv(base[ip[2]].i64, d);
-    ip += 5;
+    base[op->out].i64 = mx_num_idiv(base[op->a].i64, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_I64_RI: {
-    int64_t d = (int64_t)ip[3];
+    const mx_code_rri_rec_t *op = (const void *)ip;
+    int64_t d = (int64_t)op->imm;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to divide by zero");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_idiv(base[ip[2]].i64, d);
-    ip += 5;
+    base[op->out].i64 = mx_num_idiv(base[op->a].i64, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_I64_IR: {
-    int64_t d = base[ip[2]].i64;
+    const mx_code_rri_rec_t *op = (const void *)ip;
+    int64_t d = base[op->a].i64;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to divide by zero");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_idiv((int64_t)ip[3], d);
-    ip += 5;
+    base[op->out].i64 = mx_num_idiv((int64_t)op->imm, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_I64_RR: {
-    int64_t d = base[ip[3]].i64;
+    const mx_code_rrr_rec_t *op = (const void *)ip;
+    int64_t d = base[op->b].i64;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to perform 'n%%0'");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_imod(base[ip[2]].i64, d);
-    ip += 5;
+    base[op->out].i64 = mx_num_imod(base[op->a].i64, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_I64_RI: {
-    int64_t d = (int64_t)ip[3];
+    const mx_code_rri_rec_t *op = (const void *)ip;
+    int64_t d = (int64_t)op->imm;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to perform 'n%%0'");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_imod(base[ip[2]].i64, d);
-    ip += 5;
+    base[op->out].i64 = mx_num_imod(base[op->a].i64, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_I64_IR: {
-    int64_t d = base[ip[2]].i64;
+    const mx_code_rri_rec_t *op = (const void *)ip;
+    int64_t d = base[op->a].i64;
     if (d == 0) {
         ferr = mx_error_raw(vm, "attempt to perform 'n%%0'");
-        frec = (const mx_resume_t *)ip[4];
+        frec = op->rec;
         goto fail;
     }
-    base[ip[1]].i64 = mx_num_imod((int64_t)ip[3], d);
-    ip += 5;
+    base[op->out].i64 = mx_num_imod((int64_t)op->imm, d);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BAND_I64_RR: {
-    base[ip[1]].i64 = base[ip[2]].i64 & base[ip[3]].i64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 & base[op->b].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BAND_I64_RI: {
-    base[ip[1]].i64 = base[ip[2]].i64 & (int64_t)ip[3];
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 & (int64_t)op->imm;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BAND_I64_IR: {
-    base[ip[1]].i64 = (int64_t)ip[3] & base[ip[2]].i64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = (int64_t)op->imm & base[op->a].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BOR_I64_RR: {
-    base[ip[1]].i64 = base[ip[2]].i64 | base[ip[3]].i64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 | base[op->b].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BOR_I64_RI: {
-    base[ip[1]].i64 = base[ip[2]].i64 | (int64_t)ip[3];
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 | (int64_t)op->imm;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BOR_I64_IR: {
-    base[ip[1]].i64 = (int64_t)ip[3] | base[ip[2]].i64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = (int64_t)op->imm | base[op->a].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BXOR_I64_RR: {
-    base[ip[1]].i64 = base[ip[2]].i64 ^ base[ip[3]].i64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 ^ base[op->b].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BXOR_I64_RI: {
-    base[ip[1]].i64 = base[ip[2]].i64 ^ (int64_t)ip[3];
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = base[op->a].i64 ^ (int64_t)op->imm;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BXOR_I64_IR: {
-    base[ip[1]].i64 = (int64_t)ip[3] ^ base[ip[2]].i64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = (int64_t)op->imm ^ base[op->a].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHL_I64_RR: {
-    base[ip[1]].i64 = mx_num_shl(base[ip[2]].i64, base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shl(base[op->a].i64, base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHL_I64_RI: {
-    base[ip[1]].i64 = mx_num_shl(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shl(base[op->a].i64, (int64_t)op->imm);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHL_I64_IR: {
-    base[ip[1]].i64 = mx_num_shl((int64_t)ip[3], base[ip[2]].i64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shl((int64_t)op->imm, base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHR_I64_RR: {
-    base[ip[1]].i64 = mx_num_shr(base[ip[2]].i64, base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shr(base[op->a].i64, base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHR_I64_RI: {
-    base[ip[1]].i64 = mx_num_shr(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shr(base[op->a].i64, (int64_t)op->imm);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SHR_I64_IR: {
-    base[ip[1]].i64 = mx_num_shr((int64_t)ip[3], base[ip[2]].i64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_shr((int64_t)op->imm, base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_F64_RR: {
-    base[ip[1]].f64 = base[ip[2]].f64 + base[ip[3]].f64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = base[op->a].f64 + base[op->b].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = base[ip[2]].f64 + imm.f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = base[op->a].f64 + imm.f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_ADD_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = imm.f64 + base[ip[2]].f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = imm.f64 + base[op->a].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_F64_RR: {
-    base[ip[1]].f64 = base[ip[2]].f64 - base[ip[3]].f64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = base[op->a].f64 - base[op->b].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = base[ip[2]].f64 - imm.f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = base[op->a].f64 - imm.f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_SUB_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = imm.f64 - base[ip[2]].f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = imm.f64 - base[op->a].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_F64_RR: {
-    base[ip[1]].f64 = base[ip[2]].f64 * base[ip[3]].f64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = base[op->a].f64 * base[op->b].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = base[ip[2]].f64 * imm.f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = base[op->a].f64 * imm.f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MUL_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = imm.f64 * base[ip[2]].f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = imm.f64 * base[op->a].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_DIV_F64_RR: {
-    base[ip[1]].f64 = base[ip[2]].f64 / base[ip[3]].f64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = base[op->a].f64 / base[op->b].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_DIV_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = base[ip[2]].f64 / imm.f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = base[op->a].f64 / imm.f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_DIV_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = imm.f64 / base[ip[2]].f64;
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = imm.f64 / base[op->a].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_F64_RR: {
-    base[ip[1]].f64 = floor(base[ip[2]].f64 / base[ip[3]].f64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = floor(base[op->a].f64 / base[op->b].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = floor(base[ip[2]].f64 / imm.f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = floor(base[op->a].f64 / imm.f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_IDIV_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = floor(imm.f64 / base[ip[2]].f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = floor(imm.f64 / base[op->a].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_F64_RR: {
-    base[ip[1]].f64 = mx_num_fmod(base[ip[2]].f64, base[ip[3]].f64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = mx_num_fmod(base[op->a].f64, base[op->b].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = mx_num_fmod(base[ip[2]].f64, imm.f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = mx_num_fmod(base[op->a].f64, imm.f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_MOD_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = mx_num_fmod(imm.f64, base[ip[2]].f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = mx_num_fmod(imm.f64, base[op->a].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_POW_F64_RR: {
-    base[ip[1]].f64 = pow(base[ip[2]].f64, base[ip[3]].f64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = pow(base[op->a].f64, base[op->b].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_POW_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = pow(base[ip[2]].f64, imm.f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = pow(base[op->a].f64, imm.f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_POW_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[3] };
-    base[ip[1]].f64 = pow(imm.f64, base[ip[2]].f64);
-    ip += 4;
+    const mx_code_rri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    base[op->out].f64 = pow(imm.f64, base[op->a].f64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_TO_F64: {
-    base[ip[1]].f64 = (double)base[ip[2]].i64;
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out].f64 = (double)base[op->a].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_DIV_INT_INT: {
-    base[ip[1]].f64 = (double)base[ip[2]].i64 / (double)base[ip[3]].i64;
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = (double)base[op->a].i64 / (double)base[op->b].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_POW_INT_INT: {
-    base[ip[1]].f64 = pow((double)base[ip[2]].i64, (double)base[ip[3]].i64);
-    ip += 4;
+    const mx_code_rrr_t *op = (const void *)ip;
+    base[op->out].f64 = pow((double)base[op->a].i64, (double)base[op->b].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_NEG_I64: {
-    base[ip[1]].i64 = mx_num_neg(base[ip[2]].i64);
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out].i64 = mx_num_neg(base[op->a].i64);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_NEG_F64: {
-    base[ip[1]].f64 = -base[ip[2]].f64;
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out].f64 = -base[op->a].f64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_BNOT_I64: {
-    base[ip[1]].i64 = ~base[ip[2]].i64;
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out].i64 = ~base[op->a].i64;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_LEN_STR: {
-    base[ip[1]].i64 = (int64_t)((mx_str_t *)mx_ref_obj(base[ip[2]].ref))->len;
-    ip += 3;
+    const mx_code_rr_t *op = (const void *)ip;
+    base[op->out].i64 = (int64_t)((mx_str_t *)mx_ref_obj(base[op->a].ref))->len;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_LEN_TABLE: {
-    mx_obj_table_t *tbl = mx_ref_obj(base[ip[2]].ref);
+    const mx_code_rr_rec_t *op = (const void *)ip;
+    mx_obj_table_t *tbl = mx_ref_obj(base[op->a].ref);
     if (tbl->is_plain && tbl->meta == NULL) {
-        base[ip[1]].i64 = (int64_t)tbl->len;
-        ip += 4;
+        base[op->out].i64 = (int64_t)tbl->len;
+        ip += sizeof(*op);
         MX_DISPATCH();
     }
-    crec = (const mx_resume_t *)ip[3];
+    crec = op->rec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     *(mx_obj_t *)(base + rb->frame + 4) = mx_obj_of_table(tbl);
@@ -1062,39 +1125,41 @@ L_LEN_TABLE: {
     goto meta;
 }
 L_TOSTR_I64: {
-    mx_run_op_tostr_i64(vm, base, ip);
-    ip += 3;
+    mx_run_op_tostr_i64(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_rr_t);
     MX_DISPATCH();
 }
 L_TOSTR_F64: {
-    mx_run_op_tostr_f64(vm, base, ip);
-    ip += 3;
+    mx_run_op_tostr_f64(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_rr_t);
     MX_DISPATCH();
 }
 L_CONCAT: {
-    mx_run_op_concat(vm, base, ip);
-    ip += 4;
+    mx_run_op_concat(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_rrr_t);
     MX_DISPATCH();
 }
 L_CONCAT_SI: {
-    mx_run_op_concat_si(vm, base, ip);
-    ip += 4;
+    mx_run_op_concat_si(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_rrr_t);
     MX_DISPATCH();
 }
 L_CONCAT_IS: {
-    mx_run_op_concat_is(vm, base, ip);
-    ip += 4;
+    mx_run_op_concat_is(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_rrr_t);
     MX_DISPATCH();
 }
 L_TABLE_NEW: {
-    mx_run_op_table_new(vm, base, ip);
-    ip += 3;
+    mx_run_op_table_new(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_table_new_t);
     MX_DISPATCH();
 }
 L_TABLE_SET: {
-    mx_obj_t t = mx_run_arg(ip + 1, base);
-    mx_obj_t k = mx_run_arg(ip + 3, base);
-    mx_obj_t v = mx_run_arg(ip + 5, base);
+    mx_code_table_set_t *op = (void *)ip;
+    mx_obj_t t = mx_run_arg(&op->t, base);
+    mx_obj_t k = mx_run_arg(&op->k, base);
+    mx_obj_t v = mx_run_arg(&op->v, base);
+    ip += sizeof(*op);
     if (t.kind == vm->kinds.table) {
         mx_obj_table_t *tbl = mx_obj_get_table(t);
         if (tbl->meta == NULL && k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL) {
@@ -1102,7 +1167,6 @@ L_TABLE_SET: {
             if (at < (uint64_t)tbl->array_len && tbl->array[at].kind != MX_KIND_NIL) {
                 mx_gc_write_barrier_slot(vm, tbl, v);
                 tbl->array[at] = v;
-                ip += 13;
                 MX_DISPATCH();
             } else if (at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
                 mx_gc_write_barrier_slot(vm, tbl, v);
@@ -1111,7 +1175,6 @@ L_TABLE_SET: {
                 if (tbl->len == (uint32_t)at) {
                     tbl->len = tbl->array_len;
                 }
-                ip += 13;
                 MX_DISPATCH();
             }
         }
@@ -1119,145 +1182,151 @@ L_TABLE_SET: {
     st = t;
     sk = k;
     sv = v;
-    sdesc = &ip[7];
-    ip += 13;
+    sdesc = &op->desc;
     goto set;
 }
 L_TABLE_SET_IK: {
-    gk = (int64_t)ip[2];
+    mx_code_table_set_ik_t *op = (void *)ip;
+    st = mx_obj_of_table(mx_ref_obj(base[op->t].ref));
+    gk = op->k;
+    sv = mx_run_arg(&op->v, base);
+    sdesc = &op->desc;
+    ip += sizeof(*op);
     goto table_set_int;
 }
 L_TABLE_SET_IR: {
-    gk = base[ip[2]].i64;
+    mx_code_table_set_ir_t *op = (void *)ip;
+    st = mx_obj_of_table(mx_ref_obj(base[op->t].ref));
+    gk = base[op->k].i64;
+    sv = mx_run_arg(&op->v, base);
+    sdesc = &op->desc;
+    ip += sizeof(*op);
 }
 table_set_int: {
-    mx_obj_table_t *tbl = mx_ref_obj(base[ip[1]].ref);
-    mx_obj_t v = mx_run_arg(ip + 3, base);
-    if (tbl->meta == NULL && v.kind != MX_KIND_NIL) {
+    mx_obj_table_t *tbl = mx_obj_get_table(st);
+    if (tbl->meta == NULL && sv.kind != MX_KIND_NIL) {
         uint64_t at = (uint64_t)gk - 1;
         if (at < (uint64_t)tbl->array_len && tbl->array[at].kind != MX_KIND_NIL) {
-            mx_gc_write_barrier_slot(vm, tbl, v);
-            tbl->array[at] = v;
-            ip += 11;
+            mx_gc_write_barrier_slot(vm, tbl, sv);
+            tbl->array[at] = sv;
             MX_DISPATCH();
         } else if (at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
-            mx_gc_write_barrier_slot(vm, tbl, v);
-            tbl->array[at] = v;
+            mx_gc_write_barrier_slot(vm, tbl, sv);
+            tbl->array[at] = sv;
             tbl->array_len += 1;
             if (tbl->len == (uint32_t)at) {
                 tbl->len = tbl->array_len;
             }
-            ip += 11;
             MX_DISPATCH();
         }
     }
-    st = mx_obj_of_table(tbl);
     sk = mx_obj_of_int(gk);
-    sv = v;
-    sdesc = &ip[5];
-    ip += 11;
     goto set;
 }
 L_TABLE_SET_SK: {
-    mx_obj_table_t *tbl = mx_ref_obj(base[ip[1]].ref);
-    mx_obj_t v = mx_run_arg(ip + 3, base);
-    size_t at = (size_t)ip[6];
+    mx_code_table_set_sk_t *op = (void *)ip;
+    mx_obj_table_t *tbl = mx_ref_obj(base[op->t].ref);
+    mx_obj_t v = mx_run_arg(&op->v, base);
+    size_t at = op->desc.slot;
+    ip += sizeof(*op);
     if (tbl->is_plain && v.kind != MX_KIND_NIL && tbl->entries != NULL && at < mx_table_hash_cap(tbl)) {
         mx_table_entry_t *e = &tbl->entries[at];
-        if (e->key_kind == MX_KIND_STRING && e->key.bits == ip[2] && e->val_kind != MX_KIND_NIL) {
+        if (e->key_kind == MX_KIND_STRING && e->key.bits == op->key && e->val_kind != MX_KIND_NIL) {
             mx_gc_write_barrier_slot(vm, tbl, v);
             mx_table_entry_set_val(e, v);
-            ip += 11;
             MX_DISPATCH();
         }
         size_t cap = mx_table_hash_cap(tbl);
-        uint32_t hash = ((mx_str_t *)(uintptr_t)ip[2])->hash;
+        uint32_t hash = ((mx_str_t *)(uintptr_t)op->key)->hash;
         bool is_room = (tbl->used + 1) * MX_TABLE_LOAD_DEN <= cap * MX_TABLE_LOAD_NUM || cap <= MX_TABLE_HASH_MIN_CAP;
         if (e->key_kind == MX_KIND_NIL && tbl->meta == NULL && hash != 0 && (hash & (cap - 1)) == at && is_room) {
             mx_gc_write_barrier(vm, tbl, v);
             tbl->used += 1;
-            mx_table_entry_set_key(e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[2] }), hash);
+            mx_table_entry_set_key(e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
             mx_table_entry_set_val(e, v);
-            ip += 11;
             MX_DISPATCH();
         }
     }
     st = mx_obj_of_table(tbl);
-    sk = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[2] });
+    sk = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key });
     sv = v;
-    sdesc = &ip[5];
-    ip += 11;
+    sdesc = &op->desc;
     goto set;
 }
 L_TABLE_INIT: {
-    mx_run_op_table_init(vm, base, ip);
-    ip += 6;
+    mx_run_op_table_init(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_table_init_t);
     MX_DISPATCH();
 }
 L_TABLE_INIT_IK: {
-    mx_run_op_table_init_ik(vm, base, ip);
-    ip += 6;
+    mx_run_op_table_init_ik(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_table_init_ik_t);
     MX_DISPATCH();
 }
 L_TABLE_INIT_SK: {
-    mx_run_op_table_init_sk(vm, base, ip);
-    ip += 6;
+    mx_run_op_table_init_sk(vm, base, (void *)ip);
+    ip += sizeof(mx_code_table_init_sk_t);
     MX_DISPATCH();
 }
 L_CLOSURE: {
-    uint32_t n = mx_run_op_closure(vm, base, ip);
-    ip += 4 + n;
+    uint32_t n = mx_run_op_closure(vm, base, (const void *)ip);
+    ip += sizeof(mx_code_closure_t) + n * sizeof(mx_kind_t);
     MX_DISPATCH();
 }
 L_VARARGS: {
-    mx_run_op_varargs(vm, base, ip, rb->frame);
-    ip += 3;
+    mx_run_op_varargs(vm, base, (const void *)ip, rb->frame);
+    ip += sizeof(mx_code_varargs_t);
     MX_DISPATCH();
 }
 L_UNPACK: {
-    if (!mx_run_op_unpack(vm, base, ip)) {
+    const mx_code_unpack_t *op = (const void *)ip;
+    if (!mx_run_op_unpack(vm, base, op)) {
         ferr = mx_error_raw(vm, "vararg table has no proper 'n'");
-        frec = (const mx_resume_t *)ip[2];
+        frec = op->rec;
         goto fail;
     }
-    ip += 4;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_UPVAL_SET: {
+    const mx_code_upval_set_t *op = (const void *)ip;
     mx_obj_closure_t *cl = mx_ref_obj(base[0].ref);
-    mx_upval_set(vm, cl->upvals[ip[1]], mx_run_arg(ip + 2, base));
-    ip += 4;
+    mx_upval_set(vm, cl->upvals[op->index], mx_run_arg(&op->v, base));
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_UPVAL_GUARD: {
+    const mx_code_upval_guard_t *op = (const void *)ip;
     mx_obj_closure_t *cl = mx_ref_obj(base[0].ref);
-    mx_obj_t v = mx_upval_get(cl->upvals[ip[2]]);
-    if ((uintptr_t)v.kind == ip[3]) {
-        base[ip[1]] = v.val;
-        ip += 5;
+    mx_obj_t v = mx_upval_get(cl->upvals[op->index]);
+    if (v.kind == op->kind) {
+        base[op->out] = v.val;
+        ip += sizeof(*op);
         MX_DISPATCH();
     }
-    mx_ir_func_note_upval(rb->block->func, (uint32_t)ip[2], v.kind);
+    mx_ir_func_note_upval(rb->block->func, op->index, v.kind);
     small[0] = v;
-    drec = (const mx_resume_t *)ip[4];
+    drec = op->rec;
     rvals = small;
     rn = 1;
     dresumed = false;
     goto deliver;
 }
 L_CLOSE: {
-    mx_thread_close_upvals(vm, vm->thread, (uint32_t)(base - vm->thread->slots) + (uint32_t)ip[1]);
-    ip += 2;
+    const mx_code_close_t *op = (const void *)ip;
+    mx_thread_close_upvals(vm, vm->thread, (uint32_t)(base - vm->thread->slots) + op->from);
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_HOOK: {
-    const mx_resume_t *rec = (const mx_resume_t *)ip[1];
+    const mx_code_hook_t *op = (const void *)ip;
+    const mx_resume_t *rec = op->rec;
     if (!vm->is_hooked) {
         rb = mx_version_at(vm, rec, NULL, 0, false);
         ip = rb->code;
         MX_DISPATCH();
     } else if (vm->hooks.debug == NULL) {
-        ip += 3;
+        ip += sizeof(*op);
         MX_DISPATCH();
     }
     mx_thread_t *th = vm->thread;
@@ -1269,7 +1338,7 @@ L_HOOK: {
     th->frame = w;
     th->top = w + 2;
     mx_vm_rets_push(vm);
-    mx_obj_t err = vm->hooks.debug(vm, th, rec, (uint32_t)ip[2]);
+    mx_obj_t err = vm->hooks.debug(vm, th, rec, op->event);
     mx_vm_rets_pop(vm);
     base = th->slots + boff;
     if (mx_obj_is_error(err)) {
@@ -1281,119 +1350,147 @@ L_HOOK: {
     if (cur != rec || !vm->is_hooked || mx_run_cells_stale(rec, base)) {
         rb = mx_version_at(vm, cur, NULL, 0, true);
         ip = rb->code;
-        if (ip[0] == (uintptr_t)labels[MX_HOP_ENTRY]) {
-            ip += MX_JIT_ENTRY_WORDS;
+        if (mx_code_hop(ip) == labels[MX_HOP_ENTRY]) {
+            ip += sizeof(mx_code_entry_t);
         }
-        if (ip[0] == (uintptr_t)labels[MX_HOP_HOOK]) {
-            ip += 3;
+        if (mx_code_hop(ip) == labels[MX_HOP_HOOK]) {
+            ip += sizeof(mx_code_hook_t);
         }
         MX_DISPATCH();
     }
-    ip += 3;
+    ip += sizeof(*op);
     MX_DISPATCH();
 }
 L_GOTO: {
-    mx_version_t *target = mx_version_edge(vm, rb->out, rb->nout, (mx_ir_block_t *)ip[1]);
-    ip[2] = (uintptr_t)target->code;
-    ip[0] = (uintptr_t)labels[MX_HOP_GOTO_HOT];
+    mx_code_goto_t *op = (void *)ip;
+    mx_version_t *target = mx_version_edge(vm, rb->out, rb->nout, op->edge.block);
+    op->edge.code = target->code;
+    op->hop = labels[MX_HOP_GOTO_HOT];
     rb = target;
     ip = target->code;
     goto next;
 }
 L_GOTO_HOT: {
-    MX_ENTER(ip[2]);
+    MX_ENTER(((const mx_code_goto_t *)(const void *)ip)->edge.code);
 }
 L_BR_BOOL: {
-    MX_BRANCH(base[ip[5]].bits != 0);
+    const mx_code_br_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].bits != 0);
 }
 L_BR_LT_I64_RR: {
-    MX_BRANCH(base[ip[5]].i64 < base[ip[6]].i64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 < base[op->b].i64);
 }
 L_BR_LT_I64_RI: {
-    MX_BRANCH(base[ip[5]].i64 < (int64_t)ip[6]);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 < (int64_t)op->imm);
 }
 L_BR_LT_I64_IR: {
-    MX_BRANCH((int64_t)ip[6] < base[ip[5]].i64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH((int64_t)op->imm < base[op->a].i64);
 }
 L_BR_LE_I64_RR: {
-    MX_BRANCH(base[ip[5]].i64 <= base[ip[6]].i64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 <= base[op->b].i64);
 }
 L_BR_LE_I64_RI: {
-    MX_BRANCH(base[ip[5]].i64 <= (int64_t)ip[6]);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 <= (int64_t)op->imm);
 }
 L_BR_LE_I64_IR: {
-    MX_BRANCH((int64_t)ip[6] <= base[ip[5]].i64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH((int64_t)op->imm <= base[op->a].i64);
 }
 L_BR_EQ_I64_RR: {
-    MX_BRANCH(base[ip[5]].i64 == base[ip[6]].i64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 == base[op->b].i64);
 }
 L_BR_EQ_I64_RI: {
-    MX_BRANCH(base[ip[5]].i64 == (int64_t)ip[6]);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 == (int64_t)op->imm);
 }
 L_BR_EQ_I64_IR: {
-    MX_BRANCH((int64_t)ip[6] == base[ip[5]].i64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH((int64_t)op->imm == base[op->a].i64);
 }
 L_BR_LT_F64_RR: {
-    MX_BRANCH(base[ip[5]].f64 < base[ip[6]].f64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].f64 < base[op->b].f64);
 }
 L_BR_LT_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(base[ip[5]].f64 < imm.f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(base[op->a].f64 < imm.f64);
 }
 L_BR_LT_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(imm.f64 < base[ip[5]].f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(imm.f64 < base[op->a].f64);
 }
 L_BR_LE_F64_RR: {
-    MX_BRANCH(base[ip[5]].f64 <= base[ip[6]].f64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].f64 <= base[op->b].f64);
 }
 L_BR_LE_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(base[ip[5]].f64 <= imm.f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(base[op->a].f64 <= imm.f64);
 }
 L_BR_LE_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(imm.f64 <= base[ip[5]].f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(imm.f64 <= base[op->a].f64);
 }
 L_BR_EQ_F64_RR: {
-    MX_BRANCH(base[ip[5]].f64 == base[ip[6]].f64);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].f64 == base[op->b].f64);
 }
 L_BR_EQ_F64_RI: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(base[ip[5]].f64 == imm.f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(base[op->a].f64 == imm.f64);
 }
 L_BR_EQ_F64_IR: {
-    mx_val_t imm = (mx_val_t) { .bits = ip[6] };
-    MX_BRANCH(imm.f64 == base[ip[5]].f64);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    mx_val_t imm = (mx_val_t) { .bits = op->imm };
+    MX_BRANCH(imm.f64 == base[op->a].f64);
 }
 L_BR_LT_INT_F64: {
-    MX_BRANCH(mx_obj_int_lt_float(base[ip[5]].i64, base[ip[6]].f64));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(mx_obj_int_lt_float(base[op->a].i64, base[op->b].f64));
 }
 L_BR_LE_INT_F64: {
-    MX_BRANCH(mx_obj_int_le_float(base[ip[5]].i64, base[ip[6]].f64));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(mx_obj_int_le_float(base[op->a].i64, base[op->b].f64));
 }
 L_BR_EQ_INT_F64: {
-    MX_BRANCH(mx_obj_int_eq_float(base[ip[5]].i64, base[ip[6]].f64));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(mx_obj_int_eq_float(base[op->a].i64, base[op->b].f64));
 }
 L_BR_LT_F64_INT: {
-    MX_BRANCH(mx_obj_float_lt_int(base[ip[5]].f64, base[ip[6]].i64));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(mx_obj_float_lt_int(base[op->a].f64, base[op->b].i64));
 }
 L_BR_LE_F64_INT: {
-    MX_BRANCH(mx_obj_float_le_int(base[ip[5]].f64, base[ip[6]].i64));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(mx_obj_float_le_int(base[op->a].f64, base[op->b].i64));
 }
 L_BR_LT_STR: {
-    mx_str_t *x = mx_str_flat(mx_ref_obj(base[ip[5]].ref));
-    mx_str_t *y = mx_str_flat(mx_ref_obj(base[ip[6]].ref));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    mx_str_t *x = mx_str_flat(mx_ref_obj(base[op->a].ref));
+    mx_str_t *y = mx_str_flat(mx_ref_obj(base[op->b].ref));
     MX_BRANCH(mx_obj_str_cmp(x, y) < 0);
 }
 L_BR_LE_STR: {
-    mx_str_t *x = mx_str_flat(mx_ref_obj(base[ip[5]].ref));
-    mx_str_t *y = mx_str_flat(mx_ref_obj(base[ip[6]].ref));
+    const mx_code_br_rr_t *op = (const void *)ip;
+    mx_str_t *x = mx_str_flat(mx_ref_obj(base[op->a].ref));
+    mx_str_t *y = mx_str_flat(mx_ref_obj(base[op->b].ref));
     MX_BRANCH(mx_obj_str_cmp(x, y) <= 0);
 }
 L_BR_EQ_STR: {
-    mx_str_t *x = mx_ref_obj(base[ip[5]].ref);
-    mx_str_t *y = mx_ref_obj(base[ip[6]].ref);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    mx_str_t *x = mx_ref_obj(base[op->a].ref);
+    mx_str_t *y = mx_ref_obj(base[op->b].ref);
     bool is_eq;
     if (x == y) {
         is_eq = true;
@@ -1407,55 +1504,69 @@ L_BR_EQ_STR: {
     MX_BRANCH(is_eq);
 }
 L_BR_EQ_RAW: {
-    MX_BRANCH(base[ip[5]].bits == base[ip[6]].bits);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].bits == base[op->b].bits);
 }
 L_ADD_I64_RI_BR_LT_RR: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 < base[ip[6]].i64);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 < base[op->b].i64);
 }
 L_ADD_I64_RI_BR_LT_RI: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 < (int64_t)ip[6]);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 < (int64_t)op->imm);
 }
 L_ADD_I64_RI_BR_LE_RR: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 <= base[ip[6]].i64);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 <= base[op->b].i64);
 }
 L_ADD_I64_RI_BR_LE_RI: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 <= (int64_t)ip[6]);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 <= (int64_t)op->imm);
 }
 L_ADD_I64_RI_BR_EQ_RR: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 == base[ip[6]].i64);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_rr_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 == base[op->b].i64);
 }
 L_ADD_I64_RI_BR_EQ_RI: {
-    base[ip[1]].i64 = mx_num_add(base[ip[2]].i64, (int64_t)ip[3]);
-    ip += 4;
-    MX_BRANCH(base[ip[5]].i64 == (int64_t)ip[6]);
+    const mx_code_rri_t *add = (const void *)ip;
+    base[add->out].i64 = mx_num_add(base[add->a].i64, (int64_t)add->imm);
+    ip += sizeof(*add);
+    const mx_code_br_ri_t *op = (const void *)ip;
+    MX_BRANCH(base[op->a].i64 == (int64_t)op->imm);
 }
 L_TABLE_GET: {
-    mx_obj_t t = mx_run_arg(ip + 2, base);
-    mx_obj_t k = mx_run_arg(ip + 4, base);
+    const mx_code_get_t *op = (const void *)ip;
+    mx_obj_t t = mx_run_arg(&op->t, base);
+    mx_obj_t k = mx_run_arg(&op->k, base);
     if (t.kind == vm->kinds.table) {
         mx_obj_table_t *tbl = mx_obj_get_table(t);
         if (tbl->is_plain) {
             mx_obj_t v = mx_table_get_inline(tbl, k);
             if (!mx_obj_is_nil(v) || tbl->meta == NULL) {
-                MX_DELIVER1((const mx_resume_t *)ip[6], v, NULL);
+                MX_DELIVER1(op->rec, v, NULL);
             }
         }
     }
     mx_run_found_t got = mx_run_get(vm, t, k);
     if (got.is_found) {
-        MX_DELIVER1((const mx_resume_t *)ip[6], got.value, NULL);
+        MX_DELIVER1(op->rec, got.value, NULL);
     }
-    crec = (const mx_resume_t *)ip[6];
+    crec = op->rec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
@@ -1466,12 +1577,13 @@ L_TABLE_GET: {
     goto meta;
 }
 L_TABLE_GET_SK: {
-    mx_obj_table_t *tbl = mx_ref_obj(base[ip[2]].ref);
-    mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[3] });
+    mx_code_get_sk_t *op = (void *)ip;
+    mx_obj_table_t *tbl = mx_ref_obj(base[op->t].ref);
+    mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key });
     if (tbl->is_plain) {
         mx_obj_t v;
-        size_t at = (size_t)ip[5];
-        if (tbl->entries != NULL && at < mx_table_hash_cap(tbl) && tbl->entries[at].key_kind == MX_KIND_STRING && tbl->entries[at].key.bits == ip[3]) {
+        size_t at = op->slot;
+        if (tbl->entries != NULL && at < mx_table_hash_cap(tbl) && tbl->entries[at].key_kind == MX_KIND_STRING && tbl->entries[at].key.bits == op->key) {
             MX_STAT(sk_hit);
             v = mx_table_entry_val(&tbl->entries[at]);
         } else {
@@ -1479,25 +1591,25 @@ L_TABLE_GET_SK: {
             mx_table_slot_t got = mx_table_get_string_slot(tbl, key);
             v = got.value;
             if (got.slot >= 0) {
-                ip[5] = (uintptr_t)got.slot;
+                op->slot = (uint32_t)got.slot;
             }
         }
         if (!mx_obj_is_nil(v) || tbl->meta == NULL) {
-            if ((uintptr_t)v.kind == ip[6]) {
-                base[ip[1]] = v.val;
-                MX_JUMP(ip[7]);
+            if (v.kind == op->hot.kind) {
+                base[op->out] = v.val;
+                MX_JUMP(op->hot.code);
             }
-            MX_DELIVER1((const mx_resume_t *)ip[4], v, ip + 6);
+            MX_DELIVER1(op->rec, v, &op->hot);
         }
         mx_obj_t handler = vm->kinds.ptr[tbl->head.kind].ops[MX_OP_GET];
         if (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == vm->meta_get.fn) {
             mx_run_found_t got = mx_run_index_chain(vm, tbl, key);
             if (got.is_found) {
-                MX_DELIVER1((const mx_resume_t *)ip[4], got.value, NULL);
+                MX_DELIVER1(op->rec, got.value, NULL);
             }
         }
     }
-    crec = (const mx_resume_t *)ip[4];
+    crec = op->rec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
@@ -1508,32 +1620,42 @@ L_TABLE_GET_SK: {
     goto meta;
 }
 L_TABLE_GET_IK: {
-    gk = (int64_t)ip[3];
+    mx_code_get_ik_t *op = (void *)ip;
+    gk = op->k;
+    gt = op->t;
+    gout = op->out;
+    grec = op->rec;
+    ghot = &op->hot;
     goto table_get_int;
 }
 L_TABLE_GET_IR: {
-    gk = base[ip[3]].i64;
+    mx_code_get_ir_t *op = (void *)ip;
+    gk = base[op->k].i64;
+    gt = op->t;
+    gout = op->out;
+    grec = op->rec;
+    ghot = &op->hot;
 }
 table_get_int: {
-    mx_obj_table_t *tbl = mx_ref_obj(base[ip[2]].ref);
+    mx_obj_table_t *tbl = mx_ref_obj(base[gt].ref);
     int64_t k = gk;
     if (tbl->is_plain && (uint64_t)k - 1 < (uint64_t)tbl->array_len) {
         mx_obj_t v = tbl->array[k - 1];
         if (!mx_obj_is_nil(v) || tbl->meta == NULL) {
-            if ((uintptr_t)v.kind == ip[5]) {
-                base[ip[1]] = v.val;
-                MX_JUMP(ip[6]);
+            if (v.kind == ghot->kind) {
+                base[gout] = v.val;
+                MX_JUMP(ghot->code);
             }
-            MX_DELIVER1((const mx_resume_t *)ip[4], v, ip + 5);
+            MX_DELIVER1(grec, v, ghot);
         }
     }
     mx_obj_t t = mx_obj_of_table(tbl);
     mx_obj_t key = mx_obj_of_int(k);
     mx_run_found_t got = mx_run_get(vm, t, key);
     if (got.is_found) {
-        MX_DELIVER1((const mx_resume_t *)ip[4], got.value, NULL);
+        MX_DELIVER1(grec, got.value, NULL);
     }
-    crec = (const mx_resume_t *)ip[4];
+    crec = grec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
@@ -1544,31 +1666,32 @@ table_get_int: {
     goto meta;
 }
 L_METHOD_GET_SK: {
-    mx_obj_t t = mx_obj_of_raw((mx_kind_t)ip[6], base[ip[2]]);
-    mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = ip[3] });
+    mx_code_method_get_t *op = (void *)ip;
+    mx_obj_t t = mx_obj_of_raw(op->kind, base[op->t]);
+    mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key });
     mx_obj_t methods = vm->kinds.ptr[t.kind].get_methods;
     if (mx_obj_is_table(methods)) {
         mx_obj_table_t *tbl = mx_obj_get_table(methods);
-        size_t at = (size_t)ip[5];
-        if (tbl->entries != NULL && at < mx_table_hash_cap(tbl) && tbl->entries[at].key_kind == MX_KIND_STRING && tbl->entries[at].key.bits == ip[3]) {
+        size_t at = op->slot;
+        if (tbl->entries != NULL && at < mx_table_hash_cap(tbl) && tbl->entries[at].key_kind == MX_KIND_STRING && tbl->entries[at].key.bits == op->key) {
             mx_obj_t v = mx_table_entry_val(&tbl->entries[at]);
-            if ((uintptr_t)v.kind == ip[7]) {
-                base[ip[1]] = v.val;
-                MX_JUMP(ip[8]);
+            if (v.kind == op->hot.kind) {
+                base[op->out] = v.val;
+                MX_JUMP(op->hot.code);
             }
-            MX_DELIVER1((const mx_resume_t *)ip[4], v, ip + 7);
+            MX_DELIVER1(op->rec, v, &op->hot);
         }
         mx_table_slot_t got = mx_table_get_string_slot(tbl, key);
         if (got.slot >= 0) {
-            ip[5] = (uintptr_t)got.slot;
+            op->slot = (uint32_t)got.slot;
         }
-        MX_DELIVER1((const mx_resume_t *)ip[4], got.value, NULL);
+        MX_DELIVER1(op->rec, got.value, NULL);
     }
     mx_run_found_t got = mx_run_get(vm, t, key);
     if (got.is_found) {
-        MX_DELIVER1((const mx_resume_t *)ip[4], got.value, NULL);
+        MX_DELIVER1(op->rec, got.value, NULL);
     }
-    crec = (const mx_resume_t *)ip[4];
+    crec = op->rec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
@@ -1579,63 +1702,67 @@ L_METHOD_GET_SK: {
     goto meta;
 }
 L_UPVAL_GET: {
+    mx_code_upval_get_t *op = (void *)ip;
     mx_obj_closure_t *cl = mx_ref_obj(base[0].ref);
-    mx_obj_t v = mx_upval_get(cl->upvals[ip[2]]);
-    if (ip[4] != 0) {
-        mx_ir_note_seen((mx_kind_t *)ip[4], v.kind);
+    mx_obj_t v = mx_upval_get(cl->upvals[op->index]);
+    if (op->seen != NULL) {
+        mx_ir_note_seen(op->seen, v.kind);
     }
-    if ((uintptr_t)v.kind == ip[5]) {
-        base[ip[1]] = v.val;
-        MX_JUMP(ip[6]);
+    if (v.kind == op->hot.kind) {
+        base[op->out] = v.val;
+        MX_JUMP(op->hot.code);
     }
-    MX_DELIVER1((const mx_resume_t *)ip[3], v, ip + 5);
+    MX_DELIVER1(op->rec, v, &op->hot);
 }
 L_CELL: {
-    const mx_resume_t *rec = (const mx_resume_t *)ip[3];
-    mx_kind_t kind = (mx_kind_t)base[ip[2]].bits;
-    uintptr_t key = (uintptr_t)kind | mx_run_key_flags(vm, false);
-    uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+    const mx_code_cell_t *op = (const void *)ip;
+    const mx_resume_t *rec = op->rec;
+    mx_kind_t kind = (mx_kind_t)base[op->slot].bits;
+    uint64_t key = (uint64_t)kind | mx_run_key_flags(vm, false);
+    uint8_t *code = mx_run_cache_find(&rec->cache, key);
     if (code != NULL) {
         ip = code;
-        rb = (mx_version_t *)ip[-1];
+        rb = mx_code_version(ip);
         MX_DISPATCH();
     }
     rb = mx_version_at(vm, rec, &kind, 1, false);
-    mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)rb->code);
+    mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, rb->code);
     ip = rb->code;
     MX_DISPATCH();
 }
 L_META_OP: {
-    crec = (const mx_resume_t *)ip[3];
-    cn = (uint32_t)ip[2];
-    mop = (mx_op_t)ip[1];
+    const mx_code_meta_op_t *op = (const void *)ip;
+    crec = op->rec;
+    cn = op->nargs;
+    mop = op->op;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
-    args[0] = mx_run_arg(ip + 4, base);
+    args[0] = mx_run_arg(&op->args[0], base);
     if (cn == 2) {
-        args[1] = mx_run_arg(ip + 6, base);
+        args[1] = mx_run_arg(&op->args[1], base);
     } else {
         args[1] = args[0];
     }
     goto meta;
 }
 L_META_CMP: {
-    mx_obj_t a = mx_run_arg(ip + 3, base);
-    mx_obj_t b = mx_run_arg(ip + 5, base);
-    mop = (mx_op_t)ip[1];
+    const mx_code_meta_cmp_t *op = (const void *)ip;
+    mx_obj_t a = mx_run_arg(&op->a, base);
+    mx_obj_t b = mx_run_arg(&op->b, base);
+    mop = op->op;
     if (mop == MX_OP_EQ) {
         mx_run_eq_t eq = mx_run_eq_raw(vm, a, b);
         if (eq.is_known) {
             small[0] = mx_obj_of_boolean(eq.is_eq);
-            drec = (const mx_resume_t *)ip[2];
+            drec = op->rec;
             rvals = small;
             rn = 1;
             dresumed = false;
             goto deliver;
         }
     }
-    crec = (const mx_resume_t *)ip[2];
+    crec = op->rec;
     base = mx_run_reserve(vm, base, rb->frame + 8 + MX_RUN_SLACK);
     cw = (uint32_t)(base - vm->thread->slots) + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
@@ -1646,63 +1773,64 @@ L_META_CMP: {
 }
 L_CALL_LUA: {
     MX_STAT(call_lua);
-    mx_obj_t fn = mx_obj_of_raw(MX_KIND_CLOSURE, base[ip[1]]);
+    mx_code_call_lua_t *op = (void *)ip;
+    mx_obj_t fn = mx_obj_of_raw(MX_KIND_CLOSURE, base[op->fn]);
     mx_ir_block_t *block = mx_obj_get_closure(fn)->block;
-    uint32_t n = (uint32_t)ip[2];
-    bool is_spread = ip[3] != 0;
-    const mx_resume_t *rec = (const mx_resume_t *)ip[4];
-    mx_resume_cache_t *cache = (mx_resume_cache_t *)(ip + 5);
-    const uintptr_t *argp = ip + 5 + MX_RESUME_CACHE_WORDS;
+    uint32_t n = op->n;
+    bool is_spread = op->is_spread;
+    const mx_resume_t *rec = op->rec;
+    mx_resume_cache_t *cache = &op->cache;
+    const mx_code_arg_t *argp = op->args;
     uint32_t total;
     if (is_spread) {
         total = n + vm->rets.len;
     } else {
         total = n;
     }
-    uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
-    uintptr_t ckey;
+    uint64_t key = (uint64_t)(uintptr_t)block | (uint64_t)vm->is_hooked;
+    uint64_t ckey;
     bool is_rest_ok = block->func->nparams <= n + 4;
     if (!is_spread) {
         ckey = key;
     } else if (block->func->is_vararg && is_rest_ok) {
         ckey = key | (MX_JIT_KEY_REST << 48);
     } else if (total == n + 1) {
-        ckey = key | (((uintptr_t)vm->rets.vals[0].kind + 1) << 48);
+        ckey = key | (((uint64_t)vm->rets.vals[0].kind + 1) << 48);
     } else if (is_rest_ok) {
         ckey = key | (MX_JIT_KEY_REST << 48);
     } else {
         ckey = 0;
     }
-    uintptr_t *found;
+    uint8_t *found;
     if (cache->key == ckey && ckey != 0) {
-        found = (uintptr_t *)cache->code;
+        found = cache->code;
     } else if (ckey != 0) {
         found = mx_run_cache_find(cache, ckey);
     } else {
         found = NULL;
     }
-    uintptr_t *cached;
+    uint8_t *cached;
     if (found != NULL && (ckey >> 48) == MX_JIT_KEY_REST && !mx_run_rest_fits(found, n, &vm->rets)) {
         cached = NULL;
     } else {
         cached = found;
     }
-    uintptr_t *code;
+    uint8_t *code;
     if (cached != NULL) {
         code = cached;
     } else {
         for (uint32_t i = 0; i < n; i++) {
-            kinds[i] = (mx_kind_t)(argp[2 * i + 1] >> 1);
+            kinds[i] = (mx_kind_t)(argp[i].tag >> 1);
         }
         for (uint32_t i = n; i < total && i < block->func->nparams; i++) {
             kinds[i] = vm->rets.vals[i - n].kind;
         }
         code = mx_version_args(vm, block, kinds, total)->code;
         if (ckey != 0) {
-            mx_run_cache_put(vm, cache, ckey, (uintptr_t)code);
+            mx_run_cache_put(vm, cache, ckey, code);
         }
     }
-    mx_version_t *crb = (mx_version_t *)code[-1];
+    mx_version_t *crb = mx_code_version(code);
     uint32_t frame = crb->frame;
     uint32_t above = rb->frame + 2 + frame + 2 + 2 * total + MX_RUN_SLACK;
     if ((uint32_t)(base - vm->thread->slots) + above > vm->thread->limit) {
@@ -1718,7 +1846,7 @@ L_CALL_LUA: {
     uint32_t np = crb->nparams;
     if (total == np && !crb->is_vararg) {
         for (uint32_t i = 0; i < n; i++) {
-            callee[i + 1] = mx_run_arg(argp + 2 * i, base).val;
+            callee[i + 1] = mx_run_arg(&argp[i], base).val;
         }
         for (uint32_t i = n; i < np; i++) {
             callee[i + 1] = vm->rets.vals[i - n].val;
@@ -1730,7 +1858,7 @@ L_CALL_LUA: {
     }
     for (uint32_t i = 0; i < np; i++) {
         if (i < n) {
-            callee[i + 1] = mx_run_arg(argp + 2 * i, base).val;
+            callee[i + 1] = mx_run_arg(&argp[i], base).val;
         } else if (i < total) {
             callee[i + 1] = vm->rets.vals[i - n].val;
         } else {
@@ -1749,7 +1877,7 @@ L_CALL_LUA: {
         for (uint32_t j = 0; j < nextra; j++) {
             uint32_t i = np + j;
             if (i < n) {
-                spill[j] = mx_run_arg(argp + 2 * i, base);
+                spill[j] = mx_run_arg(&argp[i], base);
             } else {
                 spill[j] = vm->rets.vals[i - n];
             }
@@ -1761,12 +1889,13 @@ L_CALL_LUA: {
     goto next;
 }
 L_TAILCALL_LUA: {
-    mx_obj_t fn = mx_obj_of_raw(MX_KIND_CLOSURE, base[ip[1]]);
+    mx_code_tailcall_lua_t *op = (void *)ip;
+    mx_obj_t fn = mx_obj_of_raw(MX_KIND_CLOSURE, base[op->fn]);
     mx_ir_block_t *block = mx_obj_get_closure(fn)->block;
-    uint32_t n = (uint32_t)ip[2];
-    bool is_spread = ip[3] != 0;
-    mx_resume_cache_t *cache = (mx_resume_cache_t *)(ip + 4);
-    const uintptr_t *argp = ip + 4 + MX_RESUME_CACHE_WORDS;
+    uint32_t n = op->n;
+    bool is_spread = op->is_spread;
+    mx_resume_cache_t *cache = &op->cache;
+    const mx_code_arg_t *argp = op->args;
     uint32_t total;
     if (is_spread) {
         total = n + vm->rets.len;
@@ -1780,38 +1909,38 @@ L_TAILCALL_LUA: {
         tmp = mx_vm_tmp_reserve(vm, total);
     }
     for (uint32_t i = 0; i < n; i++) {
-        tmp[i] = mx_run_arg(argp + 2 * i, base);
+        tmp[i] = mx_run_arg(&argp[i], base);
     }
     if (is_spread) {
         memcpy(tmp + n, vm->rets.vals, sizeof(mx_obj_t) * vm->rets.len);
     }
-    uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
-    uintptr_t ckey;
+    uint64_t key = (uint64_t)(uintptr_t)block | (uint64_t)vm->is_hooked;
+    uint64_t ckey;
     if (!is_spread) {
         ckey = key;
     } else if (total == n + 1) {
-        ckey = key | (((uintptr_t)tmp[n].kind + 1) << 48);
+        ckey = key | (((uint64_t)tmp[n].kind + 1) << 48);
     } else {
         ckey = 0;
     }
-    uintptr_t *cached;
+    uint8_t *cached;
     if (cache->key == ckey && ckey != 0) {
-        cached = (uintptr_t *)cache->code;
+        cached = cache->code;
     } else if (ckey != 0) {
         cached = mx_run_cache_find(cache, ckey);
     } else {
         cached = NULL;
     }
-    uintptr_t *code;
+    uint8_t *code;
     if (cached != NULL) {
         code = cached;
     } else {
         code = mx_version_entry(vm, block, tmp, total)->code;
         if (ckey != 0) {
-            mx_run_cache_put(vm, cache, ckey, (uintptr_t)code);
+            mx_run_cache_put(vm, cache, ckey, code);
         }
     }
-    mx_version_t *crb = (mx_version_t *)code[-1];
+    mx_version_t *crb = mx_code_version(code);
     uint32_t frame = crb->frame;
     uint32_t above = frame + 2 + 2 * total + MX_RUN_SLACK;
     if ((uint32_t)(base - vm->thread->slots) + above > vm->thread->limit) {
@@ -1842,11 +1971,12 @@ L_TAILCALL_LUA: {
     goto next;
 }
 L_CALL: {
-    mx_obj_t fn = mx_run_arg(ip + 1, base);
-    uint32_t n = (uint32_t)ip[3];
-    bool is_spread = ip[4] != 0;
-    crec = (const mx_resume_t *)ip[5];
-    const uintptr_t *argp = ip + 8;
+    mx_code_call_t *op = (void *)ip;
+    mx_obj_t fn = mx_run_arg(&op->fn, base);
+    uint32_t n = op->n;
+    bool is_spread = op->is_spread;
+    crec = op->rec;
+    const mx_code_arg_t *argp = op->args;
     uint32_t total;
     if (is_spread) {
         total = n + vm->rets.len;
@@ -1864,20 +1994,20 @@ L_CALL: {
     cw = boff + rb->frame;
     mx_obj_t *args = (mx_obj_t *)(base + rb->frame + 4);
     for (uint32_t i = 0; i < n; i++) {
-        args[i] = mx_run_arg(argp + 2 * i, base);
+        args[i] = mx_run_arg(&argp[i], base);
     }
     if (is_spread) {
         memcpy(args + n, vm->rets.vals, sizeof(mx_obj_t) * vm->rets.len);
     }
     cn = total;
-    if (fn.kind == MX_KIND_FFI && ip[6] != fn.val.bits) {
+    if (fn.kind == MX_KIND_FFI && op->ffi != fn.val.bits) {
         mx_ffi_fast_t *fast = mx_run_fast_of(vm, mx_obj_get_ffi(fn));
-        ip[6] = fn.val.bits;
-        ip[7] = (uintptr_t)fast;
+        op->ffi = fn.val.bits;
+        op->fast = fast;
         if (fast != NULL && n <= MX_RUN_SMALL - 2 && !rb->is_hooked) {
-            ip[0] = (uintptr_t)labels[MX_HOP_CALL_FAST];
+            op->hop = labels[MX_HOP_CALL_FAST];
         } else {
-            ip[0] = (uintptr_t)labels[MX_HOP_CALL];
+            op->hop = labels[MX_HOP_CALL];
         }
     }
     if (fn.kind == MX_KIND_FFI || fn.kind == vm->kinds.cfn) {
@@ -1934,26 +2064,27 @@ L_CALL: {
     goto meta;
 }
 L_CALL_FAST: {
-    mx_obj_t fn = mx_run_arg(ip + 1, base);
-    uint32_t n = (uint32_t)ip[3];
+    const mx_code_call_t *op = (const void *)ip;
+    mx_obj_t fn = mx_run_arg(&op->fn, base);
+    uint32_t n = op->n;
     uint32_t nspread;
-    if (ip[4] != 0) {
+    if (op->is_spread) {
         nspread = vm->rets.len;
     } else {
         nspread = 0;
     }
-    if (fn.kind == MX_KIND_FFI && fn.val.bits == ip[6] && n + nspread <= MX_RUN_SMALL) {
+    if (fn.kind == MX_KIND_FFI && fn.val.bits == op->ffi && n + nspread <= MX_RUN_SMALL) {
         for (uint32_t i = 0; i < n; i++) {
-            small[i] = mx_run_arg(ip + 8 + 2 * i, base);
+            small[i] = mx_run_arg(&op->args[i], base);
         }
         if (nspread != 0) {
             memcpy(small + n, vm->rets.vals, sizeof(mx_obj_t) * nspread);
         }
         vm->rets.len = 1;
         vm->rets.vals[0] = mx_obj_of_nil();
-        if (((mx_ffi_fast_t *)ip[7])(vm, n + nspread, small)) {
+        if (op->fast(vm, n + nspread, small)) {
             MX_STAT(call_fast);
-            const mx_resume_t *rec = (const mx_resume_t *)ip[5];
+            const mx_resume_t *rec = op->rec;
             if (rec->want == 1 && vm->rets.len != 0) {
                 MX_DELIVER1(rec, small[0], NULL);
             }
@@ -1967,48 +2098,49 @@ L_CALL_FAST: {
     goto L_CALL;
 }
 L_CALL_META: {
-    mx_obj_t fn = mx_run_arg(ip + 1, base);
-    uint32_t n = (uint32_t)ip[3];
-    const uintptr_t *argp = ip + 8;
-    uintptr_t *ic = ip + 8 + 2 * n;
+    mx_code_call_t *op = (void *)ip;
+    mx_obj_t fn = mx_run_arg(&op->fn, base);
+    uint32_t n = op->n;
+    const mx_code_arg_t *argp = op->args;
+    mx_code_way_t *ways = mx_code_call_ways(op);
     mx_obj_table_t *mt = mx_obj_get_table(fn)->meta;
-    mx_obj_t op = vm->kinds.ptr[fn.kind].ops[MX_OP_CALL];
-    uintptr_t *way = NULL;
-    if (mt != NULL && op.kind == MX_KIND_FFI && mx_obj_get_ffi(op) == vm->meta_call.fn) {
+    mx_obj_t handler_op = vm->kinds.ptr[fn.kind].ops[MX_OP_CALL];
+    mx_code_way_t *way = NULL;
+    if (mt != NULL && handler_op.kind == MX_KIND_FFI && mx_obj_get_ffi(handler_op) == vm->meta_call.fn) {
         for (uint32_t w = 0; w < 2 && way == NULL; w++) {
-            uintptr_t *c = ic + 6 * w;
-            if ((uintptr_t)mt == c[0] && (uintptr_t)mt->entries == c[1]) {
-                mx_table_entry_t *e = &mt->entries[c[2]];
-                if (e->val.bits == c[3] && e->val_kind == MX_KIND_CLOSURE && e->key.bits == vm->meta_call.key.val.bits && e->key_kind == MX_KIND_STRING) {
+            mx_code_way_t *c = &ways[w];
+            if (mt == c->meta && mt->entries == c->entries) {
+                mx_table_entry_t *e = &mt->entries[c->slot];
+                if (e->val.bits == c->handler && e->val_kind == MX_KIND_CLOSURE && e->key.bits == vm->meta_call.key.val.bits && e->key_kind == MX_KIND_STRING) {
                     way = c;
                 }
             }
         }
     }
     if (way == NULL) {
-        way = mx_run_call_refill(vm, fn, ic);
+        way = mx_run_call_refill(vm, fn, ways);
     }
     if (way == NULL) {
         goto L_CALL;
     }
-    mx_obj_t handler = mx_obj_of_raw(MX_KIND_CLOSURE, (mx_val_t) { .bits = way[3] });
+    mx_obj_t handler = mx_obj_of_raw(MX_KIND_CLOSURE, (mx_val_t) { .bits = way->handler });
     mx_ir_block_t *block = mx_obj_get_closure(handler)->block;
-    const mx_resume_t *rec = (const mx_resume_t *)ip[5];
+    const mx_resume_t *rec = op->rec;
     uint32_t total = n + 1;
     uintptr_t key = (uintptr_t)block | (uintptr_t)vm->is_hooked;
-    uintptr_t *code;
-    if (way[4] == key) {
-        code = (uintptr_t *)way[5];
+    uint8_t *code;
+    if (way->key == key) {
+        code = way->code;
     } else {
         kinds[0] = fn.kind;
         for (uint32_t i = 0; i < n; i++) {
-            kinds[i + 1] = (mx_kind_t)(argp[2 * i + 1] >> 1);
+            kinds[i + 1] = (mx_kind_t)(argp[i].tag >> 1);
         }
         code = mx_version_args(vm, block, kinds, total)->code;
-        way[4] = key;
-        way[5] = (uintptr_t)code;
+        way->key = key;
+        way->code = code;
     }
-    mx_version_t *crb = (mx_version_t *)code[-1];
+    mx_version_t *crb = mx_code_version(code);
     uint32_t frame = crb->frame;
     uint32_t above = rb->frame + 2 + frame + 2 + 2 * total + MX_RUN_SLACK;
     if ((uint32_t)(base - vm->thread->slots) + above > vm->thread->limit) {
@@ -2026,7 +2158,7 @@ L_CALL_META: {
         if (i == 0) {
             callee[1] = fn.val;
         } else if (i < total) {
-            callee[i + 1] = mx_run_arg(argp + 2 * (i - 1), base).val;
+            callee[i + 1] = mx_run_arg(&argp[i - 1], base).val;
         } else {
             callee[i + 1].bits = 0;
         }
@@ -2045,7 +2177,7 @@ L_CALL_META: {
             if (i == 0) {
                 spill[j] = fn;
             } else {
-                spill[j] = mx_run_arg(argp + 2 * (i - 1), base);
+                spill[j] = mx_run_arg(&argp[i - 1], base);
             }
         }
     }
@@ -2060,11 +2192,11 @@ L_RETURN0: {
     goto ret;
 }
 L_RETURN1: {
-    mx_obj_t v = mx_run_arg(ip + 1, base);
+    mx_obj_t v = mx_run_arg(&((const mx_code_return1_t *)(const void *)ip)->v, base);
     uintptr_t link = base[-2].bits;
     const mx_resume_t *rec = (const mx_resume_t *)base[-1].bits;
     if (mx_link_tag(link) == MX_LINK_LUA && rec->kind == MX_RESUME_VALUES && rec->want == 1 && !rec->has_cell_out) {
-        uintptr_t key = ((uintptr_t)2 << 48) | mx_run_key_flags(vm, true) | v.kind;
+        uint64_t key = (UINT64_C(2) << 48) | mx_run_key_flags(vm, true) | v.kind;
         if (rec->cache.key == key) {
             base = vm->thread->slots + mx_link_caller(link) + 2;
             base[rec->out] = v.val;
@@ -2077,11 +2209,12 @@ L_RETURN1: {
     goto ret;
 }
 L_RETURN: {
-    uint32_t n = (uint32_t)ip[1];
-    bool is_spread = ip[2] != 0;
+    const mx_code_return_t *op = (const void *)ip;
+    uint32_t n = op->n;
+    bool is_spread = op->is_spread;
     if (!is_spread && n <= MX_RUN_SMALL) {
         for (uint32_t i = 0; i < n; i++) {
-            small[i] = mx_run_arg(ip + 3 + 2 * i, base);
+            small[i] = mx_run_arg(&op->args[i], base);
         }
         rvals = small;
         rn = n;
@@ -2096,7 +2229,7 @@ L_RETURN: {
     mx_obj_t *out = mx_vm_rets_reserve(vm, n + extra);
     memmove(out + n, out, sizeof(mx_obj_t) * extra);
     for (uint32_t i = 0; i < n; i++) {
-        out[i] = mx_run_arg(ip + 3 + 2 * i, base);
+        out[i] = mx_run_arg(&op->args[i], base);
     }
     vm->rets.len = n + extra;
     rvals = vm->rets.vals;
@@ -2104,19 +2237,20 @@ L_RETURN: {
     goto ret;
 }
 L_ENTRY: {
-    if (ip[1] == vm->jit.back) {
-        ip[2] += 1;
-        if (ip[2] <= vm->jit.threshold || !mx_jit_compile(vm, rb)) {
-            ip += MX_JIT_ENTRY_WORDS;
+    mx_code_entry_t *op = (void *)ip;
+    if (op->entry == vm->jit.back) {
+        op->count += 1;
+        if (op->count <= vm->jit.threshold || !mx_jit_compile(vm, rb)) {
+            ip += sizeof(*op);
             MX_DISPATCH();
         }
     }
     if (vm->is_hooked) {
-        ip += MX_JIT_ENTRY_WORDS;
+        ip += sizeof(*op);
         MX_DISPATCH();
     }
     MX_STAT(jit_enters);
-    mx_jit_exit_t out = vm->jit.enter(base, vm, ip[1]);
+    mx_jit_exit_t out = vm->jit.enter(base, vm, op->entry);
     base = out.base;
     ip = out.ip;
     rb = vm->jit.rb;
@@ -2141,7 +2275,7 @@ L_ENTRY: {
     if (ip == rb->code) {
         goto next;
     }
-    MX_STAT(jit_exits[mx_jit_hop_of(vm, ip[0])]);
+    MX_STAT(jit_exits[mx_jit_hop_of(vm, (uintptr_t)mx_code_hop(ip))]);
     MX_DISPATCH();
 }
 
@@ -2201,8 +2335,8 @@ safepoint: {
 }
 
 branch: {
-    rb = mx_version_edge(vm, rb->out, rb->nout, (mx_ir_block_t *)bc[-2]);
-    *bc = (uintptr_t)rb->code;
+    rb = mx_version_edge(vm, rb->out, rb->nout, edge->block);
+    edge->code = rb->code;
     ip = rb->code;
     goto next;
 }
@@ -2212,7 +2346,7 @@ deliver: {
     switch (rec->kind) {
         case MX_RESUME_VALUES: {
             uint32_t want = rec->want;
-            uintptr_t shape;
+            uint64_t shape;
             uint32_t nout;
             if (want == MX_IR_WANT_MULTI) {
                 mx_vm_rets_set(vm, rvals, rn);
@@ -2232,23 +2366,23 @@ deliver: {
                 if (rec->has_cell_out) {
                     mx_run_cells_write(rec, base, kinds, want);
                 }
-                shape = (uintptr_t)mx_version_kinds_key(kinds, want);
+                shape = mx_version_kinds_key(kinds, want);
                 nout = want;
             }
-            uintptr_t key = shape | mx_run_key_flags(vm, dresumed);
+            uint64_t key = shape | mx_run_key_flags(vm, dresumed);
             if (shape != 0) {
-                uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+                uint8_t *code = mx_run_cache_find(&rec->cache, key);
                 if (code != NULL) {
                     MX_STAT(deliver_found);
                     ip = code;
-                    rb = (mx_version_t *)ip[-1];
+                    rb = mx_code_version(ip);
                     goto next;
                 }
             }
             MX_STAT(deliver_new);
             rb = mx_version_values(vm, rec, kinds, nout, dresumed);
             if (shape != 0) {
-                mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)rb->code);
+                mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, rb->code);
             }
             ip = rb->code;
             goto next;
@@ -2265,31 +2399,31 @@ deliver: {
             if (rec->has_cell_out) {
                 mx_run_cells_write(rec, base, kinds, 1);
             }
-            uintptr_t key = (uintptr_t)v.kind | mx_run_key_flags(vm, dresumed);
-            uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+            uint64_t key = (uint64_t)v.kind | mx_run_key_flags(vm, dresumed);
+            uint8_t *code = mx_run_cache_find(&rec->cache, key);
             if (code != NULL) {
                 ip = code;
-                rb = (mx_version_t *)ip[-1];
+                rb = mx_code_version(ip);
                 goto next;
             }
             MX_STAT(deliver_new);
             rb = mx_version_at(vm, rec, kinds, 1, dresumed);
-            mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)rb->code);
+            mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, rb->code);
             ip = rb->code;
             goto next;
         }
         case MX_RESUME_BRANCH: {
             bool is_true = rn > 0 && mx_obj_is_truthy(rvals[0]);
-            uintptr_t key = ((uintptr_t)is_true + 1) | mx_run_key_flags(vm, dresumed);
-            uintptr_t *code = mx_run_cache_find(&rec->cache, key);
+            uint64_t key = ((uint64_t)is_true + 1) | mx_run_key_flags(vm, dresumed);
+            uint8_t *code = mx_run_cache_find(&rec->cache, key);
             if (code != NULL) {
                 ip = code;
-                rb = (mx_version_t *)ip[-1];
+                rb = mx_code_version(ip);
                 goto next;
             }
             MX_STAT(deliver_new);
             rb = mx_version_branch(vm, rec, is_true, dresumed);
-            mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, (uintptr_t)rb->code);
+            mx_run_cache_put(vm, (mx_resume_cache_t *)&rec->cache, key, rb->code);
             ip = rb->code;
             goto next;
         }
@@ -2391,7 +2525,9 @@ co_done: {
 set: {
     bool is_raw = st.kind == vm->kinds.table && mx_obj_get_table(st)->is_plain && mx_obj_get_table(st)->meta == NULL;
     if (is_raw || (mx_obj_is_table(st) && mx_run_set_is_raw(vm, mx_obj_get_table(st), sk))) {
-        mx_obj_t err = mx_run_set_raw(vm, mx_obj_get_table(st), sk, sv, &sdesc[1]);
+        uint32_t slot = sdesc->slot;
+        mx_obj_t err = mx_run_set_raw(vm, mx_obj_get_table(st), sk, sv, &slot);
+        sdesc->slot = slot;
         if (mx_obj_is_error(err)) {
             ferr = err;
             frec = mx_run_void_rec(vm, rb, sdesc, ip);
@@ -2557,7 +2693,7 @@ pending: {
                 tag = MX_LINK_CALLCC;
             }
             bool is_protect = call->kind != MX_RUN_PENDING_KIND_CALLCC;
-            if (is_protect && th->nest + th->protects >= 200) {
+            if (is_protect && th->nest + th->protects >= MX_RUN_C_DEPTH) {
                 mx_obj_t overflow = mx_error_value(vm, mx_obj_new_string(vm, "C stack overflow"));
                 mx_obj_t err;
                 if (call->kind == MX_RUN_PENDING_KIND_PROTECT_MSGH) {
@@ -2612,13 +2748,13 @@ pending: {
         case MX_RUN_PENDING_KIND_RESUME_WRAP: {
             mx_thread_t *co = call->thread;
             uint32_t nest = th->nest + th->protects + 1;
-            if (nest >= 200 && call->kind == MX_RUN_PENDING_KIND_RESUME) {
+            if (nest >= MX_RUN_C_DEPTH && call->kind == MX_RUN_PENDING_KIND_RESUME) {
                 small[0] = mx_obj_of_boolean(false);
                 small[1] = mx_obj_new_string(vm, "C stack overflow");
                 rvals = small;
                 rn = 2;
                 goto cret;
-            } else if (nest >= 200) {
+            } else if (nest >= MX_RUN_C_DEPTH) {
                 ferr = mx_error_raw(vm, "C stack overflow");
                 frec = crec;
                 goto fail_c;

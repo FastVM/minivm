@@ -54,12 +54,12 @@ int32_t mx_std_vm_version(mx_std_state_t *ls) {
 }
 
 const mx_std_reg_t mx_std_vm_regs[] = {
-    {"setop", mx_std_vm_setop, NULL},
-    {"typename", mx_std_vm_typename, NULL},
-    {"stats", mx_std_vm_stats, NULL},
-    {"gc", mx_std_vm_gc, NULL},
-    {"version", mx_std_vm_version, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "setop", .fn = mx_std_vm_setop },
+    (mx_std_reg_t) { .name = "typename", .fn = mx_std_vm_typename },
+    (mx_std_reg_t) { .name = "stats", .fn = mx_std_vm_stats },
+    (mx_std_reg_t) { .name = "gc", .fn = mx_std_vm_gc },
+    (mx_std_reg_t) { .name = "version", .fn = mx_std_vm_version },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_vm(mx_std_state_t *ls) {

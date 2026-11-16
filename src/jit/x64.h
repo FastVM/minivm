@@ -4,9 +4,7 @@
 #if !defined(MX_HEADER_JIT_X64)
 #define MX_HEADER_JIT_X64
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+#include "../value/val.h"
 
 #define MX_X64_REX_W (UINT32_C(1) << 24)
 #define MX_X64_P66 (UINT32_C(0x66) << 16)

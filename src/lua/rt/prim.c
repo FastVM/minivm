@@ -69,7 +69,7 @@ int64_t mx_prim_for_last(int64_t init, int64_t step, mx_obj_t limit) {
         return stop;
     } else {
         uint64_t span = (uint64_t)init - (uint64_t)stop;
-        uint64_t ustep = (uint64_t)0 - (uint64_t)step;
+        uint64_t ustep = UINT64_C(0) - (uint64_t)step;
         return (int64_t)((uint64_t)init - span / ustep * ustep);
     }
 }
@@ -208,7 +208,7 @@ mx_obj_t mx_prim_tbc_unwind(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t e
                     second = mx_obj_of_nil();
                     n = 1;
                 }
-                mx_obj_t pair[2] = {tbc.value, second};
+                mx_obj_t *pair = (mx_obj_t[2]) {tbc.value, second};
                 mx_vm_hold(vm, err);
                 mx_obj_t got = mx_call(vm, handler, n, pair);
                 mx_vm_release(vm);

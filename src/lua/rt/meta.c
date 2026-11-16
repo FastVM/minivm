@@ -235,23 +235,33 @@ mx_obj_t mx_meta_arith_core(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
     }
 }
 
+static mx_ffi_t *const mx_meta_ops[MX_OP_COUNT] = {
+    [MX_OP_ADD] = mx_meta_op_add,
+    [MX_OP_SUB] = mx_meta_op_sub,
+    [MX_OP_MUL] = mx_meta_op_mul,
+    [MX_OP_DIV] = mx_meta_op_div,
+    [MX_OP_IDIV] = mx_meta_op_idiv,
+    [MX_OP_MOD] = mx_meta_op_mod,
+    [MX_OP_POW] = mx_meta_op_pow,
+    [MX_OP_CONCAT] = mx_meta_op_concat,
+    [MX_OP_BAND] = mx_meta_op_band,
+    [MX_OP_BOR] = mx_meta_op_bor,
+    [MX_OP_BXOR] = mx_meta_op_bxor,
+    [MX_OP_SHL] = mx_meta_op_shl,
+    [MX_OP_SHR] = mx_meta_op_shr,
+    [MX_OP_EQ] = mx_meta_op_eq,
+    [MX_OP_LT] = mx_meta_op_lt,
+    [MX_OP_LE] = mx_meta_op_le,
+    [MX_OP_GET] = mx_meta_op_get,
+    [MX_OP_SET] = mx_meta_op_set,
+    [MX_OP_CALL] = mx_meta_op_call,
+    [MX_OP_LEN] = mx_meta_op_len,
+    [MX_OP_UNM] = mx_meta_op_unm,
+    [MX_OP_BNOT] = mx_meta_op_bnot,
+};
+
 bool mx_meta_is_default_op(mx_obj_t handler, mx_op_t op) {
-    mx_ffi_t *const defaults[] = {
-        [MX_OP_ADD] = mx_meta_op_add,
-        [MX_OP_SUB] = mx_meta_op_sub,
-        [MX_OP_MUL] = mx_meta_op_mul,
-        [MX_OP_DIV] = mx_meta_op_div,
-        [MX_OP_IDIV] = mx_meta_op_idiv,
-        [MX_OP_MOD] = mx_meta_op_mod,
-        [MX_OP_POW] = mx_meta_op_pow,
-        [MX_OP_CONCAT] = mx_meta_op_concat,
-        [MX_OP_BAND] = mx_meta_op_band,
-        [MX_OP_BOR] = mx_meta_op_bor,
-        [MX_OP_BXOR] = mx_meta_op_bxor,
-        [MX_OP_SHL] = mx_meta_op_shl,
-        [MX_OP_SHR] = mx_meta_op_shr,
-    };
-    return mx_obj_is_ffi(handler) && op <= MX_OP_SHR && mx_obj_get_ffi(handler) == defaults[op];
+    return mx_obj_is_ffi(handler) && op <= MX_OP_SHR && mx_obj_get_ffi(handler) == mx_meta_ops[op];
 }
 
 mx_obj_t mx_meta_arith_event(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
@@ -267,7 +277,7 @@ mx_obj_t mx_meta_arith_event(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
     if (!mx_obj_is_nil(handler) && !mx_meta_is_default_op(handler, op) && mx_meta_lua_type(vm, handler) != MX_LUA_TYPE_FUNCTION && mx_obj_is_nil(mx_meta_handler_of(vm, handler, lua->meta_keys[MX_LUA_META_KEY_CALL]))) {
         return mx_error_raw(vm, "attempt to call a %s value (metamethod '%s')", mx_meta_typename(vm, handler), mx_op_names[op]);
     } else if (!mx_obj_is_nil(handler) && !mx_meta_is_default_op(handler, op)) {
-        mx_obj_t pair[2] = {a, b};
+        mx_obj_t *pair = (mx_obj_t[2]) {a, b};
         return mx_call_meta(vm, handler, 2, pair);
     } else if (op == MX_OP_CONCAT) {
         return mx_meta_operand_error(vm, "attempt to concatenate a %s value", a, b, mx_obj_is_string(a) || mx_obj_is_number(a));
@@ -337,7 +347,7 @@ mx_obj_t mx_meta_compare(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
         if (mx_obj_is_nil(handler)) {
             return mx_obj_of_boolean(false);
         } else {
-            mx_obj_t pair[2] = {a, b};
+            mx_obj_t *pair = (mx_obj_t[2]) {a, b};
             return mx_call_meta(vm, handler, 2, pair);
         }
     }
@@ -368,7 +378,7 @@ mx_obj_t mx_meta_compare(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
     } else if (mx_meta_lua_type(vm, handler) != MX_LUA_TYPE_FUNCTION && mx_obj_is_nil(mx_meta_handler_of(vm, handler, lua->meta_keys[MX_LUA_META_KEY_CALL]))) {
         return mx_error_raw(vm, "attempt to call a %s value (metamethod '%s')", mx_meta_typename(vm, handler), mx_op_names[op]);
     } else {
-        mx_obj_t pair[2] = {a, b};
+        mx_obj_t *pair = (mx_obj_t[2]) {a, b};
         return mx_call_meta(vm, handler, 2, pair);
     }
 }
@@ -391,7 +401,7 @@ mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key) {
                 return mx_meta_typed_error(vm, "attempt to index a %s value", cur);
             }
         } else if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
-            mx_obj_t pair[2] = {cur, key};
+            mx_obj_t *pair = (mx_obj_t[2]) {cur, key};
             return mx_call_meta(vm, handler, 2, pair);
         }
         cur = handler;
@@ -416,7 +426,7 @@ mx_obj_t mx_meta_newindex(mx_t *vm, mx_obj_t v, mx_obj_t key, mx_obj_t value) {
         } else if (mx_obj_is_nil(handler)) {
             return mx_meta_typed_error(vm, "attempt to index a %s value", cur);
         } else if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
-            mx_obj_t triple[3] = {cur, key, value};
+            mx_obj_t *triple = (mx_obj_t[3]) {cur, key, value};
             return mx_call_meta(vm, handler, 3, triple);
         }
         cur = handler;
@@ -430,7 +440,7 @@ mx_obj_t mx_meta_len(mx_t *vm, mx_obj_t v) {
     }
     mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_LEN]);
     if (!mx_obj_is_nil(handler)) {
-        mx_obj_t pair[2] = {v, v};
+        mx_obj_t *pair = (mx_obj_t[2]) {v, v};
         return mx_call_meta(vm, handler, 2, pair);
     } else if (v.kind == vm->kinds.table) {
         return mx_obj_of_int((int64_t)mx_obj_get_table(v)->len);
@@ -519,7 +529,7 @@ void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
         if (mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm)) {
             mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
         } else {
-            mx_obj_t pair[2] = {v, v};
+            mx_obj_t *pair = (mx_obj_t[2]) {v, v};
             mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
         }
     }
@@ -533,7 +543,7 @@ void mx_meta_op_bnot(mx_t *vm, size_t nargs, mx_obj_t *args) {
     } else {
         mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_BNOT]);
         if (!mx_obj_is_nil(handler)) {
-            mx_obj_t pair[2] = {v, v};
+            mx_obj_t *pair = (mx_obj_t[2]) {v, v};
             mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
         } else if (mx_obj_is_float(v)) {
             mx_obj_t err = mx_error_raw_operand(vm, MX_ERROR_OPERAND_LHS, "number has no integer representation");
@@ -645,7 +655,7 @@ bool mx_meta_run_finalizers(mx_t *vm) {
 
 void mx_meta_open(mx_t *vm) {
     mx_lua_t *lua = mx_lua_of(vm);
-    const char *const names[] = {
+    const char *const *names = (const char *const[]) {
         [MX_LUA_META_KEY_INDEX] = "__index",
         [MX_LUA_META_KEY_NEWINDEX] = "__newindex",
         [MX_LUA_META_KEY_EQ] = "__eq",
@@ -680,34 +690,10 @@ void mx_meta_open(mx_t *vm) {
     for (mx_lua_type_t t = MX_LUA_TYPE_NIL; t < MX_LUA_TYPE_COUNT; t++) {
         lua->type_names[t] = mx_obj_intern(vm, mx_meta_lua_typename(t));
     }
-    mx_ffi_t *const ops[MX_OP_COUNT] = {
-        [MX_OP_ADD] = mx_meta_op_add,
-        [MX_OP_SUB] = mx_meta_op_sub,
-        [MX_OP_MUL] = mx_meta_op_mul,
-        [MX_OP_DIV] = mx_meta_op_div,
-        [MX_OP_IDIV] = mx_meta_op_idiv,
-        [MX_OP_MOD] = mx_meta_op_mod,
-        [MX_OP_POW] = mx_meta_op_pow,
-        [MX_OP_CONCAT] = mx_meta_op_concat,
-        [MX_OP_BAND] = mx_meta_op_band,
-        [MX_OP_BOR] = mx_meta_op_bor,
-        [MX_OP_BXOR] = mx_meta_op_bxor,
-        [MX_OP_SHL] = mx_meta_op_shl,
-        [MX_OP_SHR] = mx_meta_op_shr,
-        [MX_OP_EQ] = mx_meta_op_eq,
-        [MX_OP_LT] = mx_meta_op_lt,
-        [MX_OP_LE] = mx_meta_op_le,
-        [MX_OP_GET] = mx_meta_op_get,
-        [MX_OP_SET] = mx_meta_op_set,
-        [MX_OP_CALL] = mx_meta_op_call,
-        [MX_OP_LEN] = mx_meta_op_len,
-        [MX_OP_UNM] = mx_meta_op_unm,
-        [MX_OP_BNOT] = mx_meta_op_bnot,
-    };
     for (mx_kind_t k = 0; k < vm->kinds.len; k++) {
         if (k != vm->kinds.upval) {
             for (mx_op_t op = 0; op < MX_OP_COUNT; op++) {
-                mx_kind_set_op(vm, k, op, mx_obj_of_ffi(ops[op]));
+                mx_kind_set_op(vm, k, op, mx_obj_of_ffi(mx_meta_ops[op]));
             }
         }
     }

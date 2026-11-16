@@ -192,7 +192,7 @@ int32_t mx_std_base_tonumber(mx_std_state_t *ls) {
         if (!any || rest != str + sv.len) {
             mx_std_pushnil(ls);
         } else if (neg) {
-            mx_std_pushinteger(ls, (int64_t)((uint64_t)0 - acc));
+            mx_std_pushinteger(ls, (int64_t)(UINT64_C(0) - acc));
         } else {
             mx_std_pushinteger(ls, (int64_t)acc);
         }
@@ -397,8 +397,8 @@ int32_t mx_std_base_error(mx_std_state_t *ls) {
 }
 
 int32_t mx_std_base_collectgarbage(mx_std_state_t *ls) {
-    const char *const actions[] = {"collect", "stop", "restart", "count", "step", "isrunning", "incremental", "generational", "param", NULL};
-    const char *const params[] = {
+    const char *const *actions = (const char *const[]) {"collect", "stop", "restart", "count", "step", "isrunning", "incremental", "generational", "param", NULL};
+    const char *const *params = (const char *const[]) {
         [MX_GC_PARAM_PAUSE] = "pause",
         [MX_GC_PARAM_STEPMUL] = "stepmul",
         [MX_GC_PARAM_STEPSIZE] = "stepsize",
@@ -818,23 +818,23 @@ bool mx_ffi_base_inext_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 const mx_std_reg_t mx_std_base_regs[] = {
-    {"assert", mx_std_base_assert, mx_ffi_base_assert},
-    {"error", mx_std_base_error, mx_ffi_base_error},
-    {"getmetatable", mx_std_base_getmetatable, mx_ffi_base_getmetatable},
-    {"ipairs", mx_std_base_ipairs, mx_ffi_base_ipairs},
-    {"next", mx_std_base_next, mx_ffi_base_next},
-    {"pairs", mx_std_base_pairs, mx_ffi_base_pairs},
-    {"print", mx_std_base_print, mx_ffi_base_print},
-    {"rawequal", mx_std_base_rawequal, mx_ffi_base_rawequal},
-    {"rawget", mx_std_base_rawget, mx_ffi_base_rawget},
-    {"rawlen", mx_std_base_rawlen, mx_ffi_base_rawlen},
-    {"rawset", mx_std_base_rawset, mx_ffi_base_rawset},
-    {"select", mx_std_base_select, mx_ffi_base_select},
-    {"setmetatable", mx_std_base_setmetatable, mx_ffi_base_setmetatable},
-    {"tonumber", mx_std_base_tonumber, mx_ffi_base_tonumber},
-    {"tostring", mx_std_base_tostring, mx_ffi_base_tostring},
-    {"type", mx_std_base_type, mx_ffi_base_type},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "assert", .fn = mx_std_base_assert, .ffi = mx_ffi_base_assert },
+    (mx_std_reg_t) { .name = "error", .fn = mx_std_base_error, .ffi = mx_ffi_base_error },
+    (mx_std_reg_t) { .name = "getmetatable", .fn = mx_std_base_getmetatable, .ffi = mx_ffi_base_getmetatable },
+    (mx_std_reg_t) { .name = "ipairs", .fn = mx_std_base_ipairs, .ffi = mx_ffi_base_ipairs },
+    (mx_std_reg_t) { .name = "next", .fn = mx_std_base_next, .ffi = mx_ffi_base_next },
+    (mx_std_reg_t) { .name = "pairs", .fn = mx_std_base_pairs, .ffi = mx_ffi_base_pairs },
+    (mx_std_reg_t) { .name = "print", .fn = mx_std_base_print, .ffi = mx_ffi_base_print },
+    (mx_std_reg_t) { .name = "rawequal", .fn = mx_std_base_rawequal, .ffi = mx_ffi_base_rawequal },
+    (mx_std_reg_t) { .name = "rawget", .fn = mx_std_base_rawget, .ffi = mx_ffi_base_rawget },
+    (mx_std_reg_t) { .name = "rawlen", .fn = mx_std_base_rawlen, .ffi = mx_ffi_base_rawlen },
+    (mx_std_reg_t) { .name = "rawset", .fn = mx_std_base_rawset, .ffi = mx_ffi_base_rawset },
+    (mx_std_reg_t) { .name = "select", .fn = mx_std_base_select, .ffi = mx_ffi_base_select },
+    (mx_std_reg_t) { .name = "setmetatable", .fn = mx_std_base_setmetatable, .ffi = mx_ffi_base_setmetatable },
+    (mx_std_reg_t) { .name = "tonumber", .fn = mx_std_base_tonumber, .ffi = mx_ffi_base_tonumber },
+    (mx_std_reg_t) { .name = "tostring", .fn = mx_std_base_tostring, .ffi = mx_ffi_base_tostring },
+    (mx_std_reg_t) { .name = "type", .fn = mx_std_base_type, .ffi = mx_ffi_base_type },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_open_base(mx_std_state_t *ls) {

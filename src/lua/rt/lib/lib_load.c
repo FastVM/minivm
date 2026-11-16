@@ -9,8 +9,6 @@
 #include "../../../value/string.h"
 #include "../../../value/table.h"
 
-#include <dlfcn.h>
-
 mx_std_text_t mx_std_read_stream(FILE *file) {
     size_t cap = 4096;
     size_t len = 0;
@@ -571,16 +569,16 @@ int32_t mx_std_package_require(mx_std_state_t *ls) {
 }
 
 const mx_std_reg_t mx_std_package_regs[] = {
-    {"searchpath", mx_std_package_searchpath, NULL},
-    {"loadlib", mx_std_package_loadlib, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "searchpath", .fn = mx_std_package_searchpath },
+    (mx_std_reg_t) { .name = "loadlib", .fn = mx_std_package_loadlib },
+    (mx_std_reg_t) {},
 };
 
 const mx_std_reg_t mx_std_load_regs[] = {
-    {"load", mx_std_base_load, NULL},
-    {"loadfile", mx_std_base_loadfile, NULL},
-    {"dofile", mx_std_base_dofile, NULL},
-    {NULL, NULL, NULL},
+    (mx_std_reg_t) { .name = "load", .fn = mx_std_base_load },
+    (mx_std_reg_t) { .name = "loadfile", .fn = mx_std_base_loadfile },
+    (mx_std_reg_t) { .name = "dofile", .fn = mx_std_base_dofile },
+    (mx_std_reg_t) {},
 };
 
 void mx_std_package_setpath(mx_std_state_t *ls, const char *field, const char *env, const char *dft) {
@@ -627,7 +625,7 @@ void mx_std_package_setpath(mx_std_state_t *ls, const char *field, const char *e
 
 void mx_std_open_package(mx_std_state_t *ls) {
     mx_std_newlib(ls, "package", mx_std_package_regs);
-    mx_std_fn_t *const searchers[] = {
+    mx_std_fn_t *const *searchers = (mx_std_fn_t *const[]) {
         mx_std_package_searcher_preload,
         mx_std_package_searcher_lua,
         mx_std_package_searcher_c,

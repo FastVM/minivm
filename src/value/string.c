@@ -248,7 +248,7 @@ uint32_t mx_str_int_digits(char *tmp, int64_t v) {
     uint32_t at = MX_STR_INT_DIGITS;
     uint64_t u;
     if (v < 0) {
-        u = (uint64_t)0 - (uint64_t)v;
+        u = UINT64_C(0) - (uint64_t)v;
     } else {
         u = (uint64_t)v;
     }
@@ -283,7 +283,7 @@ void mx_str_append_int(mx_str_t *buf, int64_t v) {
 }
 
 char *mx_str_vsprintf(const char *fmt, va_list ap) {
-    mx_str_t buf = {0};
+    mx_str_t buf = (mx_str_t) {};
     mx_str_vformat(&buf, fmt, ap);
     return buf.buf;
 }
@@ -420,7 +420,7 @@ void mx_str_obj_debug(mx_str_t *out, size_t indent, const char *prefix, mx_obj_t
         mx_str_indent(out, indent, prefix);
         mx_str_format(out, "<ref %zu>\n", seen_at);
     } else {
-        mx_str_debug_t next = {
+        mx_str_debug_t next = (mx_str_debug_t) {
             .next = link,
             .value = value,
         };
@@ -570,11 +570,11 @@ mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap) {
 }
 
 mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
-    mx_str_cache_key_t key = (mx_str_cache_key_t) {0};
+    mx_str_cache_key_t key = (mx_str_cache_key_t) {};
     mx_str_copy(key.bytes, bytes, len);
-    uint64_t mix = ((key.words[0] * MX_GC_HASH_MULT + key.words[1]) * MX_GC_HASH_MULT + (key.words[2] ^ len)) * MX_GC_HASH_MULT;
+    uint64_t mix = (key.words[0] * MX_VM_HASH_MULT + key.words[1]) * MX_VM_HASH_MULT + (key.words[2] ^ len);
     size_t slots = sizeof(vm->str_cache) / sizeof(vm->str_cache[0]);
-    size_t idx = (size_t)(mix >> 32) & (slots - 1);
+    size_t idx = mx_vm_hash_slot(mix, slots);
     mx_str_t *have = vm->str_cache[idx];
     if (have != NULL && have->len == len && memcmp(have->buf, bytes, len) == 0) {
         return have;

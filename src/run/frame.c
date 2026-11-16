@@ -41,7 +41,7 @@ mx_frame_t mx_frame_next(mx_frame_iter_t *it) {
             };
         }
     }
-    return (mx_frame_t) {0};
+    return (mx_frame_t) {};
 }
 
 mx_frame_t mx_frame_at_level(mx_thread_t *th, uint32_t level) {
@@ -146,7 +146,7 @@ bool mx_frame_set_reg(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_obj_t v) {
     const mx_resume_t *at = f->at;
     mx_resume_t *over = mx_ir_alloc(vm, sizeof(mx_resume_t));
     *over = (mx_resume_t) {
-        .cache = (mx_resume_cache_t) {0},
+        .cache = (mx_resume_cache_t) {},
         .want = at->want,
         .out = at->out,
         .kind = at->kind,

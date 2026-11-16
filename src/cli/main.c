@@ -225,7 +225,7 @@ mx_main_exit_t mx_main_require(mx_t *vm, const char *prog, const char *spec) {
     }
     mx_obj_table_t *g = mx_obj_get_table(mx_lua_of(vm)->std);
     mx_obj_t require = mx_table_get(g, mx_obj_intern_strn(vm, "require", 7));
-    mx_obj_t args[1] = {mx_obj_new_string(vm, module)};
+    mx_obj_t *args = (mx_obj_t[1]) {mx_obj_new_string(vm, module)};
     mx_obj_t got = mx_call(vm, require, 1, args);
     if (mx_obj_is_error(got)) {
         mx_main_report(vm, prog, got);

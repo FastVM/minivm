@@ -23,7 +23,6 @@ struct mx_scratch_t {
 
 void mx_scratch_init(mx_t *vm);
 void mx_scratch_free(mx_t *vm);
-uint32_t mx_scratch_hash(const char *str, size_t len);
 void mx_scratch_push(mx_t *vm, mx_arena_t *arena);
 void mx_scratch_pop(mx_t *vm);
 void *mx_scratch_alloc(mx_t *vm, size_t size);

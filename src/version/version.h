@@ -26,19 +26,23 @@ enum {
     MX_RESUME_RETURN,
 };
 
+typedef struct mx_resume_way_t mx_resume_way_t;
 typedef struct mx_resume_cache_t mx_resume_cache_t;
 typedef struct mx_kind_vec_t mx_kind_vec_t;
 typedef struct mx_versions_t mx_versions_t;
 typedef struct mx_version_table_t mx_version_table_t;
 typedef struct mx_version_key_t mx_version_key_t;
 
-struct mx_resume_cache_t {
-    uintptr_t key;
-    uintptr_t code;
-    uintptr_t *more;
+struct mx_resume_way_t {
+    uint64_t key;
+    uint8_t *code;
 };
 
-#define MX_RESUME_CACHE_WORDS (sizeof(mx_resume_cache_t) / sizeof(uintptr_t))
+struct __attribute__((packed)) mx_resume_cache_t {
+    uint64_t key;
+    uint8_t *code;
+    mx_resume_way_t *more;
+};
 
 struct mx_resume_t {
     mx_resume_cache_t cache;
@@ -58,12 +62,12 @@ struct mx_resume_t {
     mx_ir_block_t *target;
     union {
         mx_ir_block_t *target2;
-        uintptr_t *next_ip;
+        uint8_t *next_ip;
     };
 };
 
 struct mx_version_t {
-    uintptr_t *code;
+    uint8_t *code;
     mx_ir_block_t *block;
     const mx_kind_t *kinds;
     const mx_kind_t *out;

@@ -176,12 +176,12 @@ void mx_dump_func(mx_dump_writer_t *w, mx_ir_block_t *head) {
     for (uint32_t i = 0; i < blocks.len; i++) {
         mx_ir_block_t *block = blocks.ptr[i];
         uint32_t ninstrs = 0;
-        mx_ir_cursor_t count = (mx_ir_cursor_t) {0};
+        mx_ir_cursor_t count = (mx_ir_cursor_t) {};
         while (mx_ir_block_next(block, block->code_len, &count).is_valid) {
             ninstrs += 1;
         }
         mx_dump_uv(w, ninstrs);
-        mx_ir_cursor_t cur = (mx_ir_cursor_t) {0};
+        mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
         for (mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur); step.is_valid; step = mx_ir_block_next(block, block->code_len, &cur)) {
             mx_str_append_byte(w->out, (char)step.instr.op);
             mx_dump_range(w, &step.instr.range);
@@ -420,7 +420,7 @@ bool mx_dump_instr_ok(mx_dump_reader_t *r, mx_ir_instr_opcode_t op, bool has_out
             return has_out && nargs == 1 && mx_dump_is_lit(args[0], MX_KIND_BLOCK);
         }
         case MX_IR_INSTR_OPCODE_TABLE_NEW: {
-            return has_out && nargs == 1 && mx_dump_is_index(args[0], (uint64_t)1 << 32);
+            return has_out && nargs == 1 && mx_dump_is_index(args[0], UINT64_C(1) << 32);
         }
         case MX_IR_INSTR_OPCODE_TABLE_SET: {
             return !has_out && nargs == 3;

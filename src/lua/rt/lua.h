@@ -4,8 +4,6 @@
 #if !defined(MX_HEADER_LUA_RT_LUA)
 #define MX_HEADER_LUA_RT_LUA
 
-#include <setjmp.h>
-
 #include "pattern.h"
 #include "../../value/kind.h"
 #include "../../vm/vm.h"

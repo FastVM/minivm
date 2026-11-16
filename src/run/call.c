@@ -166,7 +166,9 @@ mx_run_result_t mx_resume(mx_t *vm, mx_thread_t *co, uint32_t nargs, const mx_ob
     vm->no_gc = 0;
     co->nest = th->nest + th->protects + 1;
     mx_obj_t *copy = mx_mem_alloc(sizeof(mx_obj_t) * (nargs + 1));
-    memcpy(copy, args, sizeof(mx_obj_t) * nargs);
+    for (uint32_t i = 0; i < nargs; i++) {
+        copy[i] = args[i];
+    }
     mx_run_result_t res = mx_run_body(vm, &(mx_run_entry_t) { .start = MX_RUN_START_RESUME, .thread = co, .args = copy, .nargs = nargs });
     mx_mem_free(copy);
     co->resumer = NULL;

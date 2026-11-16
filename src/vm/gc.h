@@ -72,7 +72,6 @@
 #define MX_GC_MINORS_PER_MAJOR 1024
 #define MX_GC_MAJOR_GROWTH_MAX 8
 #define MX_GC_SLAB_BYTES ((size_t)2 << 20)
-#define MX_GC_HASH_MULT UINT64_C(0x9E3779B97F4A7C15)
 
 typedef uint8_t mx_gc_param_t;
 enum {
@@ -319,7 +318,6 @@ size_t mx_gc_block_index_slot(mx_gc_t *gc, uintptr_t base);
 void mx_gc_block_index_rebuild(mx_gc_t *gc);
 bool mx_gc_block_owned(mx_gc_t *gc, void *ptr);
 void mx_gc_interns_sweep(mx_t *vm, mx_gc_t *gc);
-void mx_gc_obj_start_set(mx_gc_block_t *block, void *ptr);
 bool mx_gc_obj_start_test(mx_gc_block_t *block, void *ptr);
 uint8_t *mx_gc_block_data(mx_gc_block_t *block);
 size_t mx_gc_line_of(mx_gc_block_t *block, void *ptr);
@@ -372,6 +370,11 @@ static inline bool mx_gc_has_byte(uint64_t word, uint8_t byte) {
     return ((x - UINT64_C(0x0101010101010101)) & ~x & UINT64_C(0x8080808080808080)) != 0;
 }
 
+static inline void mx_gc_obj_start_set(mx_gc_block_t *block, void *ptr) {
+    size_t slot = ((uintptr_t)ptr - (uintptr_t)block) / 8;
+    block->starts[slot >> 4] |= (uint16_t)(1u << (slot & 15));
+}
+
 static inline void mx_gc_head_clear_flags(void *obj) {
     mx_obj_head_t *head = obj;
     *head = (mx_obj_head_t) { .kind = head->kind };
@@ -386,10 +389,8 @@ static inline void *mx_gc_alloc(mx_t *vm, size_t size) {
     uint8_t *ret = gc->small.cursor;
     if (bytes <= MX_GC_LINE_SIZE && ret != NULL && bytes <= (size_t)(gc->small.limit - ret)) {
         gc->small.cursor = ret + bytes;
-        mx_gc_block_t *block = gc->small.block;
-        size_t slot = ((uintptr_t)ret - (uintptr_t)block) / 8;
-        block->starts[slot >> 4] |= (uint16_t)(1u << (slot & 15));
-        *(mx_obj_head_t *)ret = (mx_obj_head_t) {0};
+        mx_gc_obj_start_set(gc->small.block, ret);
+        *(mx_obj_head_t *)ret = (mx_obj_head_t) {};
         gc->cycle.bytes_since_gc += bytes;
         if (MX_GC_STRESS != 0 || gc->cycle.bytes_since_gc >= gc->cycle.threshold) {
             vm->is_gc_pending = true;

@@ -8,14 +8,14 @@ mx_location_range_t mx_resume_range(const mx_resume_t *rec) {
 }
 
 uint32_t mx_version_kinds_hash(const mx_kind_t *kinds, uint32_t n) {
-    uint64_t h = ((uint64_t)n + 1) * UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t h = ((uint64_t)n + 1) * MX_VM_HASH_MULT;
     uint32_t i = 0;
     while (i + 4 <= n) {
         uint64_t w = (uint64_t)kinds[i]
             | ((uint64_t)kinds[i + 1] << 16)
             | ((uint64_t)kinds[i + 2] << 32)
             | ((uint64_t)kinds[i + 3] << 48);
-        h = (h ^ w) * UINT64_C(0x9e3779b97f4a7c15);
+        h = (h ^ w) * MX_VM_HASH_MULT;
         h ^= h >> 29;
         i += 4;
     }
@@ -23,7 +23,7 @@ uint32_t mx_version_kinds_hash(const mx_kind_t *kinds, uint32_t n) {
     for (uint32_t j = i; j < n; j++) {
         tail |= (uint64_t)kinds[j] << (16 * (j - i));
     }
-    uint64_t mixed = (h ^ tail) * UINT64_C(0x9e3779b97f4a7c15);
+    uint64_t mixed = (h ^ tail) * MX_VM_HASH_MULT;
     uint32_t folded = (uint32_t)(mixed ^ (mixed >> 32));
     if (folded == 0) {
         return 1;
@@ -87,7 +87,7 @@ void mx_version_caches_free(mx_t *vm) {
     }
     vm->version_caches = NULL;
     mx_mem_free(vm->kind_vecs.ptr);
-    vm->kind_vecs = (mx_kind_vecs_t) {0};
+    vm->kind_vecs = (mx_kind_vecs_t) {};
 }
 
 uintptr_t *mx_version_slot(mx_t *vm, mx_ir_block_t *block) {
@@ -331,7 +331,7 @@ mx_version_t *mx_version_again(mx_t *vm, mx_version_t *rb, bool is_resumed) {
 mx_version_t *mx_version_entry(mx_t *vm, mx_ir_block_t *block, const mx_obj_t *args, uint32_t nargs) {
     mx_ir_func_t *func = block->func;
     if (func->nparams <= 3 && !vm->is_hooked) {
-        uint64_t short_key = (uint64_t)1 << 48;
+        uint64_t short_key = UINT64_C(1) << 48;
         for (uint32_t i = 0; i < func->nparams && i < nargs; i++) {
             short_key |= (uint64_t)args[i].kind << (16 * i);
         }
@@ -365,7 +365,7 @@ mx_version_t *mx_version_entry_slow(mx_t *vm, mx_ir_block_t *block, const mx_obj
 mx_version_t *mx_version_args(mx_t *vm, mx_ir_block_t *block, const mx_kind_t *kinds, uint32_t nargs) {
     mx_ir_func_t *func = block->func;
     if (func->nparams <= 3 && !vm->is_hooked) {
-        uint64_t short_key = (uint64_t)1 << 48;
+        uint64_t short_key = UINT64_C(1) << 48;
         for (uint32_t i = 0; i < func->nparams && i < nargs; i++) {
             short_key |= (uint64_t)kinds[i] << (16 * i);
         }

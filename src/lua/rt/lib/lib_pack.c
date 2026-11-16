@@ -217,7 +217,7 @@ int32_t mx_std_string_pack(mx_std_state_t *ls) {
                     int64_t n = mx_std_checkinteger(ls, arg);
                     bool fits;
                     if (size > 0 && size < MX_STD_PACK_INTSIZE) {
-                        int64_t lim = (int64_t)1 << ((size * 8) - 1);
+                        int64_t lim = INT64_C(1) << ((size * 8) - 1);
                         fits = -lim <= n && n < lim;
                     } else {
                         fits = true;
@@ -231,7 +231,7 @@ int32_t mx_std_string_pack(mx_std_state_t *ls) {
                 }
                 case MX_STD_PACK_UINT: {
                     int64_t n = mx_std_checkinteger(ls, arg);
-                    if (size < MX_STD_PACK_INTSIZE && (uint64_t)n >= ((uint64_t)1 << (size * 8))) {
+                    if (size < MX_STD_PACK_INTSIZE && (uint64_t)n >= (UINT64_C(1) << (size * 8))) {
                         mx_std_argerror(ls, arg, "unsigned overflow");
                     } else {
                         mx_std_pack_packint(&b, (uint64_t)n, h.is_little, (int32_t)size, false);
@@ -269,7 +269,7 @@ int32_t mx_std_string_pack(mx_std_state_t *ls) {
                     mx_std_str_t sv = mx_std_checkstring(ls, arg);
                     const char *s = sv.ptr;
                     size_t len = sv.len;
-                    if (size < MX_STD_PACK_SIZET && len >= ((size_t)1 << (size * 8))) {
+                    if (size < MX_STD_PACK_SIZET && len >= (UINT64_C(1) << (size * 8))) {
                         mx_std_argerror(ls, arg, "string length does not fit in given size");
                     } else {
                         mx_std_pack_packint(&b, (uint64_t)len, h.is_little, (int32_t)size, false);
@@ -338,7 +338,7 @@ int64_t mx_std_pack_unpackint(mx_std_state_t *ls, const char *str, bool is_littl
         res = (res << 8) | (uint8_t)str[mx_std_pack_index(i, size, is_little)];
     }
     if (size < MX_STD_PACK_INTSIZE && issigned) {
-        uint64_t mask = (uint64_t)1 << (size * 8 - 1);
+        uint64_t mask = UINT64_C(1) << (size * 8 - 1);
         return (int64_t)((res ^ mask) - mask);
     } else if (size > MX_STD_PACK_INTSIZE) {
         uint8_t mask;

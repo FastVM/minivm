@@ -275,7 +275,7 @@ mx_obj_num_t mx_std_str2int(const char *str) {
     if (!any || is_overflow || *rest != '\0') {
         return (mx_obj_num_t) { .value = mx_obj_of_nil(), .is_num = false };
     } else if (neg) {
-        return (mx_obj_num_t) { .value = mx_obj_of_int((int64_t)((uint64_t)0 - acc)), .is_num = true };
+        return (mx_obj_num_t) { .value = mx_obj_of_int((int64_t)(UINT64_C(0) - acc)), .is_num = true };
     } else {
         return (mx_obj_num_t) { .value = mx_obj_of_int((int64_t)acc), .is_num = true };
     }

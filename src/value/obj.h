@@ -74,7 +74,6 @@ mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len);
 void mx_intern_remove(mx_t *vm, mx_str_t *buf);
 mx_str_t *mx_intern_tomb(void);
 void mx_intern_grow(mx_t *vm);
-mx_obj_t mx_intern_insert(mx_t *vm, const char *bytes, uint32_t len);
 
 static inline bool mx_obj_is_nil(mx_obj_t o) {
     return o.kind == MX_KIND_NIL;

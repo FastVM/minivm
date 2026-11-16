@@ -231,24 +231,24 @@ static inline bool mx_ir_func_has_hidden_pack(const mx_ir_func_t *func) {
     return false;
 }
 
-static inline uint32_t mx_ir_block_cap(const mx_ir_block_t *block) {
-    if (block->code == NULL) {
-        return 0;
-    }
+static inline uint32_t mx_ir_cap_for(size_t need) {
     uint32_t cap = 64;
-    while (cap < block->code_len + block->branch_len) {
+    while (cap < need) {
         cap *= 2;
     }
     return cap;
 }
 
+static inline uint32_t mx_ir_block_cap(const mx_ir_block_t *block) {
+    if (block->code == NULL) {
+        return 0;
+    }
+    return mx_ir_cap_for(block->code_len + block->branch_len);
+}
+
 static inline void mx_ir_block_grow(mx_ir_block_t *block, size_t need) {
     if (need > mx_ir_block_cap(block)) {
-        uint32_t ncap = 64;
-        while (ncap < need) {
-            ncap *= 2;
-        }
-        block->code = mx_mem_realloc(block->code, ncap);
+        block->code = mx_mem_realloc(block->code, mx_ir_cap_for(need));
     }
 }
 
@@ -277,7 +277,7 @@ static inline bool mx_ir_live_test(const uint64_t *mask, uint32_t reg) {
 }
 
 static inline void mx_ir_live_set(uint64_t *mask, uint32_t reg) {
-    mask[reg >> 6] |= (uint64_t)1 << (reg & 63);
+    mask[reg >> 6] |= UINT64_C(1) << (reg & 63);
 }
 
 void *mx_ir_alloc(mx_t *vm, size_t size);

@@ -298,8 +298,7 @@ void mx_gc_free(mx_t *vm, mx_gc_t *gc) {
 }
 
 size_t mx_gc_block_index_slot(mx_gc_t *gc, uintptr_t base) {
-    uint64_t h = (uint64_t)(base / MX_GC_BLOCK_SIZE) * MX_GC_HASH_MULT;
-    return (size_t)(h >> 32) & (gc->block_index.len - 1);
+    return mx_vm_hash_slot(base / MX_GC_BLOCK_SIZE, gc->block_index.len);
 }
 
 void mx_gc_block_index_rebuild(mx_gc_t *gc) {
@@ -349,11 +348,6 @@ bool mx_gc_block_owned(mx_gc_t *gc, void *ptr) {
             return false;
         }
     }
-}
-
-void mx_gc_obj_start_set(mx_gc_block_t *block, void *ptr) {
-    size_t slot = ((uintptr_t)ptr - (uintptr_t)block) / 8;
-    block->starts[slot >> 4] |= (uint16_t)(1u << (slot & 15));
 }
 
 bool mx_gc_obj_start_test(mx_gc_block_t *block, void *ptr) {
@@ -769,8 +763,7 @@ bool mx_gc_step(mx_t *vm, size_t kilobytes) {
 }
 
 size_t mx_gc_large_index_slot(mx_gc_t *gc, uintptr_t payload) {
-    uint64_t h = (uint64_t)(payload >> 4) * MX_GC_HASH_MULT;
-    return (size_t)(h >> 32) & (gc->larges.index.len - 1);
+    return mx_vm_hash_slot(payload >> 4, gc->larges.index.len);
 }
 
 void mx_gc_large_index_rebuild(mx_gc_t *gc) {
@@ -892,8 +885,7 @@ void *mx_gc_evac_alloc(mx_gc_t *gc, size_t size) {
 }
 
 size_t mx_gc_ident_key_slot(const mx_gc_t *gc, uintptr_t p) {
-    uint64_t h = (uint64_t)(p >> 4) * MX_GC_HASH_MULT;
-    return (size_t)(h >> 32) & (gc->ident_keys.cap - 1);
+    return mx_vm_hash_slot(p >> 4, gc->ident_keys.cap);
 }
 
 bool mx_gc_ident_key_has(const mx_gc_t *gc, void *obj) {
@@ -1546,7 +1538,7 @@ void mx_gc_mark_roots(mx_t *vm) {
 }
 
 mx_gc_weak_t mx_gc_table_weak_mode(mx_gc_t *gc, mx_obj_table_t *table) {
-    mx_gc_weak_t got = (mx_gc_weak_t) {0};
+    mx_gc_weak_t got = (mx_gc_weak_t) {};
     if (table->meta != NULL && !mx_obj_is_nil(gc->vm->weak_mode_key)) {
         mx_obj_t mode = mx_table_get(table->meta, gc->vm->weak_mode_key);
         if (mx_obj_is_string(mode)) {
@@ -1581,7 +1573,7 @@ void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan) {
         table->meta = mx_gc_visit_obj(gc, table->meta->head.kind, table->meta, is_old_scan);
         weak = mx_gc_table_weak_mode(gc, table);
     } else {
-        weak = (mx_gc_weak_t) {0};
+        weak = (mx_gc_weak_t) {};
     }
     bool weak_keys = weak.is_weak_keys;
     bool weak_vals = weak.is_weak_vals;
@@ -1746,7 +1738,7 @@ void mx_gc_weak_clear(mx_gc_t *gc) {
         if (is_live) {
             weak = mx_gc_table_weak_mode(gc, table);
         } else {
-            weak = (mx_gc_weak_t) {0};
+            weak = (mx_gc_weak_t) {};
         }
         if (is_live && !weak.is_weak_keys && !weak.is_weak_vals) {
             table->is_weak = false;
@@ -1873,7 +1865,7 @@ bool mx_gc_retire_obj_starts(mx_gc_t *gc, mx_gc_block_t *block, size_t line) {
                 block->final_count -= 1;
                 mx_gc_finalize(gc->vm, head);
             }
-            keep &= ~((uint32_t)1 << k);
+            keep &= ~(UINT32_C(1) << k);
         } else {
             head->is_black = false;
             has_young = has_young || !head->is_old;
@@ -2218,7 +2210,7 @@ void mx_gc_caches_clear(mx_t *vm) {
         vm->str_cache[i] = NULL;
     }
     for (size_t i = 0; i < sizeof(vm->rep_cache) / sizeof(vm->rep_cache[0]); i++) {
-        vm->rep_cache[i] = (mx_rep_cache_t) {0};
+        vm->rep_cache[i] = (mx_rep_cache_t) {};
     }
     for (size_t i = 0; i < sizeof(vm->int_strs) / sizeof(vm->int_strs[0]); i++) {
         vm->int_strs[i] = NULL;
@@ -2252,7 +2244,7 @@ bool mx_gc_tick(mx_t *vm) {
 }
 
 void mx_gc_next_mark(mx_gc_t *gc) {
-    gc->evac = (mx_gc_bump_t) {0};
+    gc->evac = (mx_gc_bump_t) {};
     gc->evac_bytes = 0;
     if (gc->mark_value >= MX_GC_MARK_WRAP) {
         for (mx_gc_block_t *b = gc->blocks.live; b != NULL; b = b->next) {
@@ -2338,8 +2330,8 @@ bool mx_gc_finish(mx_t *vm) {
         gc->cycle.live_line_bytes = 0;
     }
     mx_gc_sweep_large(gc);
-    gc->small = (mx_gc_bump_t) {0};
-    gc->overflow = (mx_gc_bump_t) {0};
+    gc->small = (mx_gc_bump_t) {};
+    gc->overflow = (mx_gc_bump_t) {};
     gc->cycle.bytes_since_major += gc->cycle.bytes_since_gc;
     gc->cycle.bytes_since_gc = 0;
     vm->is_gc_pending = false;

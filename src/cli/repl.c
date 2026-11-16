@@ -63,7 +63,9 @@ void mx_repl_print_results(mx_t *vm) {
     uint32_t n = vm->rets.len;
     if (n != 0 && n <= 256) {
         mx_obj_t args[256];
-        memcpy(args, vm->rets.vals, sizeof(mx_obj_t) * n);
+        for (uint32_t i = 0; i < n; i++) {
+            args[i] = vm->rets.vals[i];
+        }
         mx_obj_t print = mx_table_get(mx_obj_get_table(mx_lua_of(vm)->std), mx_obj_intern_strn(vm, "print", 5));
         if (!mx_obj_is_nil(print)) {
             mx_call(vm, print, n, args);

@@ -37,7 +37,6 @@ void mx_luaapi_call(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_luaapi_push_cfn(mx_std_state_t *ls, mx_std_fn_t *fn, uint32_t nup);
 int32_t mx_luaapi_open_lib(mx_std_state_t *ls, const char *name);
 int32_t mx_luaapi_load_status(mx_std_state_t *ls, int32_t n, int32_t failed);
-void mx_luaapi_add_utf8(mx_str_t *out, unsigned long x);
 mx_obj_t *mx_luaapi_cfn_upval(mx_std_state_t *ls, int32_t funcindex, int32_t n);
 mx_obj_upval_t **mx_luaapi_lua_upval(mx_std_state_t *ls, int32_t funcindex, int32_t n);
 const char *mx_luaapi_upval_name(mx_std_state_t *ls, int32_t funcindex, int32_t n);

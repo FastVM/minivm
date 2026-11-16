@@ -10,11 +10,12 @@
 #define MX_KIND_MIXED ((mx_kind_t)0xffff)
 #define MX_KIND_DEAD_KEY ((mx_kind_t)0xfffd)
 #define MX_ARENA_CHUNK_BYTES ((size_t)1 << 20)
-#define MX_ARENA_ALIGN 8
+#define MX_ARENA_ALIGN ((size_t)8)
 #define MX_MEM_RESERVE_BYTES ((size_t)4 << 20)
 #define MX_MEM_RESERVE_CHUNKS 2
 #define MX_VM_FNV_OFFSET 0x811c9dc5
 #define MX_VM_FNV_PRIME 0x01000193
+#define MX_VM_HASH_MULT UINT64_C(0x9E3779B97F4A7C15)
 
 typedef uint16_t mx_kind_t;
 enum {
@@ -241,7 +242,7 @@ struct mx_arenas_t {
 };
 
 struct mx_code_scratch_t {
-    uintptr_t *ptr;
+    uint8_t *ptr;
     size_t cap;
 };
 
@@ -334,11 +335,11 @@ typedef struct mx_jit_label_t mx_jit_label_t;
 typedef struct mx_jit_pend_t mx_jit_pend_t;
 
 struct mx_jit_exit_t {
-    uintptr_t *ip;
+    uint8_t *ip;
     mx_val_t *base;
 };
 
-typedef mx_jit_exit_t mx_jit_enter_t(mx_val_t *base, mx_t *vm, uintptr_t target);
+typedef mx_jit_exit_t mx_jit_enter_t(mx_val_t *base, mx_t *vm, uint8_t *target);
 
 struct mx_jit_bit_t {
     uint32_t off;
@@ -369,7 +370,7 @@ enum {
 
 struct mx_jit_t {
     mx_jit_enter_t *enter;
-    uintptr_t back;
+    uint8_t *back;
     mx_version_t *rb;
     const mx_resume_t *hand_rec;
     const mx_obj_t *hand_vals;
@@ -478,6 +479,10 @@ void mx_arena_free(mx_arena_t *arena);
 bool mx_gc_verify_failed(const mx_t *vm);
 mx_t *mx_vm_new(void);
 void mx_vm_free(mx_t *vm);
+
+static inline size_t mx_vm_hash_slot(uint64_t key, size_t cap) {
+    return (size_t)((key * MX_VM_HASH_MULT) >> 32) & (cap - 1);
+}
 
 uint32_t mx_vm_grown_cap(uint32_t cap, uint32_t n);
 mx_obj_t *mx_vm_rets_reserve(mx_t *vm, uint32_t n);
