@@ -2372,7 +2372,7 @@ bool mx_gc_finish(mx_t *vm) {
     if (gc->is_minor) {
         gc->cycle.threshold = mx_gc_budget(gc, gc->cycle.young_line_bytes + large_bytes);
     } else {
-        gc->cycle.threshold = mx_gc_budget(gc, live_bytes);
+        gc->cycle.threshold = mx_gc_budget(gc, live_bytes / 5);
     }
 #if MX_GC_VERIFY
     if (gc->stats.verify_failures == 0) {

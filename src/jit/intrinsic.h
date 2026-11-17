@@ -12,6 +12,8 @@ uint32_t mx_jit_intrinsic_done(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_
 mx_jit_way_t mx_jit_inext_way(const mx_resume_t *rec);
 uint32_t mx_jit_inext(mx_jit_cc_t *cc, mx_jit_way_t way);
 uint32_t mx_jit_next(mx_jit_cc_t *cc, uint8_t *code, mx_kind_t k0, mx_kind_t k1);
+void mx_jit_walk_load(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t t, mx_x64_reg_t wcur, mx_x64_reg_t wend);
+uint8_t *mx_jit_walk_cursor(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t wcur, mx_x64_reg_t wend, mx_x64_reg_t k, mx_kind_t key_kind, mx_kind_t k0, mx_kind_t k1);
 uint32_t mx_jit_assert(mx_jit_cc_t *cc);
 uint32_t mx_jit_pairs(mx_jit_cc_t *cc, bool is_ipairs);
 mx_jit_pair_way_t mx_jit_next_way(const mx_resume_t *rec);

@@ -243,7 +243,7 @@ void mx_jit_copy_bytes(mx_x64_t *a) {
 }
 
 _Static_assert(offsetof(mx_str_t, len) % 8 == 0 && offsetof(mx_str_t, buf) == offsetof(mx_str_t, len) + 8 && offsetof(mx_str_t, hash) == offsetof(mx_str_t, buf) + 8, "string header words");
-_Static_assert(MX_STR_TAIL_HEADER % 8 == 0, "string tail alignment");
+_Static_assert(((MX_STR_TAIL_HEADER + 1 + 7) & ~(size_t)7) >= ((MX_STR_TAIL_HEADER + 7) & ~(size_t)7), "string image fits the smallest tail string");
 _Static_assert(sizeof(mx_rep_cache_t) == 3 * sizeof(uint64_t), "rep cache entry is three words");
 
 void mx_jit_str_image(mx_x64_t *a, const mx_str_t *image) {
@@ -269,17 +269,10 @@ void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
     int32_t gc_at = (int32_t)offsetof(mx_gc_t, small);
     int32_t cycle_at = (int32_t)offsetof(mx_gc_t, cycle);
     int32_t head = (int32_t)MX_STR_TAIL_HEADER;
-    int32_t sso_bytes = (int32_t)((sizeof(mx_str_t) + 7) & ~(size_t)7);
     mx_str_t tail = {
         .head.kind = MX_KIND_STRING,
         .is_gc = true,
         .is_tail = true,
-    };
-    mx_str_t sso = {
-        .head.kind = MX_KIND_STRING,
-        .cap = MX_STR_SSO_CAP,
-        .is_gc = true,
-        .is_sso = true,
     };
     jit->slots[MX_JIT_SLOT_STRCAT] = a->p;
     mx_x64_mov_rr(a, MX_X64_RSI, MX_X64_RAX);
@@ -287,16 +280,10 @@ void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_load32(a, MX_X64_R8, MX_X64_RSI, len_at);
     mx_x64_load32(a, MX_X64_RCX, MX_X64_RDI, len_at);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R8, MX_X64_RCX);
-    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R8, MX_STR_SSO_CAP);
-    uint8_t *long_size = mx_jit_label(a, MX_X64_CC_AE);
-    mx_x64_mov_ri(a, MX_X64_R11, (uint64_t)sso_bytes);
-    uint8_t *sized = mx_jit_label_jmp(a);
-    mx_x64_patch(long_size, a->p);
     mx_x64_lea(a, MX_X64_R11, MX_X64_R8, head + 1 + 7);
     mx_x64_alu_ri(a, MX_X64_ALU_AND, MX_X64_R11, -8);
     mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R11, MX_GC_LINE_SIZE);
     uint8_t *too_long = mx_jit_label(a, MX_X64_CC_A);
-    mx_x64_patch(sized, a->p);
     mx_x64_load(a, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, gc));
     mx_x64_load(a, MX_X64_RDX, MX_X64_RAX, gc_at + (int32_t)offsetof(mx_gc_bump_t, cursor));
     mx_x64_test_rr(a, MX_X64_RDX, MX_X64_RDX);
@@ -321,15 +308,9 @@ void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_alu_rr(a, MX_X64_ALU_SUB, MX_X64_RAX, MX_X64_RCX);
     mx_x64_shift_i(a, MX_X64_SHIFT_SHR, MX_X64_RAX, 3);
     mx_x64_bts_mr(a, MX_X64_RCX, (int32_t)offsetof(mx_gc_block_t, starts), MX_X64_RAX);
-    mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R8, MX_STR_SSO_CAP);
-    uint8_t *long_image = mx_jit_label(a, MX_X64_CC_AE);
-    mx_jit_str_image(a, &sso);
-    uint8_t *imaged = mx_jit_label_jmp(a);
-    mx_x64_patch(long_image, a->p);
     mx_jit_str_image(a, &tail);
     mx_x64_lea32(a, MX_X64_RCX, MX_X64_R8, 1);
     mx_x64_store32(a, MX_X64_RDX, (int32_t)offsetof(mx_str_t, cap), MX_X64_RCX);
-    mx_x64_patch(imaged, a->p);
     mx_x64_store32(a, MX_X64_RDX, len_at, MX_X64_R8);
     mx_x64_lea(a, MX_X64_R10, MX_X64_RDX, head);
     mx_x64_store(a, MX_X64_RDX, buf_at, MX_X64_R10);
@@ -765,6 +746,7 @@ void mx_jit_stubs(mx_t *vm) {
     jit->slots[MX_JIT_SLOT_HEAD_MISS] = (void *)mx_jit_rt_head_miss;
     jit->slots[MX_JIT_SLOT_RETURN_VALS] = (void *)mx_jit_rt_return_vals;
     jit->slots[MX_JIT_SLOT_MISS] = (void *)mx_jit_rt_miss;
+    jit->slots[MX_JIT_SLOT_CORO] = (void *)mx_jit_rt_coro;
     mx_x64_t a = { .p = jit->mem + sizeof(void *) * MX_JIT_SLOT_COUNT };
     uint8_t *enter = a.p;
     mx_x64_push(&a, MX_X64_RBX);
@@ -802,6 +784,7 @@ void mx_jit_stubs(mx_t *vm) {
     mx_jit_stub_next(jit, &a);
     mx_jit_stub_lookup_ref(jit, &a);
     mx_jit_stub_frame(jit, &a, MX_JIT_SLOT_T_FFI, MX_JIT_SLOT_FFI, MX_X64_RBX);
+    mx_jit_stub_frame(jit, &a, MX_JIT_SLOT_T_CORO, MX_JIT_SLOT_CORO, MX_X64_RBX);
     mx_jit_stub_frame(jit, &a, MX_JIT_SLOT_T_FFI_AFTER, MX_JIT_SLOT_FFI_AFTER, MX_X64_R13);
     mx_jit_stub_frame(jit, &a, MX_JIT_SLOT_T_CALL_LUA, MX_JIT_SLOT_CALL_LUA, MX_X64_RBX);
     mx_jit_stub_frame(jit, &a, MX_JIT_SLOT_T_TAILCALL_LUA, MX_JIT_SLOT_TAILCALL_LUA, MX_X64_RBX);

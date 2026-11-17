@@ -40,6 +40,28 @@ mx_obj_t mx_std_cfn_new_std(mx_t *vm, mx_std_fn_t *fn, const char *name, uint32_
     return mx_std_cfn_alloc(vm, mx_ffi_std_foreign, fn, name, nup, ups);
 }
 
+bool mx_std_udata_is(mx_t *vm, mx_obj_t v) {
+    return mx_obj_kind(v) == vm->kinds.udata && mx_obj_is_table(v);
+}
+
+void *mx_std_udata_payload(mx_obj_t v) {
+    mx_obj_table_t *t = mx_obj_get_table(v);
+    if (t->hidden == 0) {
+        return NULL;
+    } else {
+        return (uint8_t *)(uintptr_t)t->hidden + sizeof(mx_std_udata_header_t);
+    }
+}
+
+uint64_t mx_std_udata_nuv(mx_obj_t v) {
+    mx_obj_table_t *t = mx_obj_get_table(v);
+    if (t->hidden == 0) {
+        return 0;
+    } else {
+        return ((const mx_std_udata_header_t *)(uintptr_t)t->hidden)->nuv;
+    }
+}
+
 mx_obj_t mx_std_upval(mx_std_state_t *ls, uint32_t i) {
     mx_obj_cfn_t *cfn = ls->upvals;
     if (cfn == NULL || i >= cfn->len) {

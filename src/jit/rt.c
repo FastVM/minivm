@@ -1,5 +1,6 @@
 
 #include "cc.h"
+#include "../lua/rt/coro.h"
 #include "../run/op.h"
 #include "../value/num.h"
 #include "../value/obj.h"
@@ -353,6 +354,10 @@ mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uint8_t *ip, mx_versi
         herr = mx_obj_of_nil();
     }
     if (vm->pending.is_set) {
+        mx_jit_exit_t sw = mx_jit_rt_switch(vm, cw);
+        if (sw.ip != NULL) {
+            return sw;
+        }
         vm->jit.handoff = MX_JIT_HANDOFF_PENDING;
         vm->jit.hand_cw = cw;
         return (mx_jit_exit_t) { .ip = NULL, .base = after };
@@ -389,6 +394,115 @@ mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uint8_t *ip, mx_versi
             vm->jit.hand_n = vm->rets.len;
             return (mx_jit_exit_t) { .ip = NULL, .base = after };
         }
+    }
+}
+
+static inline mx_thread_t *mx_jit_switch_peer(mx_t *vm, mx_run_pending_kind_t kind, mx_thread_t *co, mx_obj_t extra) {
+    mx_thread_t *th = vm->thread;
+    mx_thread_t *to;
+    if (vm->is_hooked) {
+        return NULL;
+    } else if (kind == MX_RUN_PENDING_KIND_RESUME_WRAP && th->nest + th->protects + 1 < MX_RUN_C_DEPTH) {
+        to = co;
+    } else if (kind == MX_RUN_PENDING_KIND_YIELD && !mx_obj_is_truthy(extra) && !th->is_c_resumed && th->shape == MX_THREAD_SHAPE_WRAP) {
+        to = th->resumer;
+    } else {
+        return NULL;
+    }
+    if (to == NULL || to->frame == MX_THREAD_NONE) {
+        return NULL;
+    }
+    uint32_t at = to->frame;
+    uintptr_t link = to->slots[at].bits;
+    const mx_resume_t *rec = (const mx_resume_t *)to->slots[at + 1].bits;
+    if (mx_link_tag(link) != MX_LINK_C || mx_link_extra(link) != 0 || rec == NULL || rec->kind != MX_RESUME_VALUES || (rec->want > MX_JIT_WANT_MAX && rec->want != MX_IR_WANT_MULTI)) {
+        return NULL;
+    } else {
+        return to;
+    }
+}
+
+static inline mx_jit_exit_t mx_jit_switch_go(mx_t *vm, mx_run_pending_kind_t kind, mx_thread_t *to, uint32_t cw, const mx_obj_t *pargs, uint32_t pn) {
+    mx_thread_t *th = vm->thread;
+    uintptr_t link = to->slots[to->frame].bits;
+    const mx_resume_t *rec = (const mx_resume_t *)to->slots[to->frame + 1].bits;
+    if (kind == MX_RUN_PENDING_KIND_RESUME_WRAP) {
+        to->nest = th->nest + th->protects + 1;
+        th->status = MX_THREAD_NORMAL;
+        th->top = cw + 4;
+        to->resumer = th;
+        to->is_c_resumed = false;
+        to->token = vm->token_cur;
+        to->shape = MX_THREAD_SHAPE_WRAP;
+    } else {
+        th->status = MX_THREAD_SUSPENDED;
+        th->top = cw + 4;
+        th->resumer = NULL;
+    }
+    vm->thread = to;
+    to->status = MX_THREAD_RUNNING;
+    mx_val_t *base = to->slots + mx_link_caller(link) + 2;
+    if (rec->want == 1 && pn != 0 && !rec->has_cell_out && rec->cache.key == ((UINT64_C(2) << 48) | MX_RUN_KEY_RESUMED | pargs[0].kind)) {
+        base[rec->out] = pargs[0].val;
+        return (mx_jit_exit_t) { .ip = rec->cache.code, .base = base };
+    } else if (rec->want == 0 && !rec->has_cell_out && rec->cache.key == ((UINT64_C(1) << 48) | MX_RUN_KEY_RESUMED)) {
+        return (mx_jit_exit_t) { .ip = rec->cache.code, .base = base };
+    } else if (rec->want == MX_IR_WANT_MULTI) {
+        return (mx_jit_exit_t) { .ip = mx_jit_rt_multi(vm, rec, pargs, pn), .base = base };
+    } else {
+        return (mx_jit_exit_t) { .ip = mx_jit_rt_deliver_n(vm, base, rec, pargs, pn, true), .base = base };
+    }
+}
+
+mx_jit_exit_t mx_jit_rt_switch(mx_t *vm, uint32_t cw) {
+    const mx_run_pending_t *call = &vm->pending.call;
+    mx_thread_t *to = mx_jit_switch_peer(vm, call->kind, call->thread, call->extra);
+    if (to == NULL) {
+        return (mx_jit_exit_t) {};
+    } else {
+        vm->pending.is_set = false;
+        return mx_jit_switch_go(vm, call->kind, to, cw, vm->pending.args, call->nargs);
+    }
+}
+
+mx_jit_exit_t mx_jit_rt_coro(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb) {
+    const mx_code_call_t *op = (const void *)ip;
+    mx_obj_t fn = mx_run_arg(&op->fn, base);
+    mx_thread_t *th = vm->thread;
+    uint32_t n = op->n;
+    uint32_t above = rb->frame + 6 + 2 * n + MX_RUN_SLACK;
+    mx_run_pending_kind_t kind;
+    mx_thread_t *to;
+    if (fn.kind == MX_KIND_FFI && mx_obj_get_ffi(fn) == mx_ffi_coro_yield && th != vm->main && th->token == vm->token_cur) {
+        kind = MX_RUN_PENDING_KIND_YIELD;
+        to = mx_jit_switch_peer(vm, kind, NULL, mx_obj_of_nil());
+    } else if (fn.kind == vm->kinds.cfn && ((mx_obj_cfn_t *)mx_ref_obj(fn.val.ref))->fn == mx_ffi_coro_wrap_call) {
+        mx_thread_t *co = mx_obj_get_thread(((mx_obj_cfn_t *)mx_ref_obj(fn.val.ref))->values[0]);
+        kind = MX_RUN_PENDING_KIND_RESUME_WRAP;
+        if (co->status == MX_THREAD_SUSPENDED) {
+            to = mx_jit_switch_peer(vm, kind, co, mx_obj_of_nil());
+        } else {
+            to = NULL;
+        }
+    } else {
+        kind = MX_RUN_PENDING_KIND_CALL;
+        to = NULL;
+    }
+    if (to == NULL || op->is_spread || n > MX_RUN_SMALL || (uint32_t)(base - th->slots) + above > th->limit) {
+        return mx_jit_rt_ffi(vm, base, ip, rb);
+    } else {
+        mx_obj_t small[MX_RUN_SMALL];
+        for (uint32_t i = 0; i < n; i++) {
+            small[i] = mx_run_arg(&op->args[i], base);
+        }
+        mx_val_t *at = mx_run_reserve(vm, base, above);
+        uint32_t boff = (uint32_t)(at - th->slots);
+        uint32_t cw = boff + rb->frame;
+        th->slots[cw].bits = mx_link_make(boff - 2, MX_LINK_C);
+        th->slots[cw + 1].bits = (uintptr_t)op->rec;
+        *mx_thread_objs(th, cw + 2) = fn;
+        th->frame = cw;
+        return mx_jit_switch_go(vm, kind, to, cw, small, n);
     }
 }
 
@@ -768,9 +882,13 @@ uint8_t *mx_jit_rt_get_sk(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *f
 }
 
 uint8_t *mx_jit_rt_get_ir(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first) {
-    const mx_code_get_ir_t *op = (const void *)ip;
+    mx_code_get_ir_t *op = (void *)ip;
     mx_run_found_t got = mx_run_get(vm, mx_obj_of_table(mx_ref_obj(base[op->t].ref)), mx_obj_of_int(base[op->k].i64));
-    return mx_jit_rt_found(vm, base, op->rec, got, first);
+    uint8_t *code = mx_jit_rt_found(vm, base, op->rec, got, first);
+    if (code != NULL && !op->rec->has_cell_out) {
+        op->hot = (mx_code_hot_t) { .code = code, .kind = got.value.kind };
+    }
+    return code;
 }
 
 uint8_t *mx_jit_rt_get_ik(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *first) {

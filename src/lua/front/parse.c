@@ -2036,6 +2036,7 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         mx_ir_arg_t args[2] = {first.arg, step_arg};
         mx_gen_move(d, (uint32_t)iter.reg, mx_gen_call_prim(d, mx_prim_forprep_initial, args, 2, start));
     }
+    bool is_int_loop = is_step_lit && mx_obj_is_int(step.arg.lit) && mx_gen_is_numeral(&first) && mx_obj_is_int(first.arg.lit);
     bool is_unit = is_step_lit && mx_obj_is_int(step.arg.lit) && (mx_obj_get_int(step.arg.lit) == 1 || mx_obj_get_int(step.arg.lit) == -1);
     mx_ir_arg_t stop_arg;
     if (is_unit && mx_gen_is_numeral(&limit) && mx_obj_is_int(limit.arg.lit)) {
@@ -2074,7 +2075,11 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         aargs[0] = iter;
         aargs[1] = step_arg;
         mx_gen_instr(d, MX_IR_INSTR_OPCODE_ADD, iter, aargs, mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}));
-        mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, start);
+        if (is_int_loop) {
+            mx_gen_jump(d, body);
+        } else {
+            mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, start);
+        }
     }
     d->fn->cur = exit;
     return NULL;

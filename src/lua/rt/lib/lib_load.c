@@ -1,6 +1,5 @@
 
 #include "../api/std.h"
-#include "../api/std_luaapi.h"
 #include "../lua.h"
 #include "../../front/chunk.h"
 #include "../../front/dump.h"
@@ -336,82 +335,6 @@ int32_t mx_std_package_searchpath(mx_std_state_t *ls) {
     return mx_std_package_searchpath_aux(ls, name, path, sep, dirsep);
 }
 
-mx_std_libstat_t mx_std_package_lookforfunc(mx_std_state_t *ls, const char *path, const char *sym) {
-    int32_t scope;
-    if (sym[0] == '*') {
-        scope = RTLD_GLOBAL;
-    } else {
-        scope = RTLD_LOCAL;
-    }
-    void *lib = dlopen(path, RTLD_NOW | scope);
-    if (lib == NULL) {
-        mx_std_pushstring(ls, dlerror());
-        return MX_STD_LIBSTAT_LIB;
-    } else if (sym[0] == '*') {
-        mx_std_pushboolean(ls, true);
-        return MX_STD_LIBSTAT_OK;
-    }
-    mx_std_fn_t *fn = (mx_std_fn_t *)dlsym(lib, sym);
-    if (fn == NULL) {
-        mx_std_pushstring(ls, dlerror());
-        return MX_STD_LIBSTAT_FUNC;
-    }
-    mx_luaapi_push_cfn(ls, fn, 0);
-    return MX_STD_LIBSTAT_OK;
-}
-
-mx_std_libstat_t mx_std_package_loadfunc(mx_std_state_t *ls, const char *filename, const char *modname) {
-    mx_str_t *name = mx_str_new();
-    for (const char *p = modname; *p != '\0'; p++) {
-        if (*p == '.') {
-            mx_str_append_byte(name, '_');
-        } else {
-            mx_str_append_byte(name, *p);
-        }
-    }
-    const char *mark = strchr(name->buf, '-');
-    mx_str_t *sym = mx_str_new();
-    mx_std_libstat_t st;
-    if (mark == NULL) {
-        mx_str_format(sym, "luaopen_%s", name->buf);
-        st = mx_std_package_lookforfunc(ls, filename, sym->buf);
-    } else {
-        mx_str_format(sym, "luaopen_%.*s", (int32_t)(mark - name->buf), name->buf);
-        mx_std_libstat_t first = mx_std_package_lookforfunc(ls, filename, sym->buf);
-        if (first == MX_STD_LIBSTAT_FUNC) {
-            mx_std_pop(ls, 1);
-            sym->len = 0;
-            mx_str_format(sym, "luaopen_%s", mark + 1);
-            st = mx_std_package_lookforfunc(ls, filename, sym->buf);
-        } else {
-            st = first;
-        }
-    }
-    mx_str_free(sym);
-    mx_str_free(name);
-    return st;
-}
-
-int32_t mx_std_package_loadlib(mx_std_state_t *ls) {
-    const char *path = mx_std_checkstring(ls, 1).ptr;
-    const char *init = mx_std_checkstring(ls, 2).ptr;
-    if (ls->vm->std_error.is_set) {
-        return 0;
-    }
-    mx_std_libstat_t st = mx_std_package_lookforfunc(ls, path, init);
-    if (st == MX_STD_LIBSTAT_OK) {
-        return 1;
-    }
-    mx_std_pushnil(ls);
-    mx_std_insert(ls, -2);
-    if (st == MX_STD_LIBSTAT_LIB) {
-        mx_std_pushstring(ls, "open");
-    } else {
-        mx_std_pushstring(ls, "init");
-    }
-    return 3;
-}
-
 const char *mx_std_package_path(mx_std_state_t *ls, const char *field) {
     mx_std_push(ls, mx_std_upval(ls, 0));
     mx_std_getfield(ls, -1, field);
@@ -459,6 +382,18 @@ int32_t mx_std_package_searcher_lua(mx_std_state_t *ls) {
     return 2;
 }
 
+int32_t mx_std_package_loadlib(mx_std_state_t *ls) {
+    mx_std_checkstring(ls, 1);
+    mx_std_checkstring(ls, 2);
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    }
+    mx_std_pushnil(ls);
+    mx_std_pushstring(ls, "C modules are not supported");
+    mx_std_pushstring(ls, "absent");
+    return 3;
+}
+
 int32_t mx_std_package_searcher_c(mx_std_state_t *ls) {
     const char *name = mx_std_checkstring(ls, 1).ptr;
     if (ls->vm->std_error.is_set) {
@@ -471,11 +406,7 @@ int32_t mx_std_package_searcher_c(mx_std_state_t *ls) {
         return 1;
     }
     const char *filename = mx_std_tostring(ls, -1).ptr;
-    if (mx_std_package_loadfunc(ls, filename, name) != MX_STD_LIBSTAT_OK) {
-        return mx_std_error(ls, "error loading module '%s' from file '%s':\n\t%s", name, filename, mx_std_tostring(ls, -1).ptr);
-    }
-    mx_std_pushstring(ls, filename);
-    return 2;
+    return mx_std_error(ls, "error loading module '%s' from file '%s':\n\tC modules are not supported", name, filename);
 }
 
 int32_t mx_std_package_searcher_croot(mx_std_state_t *ls) {
@@ -496,15 +427,7 @@ int32_t mx_std_package_searcher_croot(mx_std_state_t *ls) {
         return 1;
     }
     const char *filename = mx_std_tostring(ls, -1).ptr;
-    mx_std_libstat_t st = mx_std_package_loadfunc(ls, filename, name);
-    if (st == MX_STD_LIBSTAT_LIB) {
-        return mx_std_error(ls, "error loading module '%s' from file '%s':\n\t%s", name, filename, mx_std_tostring(ls, -1).ptr);
-    } else if (st == MX_STD_LIBSTAT_FUNC) {
-        mx_std_pushfstring(ls, "no module '%s' in file '%s'", name, filename);
-        return 1;
-    }
-    mx_std_pushstring(ls, filename);
-    return 2;
+    return mx_std_error(ls, "error loading module '%s' from file '%s':\n\tC modules are not supported", name, filename);
 }
 
 int32_t mx_std_package_require(mx_std_state_t *ls) {

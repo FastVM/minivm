@@ -7,6 +7,7 @@
 #include "cc.h"
 
 void mx_jit_alu(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint32_t b);
+bool mx_jit_refold(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, mx_x64_reg_t ra, uint64_t imm);
 void mx_jit_alu_i(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint64_t imm);
 void mx_jit_sub_ir(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint64_t imm);
 void mx_jit_mul(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint32_t b);

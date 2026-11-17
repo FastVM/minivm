@@ -23,6 +23,7 @@ void mx_jit_set_sk(mx_jit_cc_t *cc);
 void mx_jit_init_sk(mx_jit_cc_t *cc);
 void mx_jit_init_ik(mx_jit_cc_t *cc);
 void mx_jit_table_new(mx_jit_cc_t *cc);
+mx_x64_reg_t mx_jit_table_alloc(mx_jit_cc_t *cc, uint32_t out, bool is_full);
 void mx_jit_bump_table(mx_jit_cc_t *cc, bool is_full, uint8_t *stub);
 void mx_jit_varargs(mx_jit_cc_t *cc);
 void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop);

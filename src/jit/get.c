@@ -67,6 +67,29 @@ mx_jit_way_t mx_jit_value_way(const mx_resume_t *rec) {
     return (mx_jit_way_t) { .code = NULL, .kind = MX_KIND_NIL };
 }
 
+mx_jit_way_t mx_jit_pick_way(const mx_jit_cc_t *cc, const mx_resume_t *rec, const mx_code_hot_t *hot) {
+    uint64_t key = rec->cache.key;
+    uint8_t *code = rec->cache.code;
+    for (uint32_t i = 0; i < MX_RESUME_WAYS && !rec->has_cell_out; i++) {
+        uint64_t flags = key & (MX_RUN_KEY_HOOKED | MX_RUN_KEY_RESUMED);
+        if (code != NULL && code == cc->first && (key >> 48) == 2 && flags == 0 && (mx_kind_t)key != MX_KIND_NIL) {
+            return (mx_jit_way_t) { .code = code, .kind = (mx_kind_t)key };
+        } else if (i + 1 < MX_RESUME_WAYS && rec->cache.more != NULL) {
+            key = rec->cache.more[i].key;
+            code = rec->cache.more[i].code;
+        } else {
+            code = NULL;
+        }
+    }
+    if (mx_jit_has_hot(hot)) {
+        return (mx_jit_way_t) { .code = hot->code, .kind = hot->kind };
+    } else if (rec->has_cell_out) {
+        return (mx_jit_way_t) { .code = NULL, .kind = MX_KIND_NIL };
+    } else {
+        return mx_jit_value_way(rec);
+    }
+}
+
 mx_jit_way_t mx_jit_any_way(const mx_resume_t *rec) {
     uint64_t key = rec->cache.key;
     uint8_t *code = rec->cache.code;
@@ -186,7 +209,13 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
         uint32_t abs = cc->off + op->t;
         int32_t val_kind_at = (int32_t)offsetof(mx_table_entry_t, val_kind);
         int32_t val_at = (int32_t)offsetof(mx_table_entry_t, val);
-        uint8_t slot = mx_jit_slot_of(cc, abs, op->key);
+        bool is_upslot = cc->upalias == abs && hint < (UINT64_C(1) << MX_JIT_UPSLOT_SHIFT);
+        uint8_t slot;
+        if (is_upslot) {
+            slot = mx_jit_upslot_of(cc, cc->upalias_index, hint, op->key);
+        } else {
+            slot = mx_jit_slot_of(cc, abs, op->key);
+        }
         if (slot != MX_JIT_NONE) {
             cc->age += 1;
             cc->g[slot].age = cc->age;
@@ -213,8 +242,8 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
             } else {
                 land_size = UINT32_MAX;
             }
-            bool is_slot = out != op->t && has_hint;
-            mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, op->key, at, stub, land_size, is_slot);
+            bool is_slot = out != op->t && has_hint && !is_upslot;
+            mx_jit_miss_t miss = mx_jit_miss_seq(cc, rec, out, t, MX_JIT_NONE, MX_KIND_STRING, op->key, at, stub, land_size, is_slot || is_upslot);
             bool is_merged = has_hint && rec->cache.more == NULL;
             mx_kind_t hint_kind;
             if (is_merged) {
@@ -256,9 +285,40 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
             }
             if (is_slot) {
                 mx_jit_make_slot(cc, abs, op->key, at);
+            } else if (is_upslot) {
+                mx_jit_make_upslot(cc, cc->upalias_index, hint, op->key, at);
+                if (cc->nhead == 0) {
+                    mx_jit_note_seen(cc, mx_jit_upslot_fact(cc->upalias_index, hint), op->key);
+                }
             }
             return mx_jit_finish_get(cc, rec, out, edge, kind, MX_X64_RCX, at + val_at);
         }
+    }
+}
+
+bool mx_jit_arg_is(mx_ir_arg_t arg, uint32_t reg) {
+    return arg.type == MX_IR_ARG_TYPE_REG && arg.reg == reg;
+}
+
+bool mx_jit_slot_reused(const mx_ir_block_t *block, uint32_t t, uint32_t k) {
+    mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
+    mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur);
+    while (step.is_valid) {
+        const mx_ir_instr_t *in = &step.instr;
+        if (in->op == MX_IR_INSTR_OPCODE_TABLE_SET && mx_jit_arg_is(in->args[0], t) && mx_jit_arg_is(in->args[1], k)) {
+            return true;
+        } else if (mx_jit_arg_is(in->out, t) || mx_jit_arg_is(in->out, k)) {
+            return false;
+        }
+        step = mx_ir_block_next(block, block->code_len, &cur);
+    }
+    if (block->branch_op == MX_IR_BRANCH_OPCODE_TABLE_GET) {
+        mx_ir_branch_t br = mx_ir_block_branch(block);
+        mx_ir_arg_read_t a0 = mx_ir_arg_read(br.args_enc);
+        mx_ir_arg_read_t a1 = mx_ir_arg_read(a0.next);
+        return mx_jit_arg_is(a0.arg, t) && mx_jit_arg_is(a1.arg, k);
+    } else {
+        return false;
     }
 }
 
@@ -300,21 +360,13 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
         return mx_jit_finish_get(cc, rec, out, mx_jit_cell(cc, hot->code), hot->kind, t, slot);
     } else {
         uint8_t *stub = mx_jit_get_stub(cc, hop);
-        bool has_hot = mx_jit_has_hot(hot);
-        mx_jit_way_t way = mx_jit_value_way(rec);
-        if ((!has_hot && (way.code == NULL || rec->has_cell_out)) || (hop == MX_HOP_TABLE_GET_IK && at >= (UINT64_C(1) << 24))) {
+        mx_jit_way_t way = mx_jit_pick_way(cc, rec, hot);
+        if (way.code == NULL || (hop == MX_HOP_TABLE_GET_IK && at >= (UINT64_C(1) << 24))) {
             mx_x64_jmp(&cc->hot, stub);
             return 0;
         } else {
-            mx_code_edge_t *edge;
-            mx_kind_t kind;
-            if (has_hot) {
-                edge = mx_jit_cell(cc, hot->code);
-                kind = hot->kind;
-            } else {
-                edge = mx_jit_cell(cc, way.code);
-                kind = way.kind;
-            }
+            mx_code_edge_t *edge = mx_jit_cell(cc, way.code);
+            mx_kind_t kind = way.kind;
             uint8_t known;
             if (hop == MX_HOP_TABLE_GET_IR) {
                 known = mx_jit_array_of(cc, cc->off + treg, cc->off + ir->k);
@@ -363,8 +415,11 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
                         mx_x64_jmp(&cc->cold, stub);
                     }
                 }
-                mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
-                mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+                if (cc->g[t].proof != MX_JIT_PROOF_PLAIN) {
+                    mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
+                    mx_x64_jcc(&cc->hot, MX_X64_CC_E, stub);
+                    cc->g[t].proof = MX_JIT_PROOF_PLAIN;
+                }
                 int32_t disp;
                 if (hop == MX_HOP_TABLE_GET_IR) {
                     mx_x64_lea(&cc->hot, MX_X64_RAX, k, -1);
@@ -381,7 +436,7 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
                     disp = (int32_t)(at * sizeof(mx_obj_t));
                 }
                 mx_jit_kind_ways(cc, rec, out, kind, MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, kind), disp + (int32_t)offsetof(mx_obj_t, val), stub, 0, false);
-                if (hop == MX_HOP_TABLE_GET_IR && out != treg && out != ir->k) {
+                if (hop == MX_HOP_TABLE_GET_IR && out != treg && out != ir->k && mx_jit_slot_reused(rec->target, treg, ir->k)) {
                     mx_jit_make_array(cc, cc->off + treg, cc->off + ir->k);
                 }
                 return mx_jit_finish_get(cc, rec, out, edge, kind, MX_X64_RAX, disp + (int32_t)offsetof(mx_obj_t, val));

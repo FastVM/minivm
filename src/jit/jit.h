@@ -9,8 +9,10 @@
 #include "../value/table.h"
 
 #define MX_JIT_KEY_REST UINT64_C(0xffff)
+#define MX_JIT_COLD_OFFSET ((size_t)1 << 27)
 
 void mx_jit_init(mx_t *vm);
+mx_hop_t mx_jit_hop_of(const mx_t *vm, uintptr_t word);
 void mx_jit_free(mx_t *vm);
 bool mx_jit_compile(mx_t *vm, mx_version_t *rb);
 void mx_jit_recompile(mx_t *vm, mx_version_t *rb);
@@ -35,9 +37,11 @@ uint8_t *mx_jit_rt_call_fast(mx_t *vm, mx_val_t *base, uint8_t *ip);
 uint8_t *mx_jit_rt_multi(mx_t *vm, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t n);
 uint8_t *mx_jit_rt_deliver(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals);
 uint8_t *mx_jit_rt_deliver_n(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t got, bool is_resumed);
-mx_jit_exit_t mx_jit_rt_ffi(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
+mx_jit_exit_t mx_jit_rt_ffi(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb) __attribute__((noinline));
 mx_jit_exit_t mx_jit_rt_ffi_after(mx_t *vm, uint32_t boff, uint8_t *ip, mx_version_t *rb);
 mx_jit_exit_t mx_jit_rt_return(mx_t *vm, mx_val_t *base, const uint8_t *ip, mx_hop_t hop);
+mx_jit_exit_t mx_jit_rt_switch(mx_t *vm, uint32_t cw);
+mx_jit_exit_t mx_jit_rt_coro(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
 mx_jit_exit_t mx_jit_rt_return_vals(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const mx_obj_t *vals);
 mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
 mx_jit_exit_t mx_jit_rt_tailcall_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);

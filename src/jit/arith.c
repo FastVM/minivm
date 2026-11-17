@@ -6,7 +6,13 @@ void mx_jit_alu(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint
         mx_jit_alu(cc, op, out, b, a);
     } else {
         mx_x64_reg_t ra = mx_jit_use_g(cc, a);
-        if (mx_jit_is_cached(cc, b)) {
+        if (op == MX_X64_ALU_ADD && out != a && out != b && mx_jit_is_cached(cc, b)) {
+            mx_x64_reg_t rb = mx_jit_use_g(cc, b);
+            mx_x64_reg_t d = mx_jit_def_g(cc, out);
+            uint8_t *at = cc->hot.p;
+            mx_x64_lea_x1(&cc->hot, d, ra, rb, 0);
+            cc->fold = (mx_jit_fold_t) { .at = at, .end = cc->hot.p, .ip = cc->ip + sizeof(mx_code_rrr_t), .disp = 0, .d = d, .a = ra, .b = rb };
+        } else if (mx_jit_is_cached(cc, b)) {
             mx_x64_reg_t rb = mx_jit_use_g(cc, b);
             mx_x64_reg_t d = mx_jit_target_g(cc, out, a, ra);
             mx_x64_alu_rr(&cc->hot, op, d, rb);
@@ -17,11 +23,46 @@ void mx_jit_alu(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint
     }
 }
 
+bool mx_jit_refold(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, mx_x64_reg_t ra, uint64_t imm) {
+    const mx_jit_fold_t *f = &cc->fold;
+    int64_t delta;
+    if (op == MX_X64_ALU_ADD) {
+        delta = (int64_t)imm;
+    } else {
+        delta = -(int64_t)imm;
+    }
+    int64_t disp = (int64_t)f->disp + delta;
+    if (out != a || f->ip != cc->ip || f->end != cc->hot.p || f->d != ra || (op != MX_X64_ALU_ADD && op != MX_X64_ALU_SUB) || !mx_jit_fits32(imm) || disp != (int64_t)(int32_t)disp) {
+        return false;
+    } else {
+        mx_jit_target_g(cc, out, a, ra);
+        cc->hot.p = f->at;
+        if (f->b == MX_JIT_NONE) {
+            mx_x64_lea(&cc->hot, f->d, f->a, (int32_t)disp);
+        } else {
+            mx_x64_lea_x1(&cc->hot, f->d, f->a, f->b, (int32_t)disp);
+        }
+        cc->fold.end = cc->hot.p;
+        cc->fold.ip = cc->ip + sizeof(mx_code_rri_t);
+        cc->fold.disp = (int32_t)disp;
+        return true;
+    }
+}
+
 void mx_jit_alu_i(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, uint64_t imm) {
     mx_x64_reg_t ra = mx_jit_use_g(cc, a);
-    if (op == MX_X64_ALU_ADD && out != a && mx_jit_fits32(imm)) {
+    if (mx_jit_refold(cc, op, out, a, ra, imm)) {
+        return;
+    } else if (op == MX_X64_ALU_ADD && out != a && mx_jit_fits32(imm)) {
         mx_x64_reg_t d = mx_jit_def_g(cc, out);
+        uint8_t *at = cc->hot.p;
         mx_x64_lea(&cc->hot, d, ra, (int32_t)imm);
+        cc->fold = (mx_jit_fold_t) { .at = at, .end = cc->hot.p, .ip = cc->ip + sizeof(mx_code_rri_t), .disp = (int32_t)imm, .d = d, .a = ra, .b = MX_JIT_NONE };
+    } else if (op == MX_X64_ALU_SUB && out != a && mx_jit_fits32(UINT64_C(0) - imm)) {
+        mx_x64_reg_t d = mx_jit_def_g(cc, out);
+        uint8_t *at = cc->hot.p;
+        mx_x64_lea(&cc->hot, d, ra, (int32_t)(UINT64_C(0) - imm));
+        cc->fold = (mx_jit_fold_t) { .at = at, .end = cc->hot.p, .ip = cc->ip + sizeof(mx_code_rri_t), .disp = (int32_t)(UINT64_C(0) - imm), .d = d, .a = ra, .b = MX_JIT_NONE };
     } else if (mx_jit_fits32(imm)) {
         mx_x64_reg_t d = mx_jit_target_g(cc, out, a, ra);
         mx_x64_alu_ri(&cc->hot, op, d, (int32_t)imm);
@@ -60,10 +101,8 @@ void mx_jit_mul_i(mx_jit_cc_t *cc, uint32_t out, uint32_t a, uint64_t imm) {
     mx_x64_reg_t ra = mx_jit_use_g(cc, a);
     if (mx_jit_fits32(imm)) {
         if (out == a) {
-            cc->g[ra].is_dirty = true;
-            cc->g[ra].is_const = false;
-            mx_jit_drop_arrays(cc, cc->off + out);
-            mx_x64_imul_rri(&cc->hot, ra, ra, (int32_t)imm);
+            mx_x64_reg_t d = mx_jit_target_g(cc, out, a, ra);
+            mx_x64_imul_rri(&cc->hot, d, d, (int32_t)imm);
         } else {
             mx_x64_reg_t d = mx_jit_def_g(cc, out);
             mx_x64_imul_rri(&cc->hot, d, ra, (int32_t)imm);
@@ -233,6 +272,26 @@ void mx_jit_shift_i(mx_jit_cc_t *cc, bool is_left, uint32_t out, uint32_t a, int
 void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint32_t b) {
     if (out == b && out != a && (op == MX_X64_SSE_ADD || op == MX_X64_SSE_MUL)) {
         mx_jit_sse(cc, op, out, b, a);
+    } else if (cc->isa == MX_JIT_ISA_AVX && out != b) {
+        uint32_t ra = mx_jit_use_x(cc, a);
+        if (mx_jit_is_cached(cc, b)) {
+            uint32_t rb = mx_jit_use_x(cc, b);
+            uint32_t d;
+            if (out == a) {
+                d = mx_jit_target_x(cc, out, a, ra);
+            } else {
+                d = mx_jit_def_x(cc, out);
+            }
+            mx_x64_vsse_rr(&cc->hot, op, d, ra, rb);
+        } else {
+            uint32_t d;
+            if (out == a) {
+                d = mx_jit_target_x(cc, out, a, ra);
+            } else {
+                d = mx_jit_def_x(cc, out);
+            }
+            mx_x64_vsse_rm(&cc->hot, op, d, ra, MX_X64_RBX, mx_jit_disp(b));
+        }
     } else {
         uint32_t ra = mx_jit_use_x(cc, a);
         if (mx_jit_is_cached(cc, b)) {
@@ -247,23 +306,48 @@ void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint
 }
 
 void mx_jit_sse_ri(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm) {
+    double two = 2.0;
+    uint64_t two_bits;
+    memcpy(&two_bits, &two, sizeof(two_bits));
     uint32_t ra = mx_jit_use_x(cc, a);
-    uint32_t d = mx_jit_target_x(cc, out, a, ra);
-    mx_x64_sse_rip(&cc->hot, op, d, mx_jit_pool(cc, imm));
+    if (op == MX_X64_SSE_MUL && imm == two_bits && cc->isa == MX_JIT_ISA_AVX && out != a) {
+        uint32_t d = mx_jit_def_x(cc, out);
+        mx_x64_vsse_rr(&cc->hot, MX_X64_SSE_ADD, d, ra, ra);
+    } else if (op == MX_X64_SSE_MUL && imm == two_bits) {
+        uint32_t d = mx_jit_target_x(cc, out, a, ra);
+        mx_x64_sse_rr(&cc->hot, MX_X64_SSE_ADD, d, d);
+    } else if (cc->isa == MX_JIT_ISA_AVX && out != a) {
+        uint32_t d = mx_jit_def_x(cc, out);
+        mx_x64_vsse_rip(&cc->hot, op, d, ra, mx_jit_pool(cc, imm));
+    } else {
+        uint32_t d = mx_jit_target_x(cc, out, a, ra);
+        mx_x64_sse_rip(&cc->hot, op, d, mx_jit_pool(cc, imm));
+    }
 }
 
 void mx_jit_sse_ir(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm) {
     uint32_t ra = mx_jit_use_x(cc, a);
-    mx_jit_load_lit_x(cc, MX_JIT_XMM_SCRATCH, imm);
-    mx_x64_sse_rr(&cc->hot, op, MX_JIT_XMM_SCRATCH, ra);
-    uint32_t d = mx_jit_def_x(cc, out);
-    mx_x64_movaps(&cc->hot, d, MX_JIT_XMM_SCRATCH);
+    if (out != a) {
+        uint32_t d = mx_jit_def_x(cc, out);
+        mx_jit_load_lit_x(cc, d, imm);
+        mx_x64_sse_rr(&cc->hot, op, d, ra);
+    } else {
+        uint32_t d = mx_jit_alloc_x(cc);
+        mx_jit_load_lit_x(cc, d, imm);
+        mx_x64_sse_rr(&cc->hot, op, d, ra);
+        mx_jit_drop(cc, out);
+        mx_jit_set(cc, &cc->x[d], cc->off + out, true);
+    }
 }
 
 void mx_jit_to_f64(mx_jit_cc_t *cc, uint32_t x, uint32_t reg) {
-    mx_x64_xorpd(&cc->hot, x, x);
     uint8_t g = mx_jit_find_g(cc, reg);
     uint8_t cached_x = mx_jit_find_x(cc, reg);
+    if (g != MX_JIT_NONE && cc->isa == MX_JIT_ISA_AVX) {
+        mx_x64_vcvtsi2sd_rr(&cc->hot, x, MX_JIT_XMM_STILL, g);
+        return;
+    }
+    mx_x64_xorpd(&cc->hot, x, x);
     if (g != MX_JIT_NONE) {
         mx_x64_cvtsi2sd_rr(&cc->hot, x, g);
     } else if (cached_x != MX_JIT_NONE) {

@@ -6,6 +6,13 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
     const mx_resume_t *rec = frame->rec;
     uint32_t callee_abs = cc->off;
     uint32_t want = rec->want;
+    if (arg != NULL && (arg->tag & 1) == 0) {
+        uint8_t held = mx_jit_find_g(cc, (uint32_t)arg->value);
+        if (held != MX_JIT_NONE) {
+            mx_jit_settle_g(cc, held);
+        }
+    }
+    mx_jit_unlend(cc, callee_abs);
     mx_kind_t kind;
     uint8_t g;
     uint8_t x;
@@ -33,7 +40,12 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
         is_lit = true;
         lit = 0;
     }
-    mx_x64_lea(&cc->hot, MX_X64_RBX, MX_X64_RBX, -mx_jit_disp(frame->k));
+    int32_t back = mx_jit_disp(frame->k);
+    if (cc->hot.lag >= back) {
+        cc->hot.lag -= back;
+    } else {
+        mx_x64_lea(&cc->hot, MX_X64_RBX, MX_X64_RBX, -back);
+    }
     cc->off -= frame->k;
     cc->rb = frame->rb;
     cc->code = frame->code;
@@ -44,6 +56,7 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
     cc->room = frame->room;
     cc->chain = frame->chain;
     cc->ninline -= 1;
+    cc->lazy &= ~(UINT32_C(1) << cc->ninline);
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && mx_jit_fact_owner(cc->g[i].reg) >= callee_abs - 2) {
             cc->g[i].is_used = false;
@@ -62,13 +75,11 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
         if (is_lit) {
             mx_jit_move_i(cc, out, lit);
         } else if (x != MX_JIT_NONE) {
-            cc->x[x].is_pinned = true;
-            uint32_t d = mx_jit_def_x(cc, out);
-            mx_x64_movaps(&cc->hot, d, x);
+            mx_jit_drop(cc, out);
+            mx_jit_set(cc, &cc->x[x], cc->off + out, true);
         } else if (g != MX_JIT_NONE) {
-            cc->g[g].is_pinned = true;
-            mx_x64_reg_t d = mx_jit_def_g(cc, out);
-            mx_x64_mov_rr(&cc->hot, d, g);
+            mx_jit_drop(cc, out);
+            mx_jit_set(cc, &cc->g[g], cc->off + out, true);
         } else if (kind == MX_KIND_FLOAT) {
             uint32_t d = mx_jit_def_x(cc, out);
             mx_x64_movq_xr(&cc->hot, d, MX_X64_RAX);
@@ -95,6 +106,7 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
     if (mx_jit_can_stitch(cc, code)) {
         return mx_jit_continue(cc, code);
     } else {
+        mx_jit_frames_flush(cc);
         const uint64_t *live = mx_jit_live(cc, rec->target);
         mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
         mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);

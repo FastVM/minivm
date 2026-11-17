@@ -295,7 +295,11 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return sizeof(mx_code_table_init_t);
         }
         case MX_HOP_TABLE_INIT_IK: {
-            mx_jit_init_ik(cc);
+            if (mx_jit_sink_free(cc, ((const mx_code_table_init_ik_t *)(const void *)cc->ip)->t)) {
+                mx_jit_init_ik(cc);
+            } else {
+                mx_jit_sink_init(cc);
+            }
             return sizeof(mx_code_table_init_ik_t);
         }
         case MX_HOP_TABLE_INIT_SK: {
@@ -397,9 +401,15 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_TABLE_GET_SK: {
             return mx_jit_get_sk(cc);
         }
-        case MX_HOP_TABLE_GET_IR:
-        case MX_HOP_TABLE_GET_IK: {
+        case MX_HOP_TABLE_GET_IR: {
             return mx_jit_get_int(cc, hop);
+        }
+        case MX_HOP_TABLE_GET_IK: {
+            if (mx_jit_sink_free(cc, ((const mx_code_get_ik_t *)(const void *)cc->ip)->t)) {
+                return mx_jit_get_int(cc, hop);
+            } else {
+                return mx_jit_sink_get(cc);
+            }
         }
         case MX_HOP_METHOD_GET_SK: {
             return mx_jit_method_get(cc);
@@ -420,8 +430,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return mx_jit_call_fast(cc);
         }
         case MX_HOP_CALL_META: {
-            mx_jit_call_meta(cc);
-            return 0;
+            return mx_jit_call_meta(cc);
         }
         case MX_HOP_META_CMP: {
             return mx_jit_meta_eq(cc);

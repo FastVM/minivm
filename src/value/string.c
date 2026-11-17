@@ -507,30 +507,14 @@ mx_str_t *mx_str_from_cstr_gc(mx_t *vm, const char *str) {
 }
 
 mx_str_t *mx_str_new_gc_sized(mx_t *vm, uint32_t len) {
-    if (len >= MX_STR_SSO_CAP && MX_STR_TAIL_HEADER + (size_t)len + 1 <= MX_GC_MEDIUM_MAX) {
+    if (MX_STR_TAIL_HEADER + (size_t)len + 1 <= MX_GC_MEDIUM_MAX) {
         mx_str_t *ret = mx_gc_alloc(vm, MX_STR_TAIL_HEADER + (size_t)len + 1);
-        *ret = (mx_str_t) {
-            .head = (mx_obj_head_t) {
-                .kind = MX_KIND_STRING,
-            },
-            .cap = len + 1,
-            .buf = (char *)ret + MX_STR_TAIL_HEADER,
-            .is_gc = true,
-            .is_tail = true,
-        };
-        ret->buf[0] = '\0';
-        return ret;
-    } else if (len < MX_STR_SSO_CAP) {
-        mx_str_t *ret = mx_gc_alloc(vm, sizeof(mx_str_t));
-        *ret = (mx_str_t) {
-            .head = (mx_obj_head_t) {
-                .kind = MX_KIND_STRING,
-            },
-            .cap = MX_STR_SSO_CAP,
-            .buf = ret->small,
-            .is_sso = true,
-            .is_gc = true,
-        };
+        memset(ret, 0, MX_STR_TAIL_HEADER);
+        ret->head.kind = MX_KIND_STRING;
+        ret->cap = len + 1;
+        ret->buf = (char *)ret + MX_STR_TAIL_HEADER;
+        ret->is_gc = true;
+        ret->is_tail = true;
         ret->buf[0] = '\0';
         return ret;
     } else {

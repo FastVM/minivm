@@ -1,0 +1,235 @@
+
+#include "cc.h"
+
+void mx_jit_sink_new(mx_jit_cc_t *cc, uint32_t out) {
+    mx_jit_drop(cc, out);
+    cc->sink = (mx_jit_sink_t) { .ip = cc->ip, .abs = cc->off + out };
+}
+
+bool mx_jit_sink_free(const mx_jit_cc_t *cc, uint32_t reg) {
+    return cc->off + reg != cc->sink.abs;
+}
+
+bool mx_jit_pure(const mx_jit_cc_t *cc, mx_hop_t hop, mx_jit_pure_t *p) {
+    const mx_code_rr_t *rr = (const void *)cc->ip;
+    const mx_code_rrr_t *rrr = (const void *)cc->ip;
+    const mx_code_rri_t *rri = (const void *)cc->ip;
+    switch (hop) {
+        case MX_HOP_MOVE_R:
+        case MX_HOP_TO_F64:
+        case MX_HOP_NEG_I64:
+        case MX_HOP_NEG_F64:
+        case MX_HOP_BNOT_I64: {
+            *p = (mx_jit_pure_t) { .a = rr->a, .b = UINT32_MAX, .out = rr->out };
+            return true;
+        }
+        case MX_HOP_MOVE_I: {
+            *p = (mx_jit_pure_t) { .a = UINT32_MAX, .b = UINT32_MAX, .out = ((const mx_code_move_i_t *)(const void *)cc->ip)->out };
+            return true;
+        }
+        case MX_HOP_SET_KIND: {
+            *p = (mx_jit_pure_t) { .a = UINT32_MAX, .b = UINT32_MAX, .out = ((const mx_code_set_kind_t *)(const void *)cc->ip)->slot };
+            return true;
+        }
+        case MX_HOP_ADD_I64_RR:
+        case MX_HOP_SUB_I64_RR:
+        case MX_HOP_MUL_I64_RR:
+        case MX_HOP_BAND_I64_RR:
+        case MX_HOP_BOR_I64_RR:
+        case MX_HOP_BXOR_I64_RR:
+        case MX_HOP_ADD_F64_RR:
+        case MX_HOP_SUB_F64_RR:
+        case MX_HOP_MUL_F64_RR:
+        case MX_HOP_DIV_F64_RR:
+        case MX_HOP_DIV_INT_INT: {
+            *p = (mx_jit_pure_t) { .a = rrr->a, .b = rrr->b, .out = rrr->out };
+            return true;
+        }
+        case MX_HOP_ADD_I64_RI:
+        case MX_HOP_ADD_I64_IR:
+        case MX_HOP_SUB_I64_RI:
+        case MX_HOP_SUB_I64_IR:
+        case MX_HOP_MUL_I64_RI:
+        case MX_HOP_MUL_I64_IR:
+        case MX_HOP_BAND_I64_RI:
+        case MX_HOP_BAND_I64_IR:
+        case MX_HOP_BOR_I64_RI:
+        case MX_HOP_BOR_I64_IR:
+        case MX_HOP_BXOR_I64_RI:
+        case MX_HOP_BXOR_I64_IR:
+        case MX_HOP_SHL_I64_RI:
+        case MX_HOP_SHR_I64_RI:
+        case MX_HOP_ADD_F64_RI:
+        case MX_HOP_ADD_F64_IR:
+        case MX_HOP_SUB_F64_RI:
+        case MX_HOP_SUB_F64_IR:
+        case MX_HOP_MUL_F64_RI:
+        case MX_HOP_MUL_F64_IR:
+        case MX_HOP_DIV_F64_RI:
+        case MX_HOP_DIV_F64_IR: {
+            *p = (mx_jit_pure_t) { .a = rri->a, .b = UINT32_MAX, .out = rri->out };
+            return true;
+        }
+        case MX_HOP_IDIV_I64_RI:
+        case MX_HOP_MOD_I64_RI: {
+            int64_t d = (int64_t)rri->imm;
+            *p = (mx_jit_pure_t) { .a = rri->a, .b = UINT32_MAX, .out = rri->out };
+            return (d > 0 && (d & (d - 1)) == 0) || (d >= 3 && d < (INT64_C(1) << 31));
+        }
+        default: {
+            return false;
+        }
+    }
+}
+
+bool mx_jit_sink_keeps(mx_jit_cc_t *cc, mx_hop_t hop) {
+    mx_jit_pure_t pure;
+    uint32_t out;
+    bool is_kept;
+    if (mx_jit_pure(cc, hop, &pure)) {
+        out = pure.out;
+        is_kept = (pure.a == UINT32_MAX || mx_jit_sink_free(cc, pure.a)) && (pure.b == UINT32_MAX || mx_jit_sink_free(cc, pure.b));
+    } else {
+        out = UINT32_MAX;
+        switch (hop) {
+            case MX_HOP_GOTO:
+            case MX_HOP_GOTO_HOT: {
+                is_kept = mx_jit_can_stitch(cc, ((const mx_code_goto_t *)(const void *)cc->ip)->edge.code);
+                break;
+            }
+            case MX_HOP_TABLE_INIT_IK: {
+                const mx_code_table_init_ik_t *op = (const void *)cc->ip;
+                mx_kind_t kind = (mx_kind_t)(op->v.tag >> 1);
+                bool is_reg = (op->v.tag & 1) == 0;
+                is_kept = !mx_jit_sink_free(cc, op->t) && (uint64_t)op->k == (uint64_t)cc->sink.len + 1 && cc->sink.len < MX_TABLE_INLINE_ARRAY && kind != MX_KIND_NIL && (!is_reg || mx_jit_sink_free(cc, (uint32_t)op->v.value));
+                break;
+            }
+            case MX_HOP_TABLE_GET_IK: {
+                const mx_code_get_ik_t *op = (const void *)cc->ip;
+                uint64_t at = (uint64_t)op->k - 1;
+                is_kept = !mx_jit_sink_free(cc, op->t) && mx_jit_sink_free(cc, op->out) && at < cc->sink.len && mx_jit_has_hot(&op->hot) && op->hot.kind == cc->sink.kinds[at] && !op->rec->has_cell_out && mx_jit_can_stitch(cc, op->hot.code);
+                break;
+            }
+            default: {
+                is_kept = false;
+                break;
+            }
+        }
+    }
+    if (is_kept && out != UINT32_MAX && !mx_jit_sink_free(cc, out)) {
+        cc->sink.abs = UINT32_MAX;
+    }
+    return is_kept;
+}
+
+bool mx_jit_frame_keeps(const mx_jit_cc_t *cc, mx_hop_t hop) {
+    bool is_self_lazy = cc->ninline != 0 && ((cc->lazy >> (cc->ninline - 1)) & 1) != 0;
+    mx_jit_pure_t pure;
+    if (hop == MX_HOP_RETURN0) {
+        return cc->ninline != 0;
+    } else if (hop == MX_HOP_RETURN1) {
+        const mx_code_arg_t *v = &((const mx_code_return1_t *)(const void *)cc->ip)->v;
+        return cc->ninline != 0 && ((v->tag & 1) != 0 || v->value != 0 || !is_self_lazy);
+    } else if (mx_jit_pure(cc, hop, &pure)) {
+        return !is_self_lazy || (pure.a != 0 && pure.b != 0);
+    } else {
+        return false;
+    }
+}
+
+void mx_jit_frames_flush(mx_jit_cc_t *cc) {
+    uint32_t base = cc->off;
+    for (uint32_t i = cc->ninline; i > 0; i--) {
+        base -= cc->stack[i - 1].k;
+    }
+    for (uint32_t i = 0; i < cc->ninline; i++) {
+        const mx_jit_inline_t *level = &cc->stack[i];
+        if (((cc->lazy >> i) & 1) != 0) {
+            uint8_t boff = mx_jit_use_boff(cc);
+            int32_t link_at = mx_jit_home_disp(cc, base + level->frame);
+            mx_x64_lea(&cc->hot, MX_X64_RAX, boff, -(int32_t)(cc->off - base));
+            mx_x64_store(&cc->hot, MX_X64_RBX, link_at, MX_X64_RAX);
+            if (level->extra != 0) {
+                mx_x64_store32_i(&cc->hot, MX_X64_RBX, link_at + 4, (int32_t)(MX_LINK_LUA | (level->extra << 8)));
+            }
+            mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)level->rec);
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, base + level->frame + 1), MX_X64_RAX);
+            if (level->fn_reg == UINT32_MAX) {
+                mx_x64_mov_ri(&cc->hot, MX_X64_RAX, level->fn_bits);
+            } else {
+                uint8_t g = mx_jit_find(cc->g, 16, base + level->fn_reg);
+                if (g != MX_JIT_NONE) {
+                    mx_x64_mov_rr(&cc->hot, MX_X64_RAX, g);
+                } else {
+                    mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RBX, mx_jit_home_disp(cc, base + level->fn_reg));
+                }
+            }
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, base + level->k), MX_X64_RAX);
+        }
+        base += level->k;
+    }
+    cc->lazy = 0;
+}
+
+void mx_jit_sink_flush(mx_jit_cc_t *cc) {
+    int32_t inline_at = (int32_t)offsetof(mx_obj_table_t, inline_array);
+    uint8_t *ip = cc->ip;
+    uint32_t out = cc->sink.abs - cc->off;
+    uint32_t len = cc->sink.len;
+    cc->ip = (uint8_t *)cc->sink.ip;
+    mx_x64_reg_t t = mx_jit_table_alloc(cc, out, true);
+    cc->ip = ip;
+    for (uint32_t i = 0; i < len; i++) {
+        int32_t at = inline_at + (int32_t)(i * sizeof(mx_obj_t));
+        mx_x64_store16_i(&cc->hot, t, at + (int32_t)offsetof(mx_obj_t, kind), cc->sink.kinds[i]);
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RSP, MX_JIT_SINK_AT + (int32_t)(i * sizeof(uint64_t)));
+        mx_x64_store(&cc->hot, t, at + (int32_t)offsetof(mx_obj_t, val), MX_X64_RAX);
+        cc->fresh_kinds[i] = cc->sink.kinds[i];
+    }
+    if (len != 0) {
+        mx_x64_store32_i(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, array_len), (int32_t)len);
+        mx_x64_store32_i(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, len), (int32_t)len);
+    }
+    cc->fresh = cc->sink.abs;
+    cc->fresh_len = len;
+    cc->sink.abs = UINT32_MAX;
+}
+
+void mx_jit_sink_settle(mx_jit_cc_t *cc, mx_ir_block_t *block) {
+    if (cc->sink.abs != UINT32_MAX) {
+        const uint64_t *live = mx_jit_live(cc, block);
+        if (mx_jit_keep(cc, cc->sink.abs, live, live)) {
+            mx_jit_sink_flush(cc);
+        } else {
+            cc->sink.abs = UINT32_MAX;
+        }
+    }
+}
+
+bool mx_jit_sink_same(const mx_jit_sink_t *a, const mx_jit_sink_t *b) {
+    if (a->abs != b->abs) {
+        return false;
+    } else if (a->abs == UINT32_MAX) {
+        return true;
+    } else {
+        bool is_same = a->len == b->len;
+        for (uint32_t i = 0; i < a->len && is_same; i++) {
+            is_same = a->kinds[i] == b->kinds[i];
+        }
+        return is_same;
+    }
+}
+
+void mx_jit_sink_init(mx_jit_cc_t *cc) {
+    const mx_code_table_init_ik_t *op = (const void *)cc->ip;
+    mx_kind_t kind = (mx_kind_t)(op->v.tag >> 1);
+    mx_jit_store_arg(cc, MX_X64_RSP, MX_JIT_SINK_AT + (int32_t)(cc->sink.len * sizeof(uint64_t)), &op->v, MX_X64_RAX);
+    cc->sink.kinds[cc->sink.len] = kind;
+    cc->sink.len += 1;
+}
+
+uint32_t mx_jit_sink_get(mx_jit_cc_t *cc) {
+    const mx_code_get_ik_t *op = (const void *)cc->ip;
+    uint64_t at = (uint64_t)op->k - 1;
+    return mx_jit_finish_get(cc, op->rec, op->out, mx_jit_cell(cc, op->hot.code), op->hot.kind, MX_X64_RSP, MX_JIT_SINK_AT + (int32_t)(at * sizeof(uint64_t)));
+}

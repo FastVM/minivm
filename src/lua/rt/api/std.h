@@ -64,13 +64,6 @@ enum {
     MX_STD_TABLE_LEN = 4,
 };
 
-typedef uint8_t mx_std_libstat_t;
-enum {
-    MX_STD_LIBSTAT_OK,
-    MX_STD_LIBSTAT_LIB,
-    MX_STD_LIBSTAT_FUNC,
-};
-
 typedef struct mx_std_reg_t mx_std_reg_t;
 typedef struct mx_std_text_t mx_std_text_t;
 typedef struct mx_std_debug_target_t mx_std_debug_target_t;
@@ -701,8 +694,6 @@ int32_t mx_std_load_file(mx_std_state_t *ls, const char *fname, const char *mode
 bool mx_std_package_readable(const char *filename);
 int32_t mx_std_package_searchpath_aux(mx_std_state_t *ls, const char *name, const char *path, const char *sep, const char *dirsep);
 int32_t mx_std_package_searchpath(mx_std_state_t *ls);
-mx_std_libstat_t mx_std_package_lookforfunc(mx_std_state_t *ls, const char *path, const char *sym);
-mx_std_libstat_t mx_std_package_loadfunc(mx_std_state_t *ls, const char *filename, const char *modname);
 int32_t mx_std_package_loadlib(mx_std_state_t *ls);
 const char *mx_std_package_path(mx_std_state_t *ls, const char *field);
 void mx_std_package_setpath(mx_std_state_t *ls, const char *field, const char *env, const char *dft);

@@ -69,8 +69,28 @@ uint32_t mx_jit_edges(mx_jit_cc_t *cc, mx_jit_plan_t plan, mx_x64_cc_t taken) {
     }
 }
 
+mx_jit_plan_t mx_jit_loop_plan(const mx_jit_cc_t *cc) {
+    const mx_code_br_t *op = (const void *)cc->ip;
+    uint8_t *taken = op->edges[0].code;
+    uint8_t *other = op->edges[1].code;
+    bool back_taken = mx_jit_can_stitch(cc, taken) && mx_jit_reaches(mx_code_version(taken)->block, cc->rb->block, MX_JIT_LOOP_REACH);
+    bool back_other = mx_jit_can_stitch(cc, other) && mx_jit_reaches(mx_code_version(other)->block, cc->rb->block, MX_JIT_LOOP_REACH);
+    if (back_taken && !back_other && mx_jit_can_stitch(cc, other)) {
+        return MX_JIT_PLAN_TAKEN;
+    } else if (back_other && !back_taken && mx_jit_can_stitch(cc, taken)) {
+        return MX_JIT_PLAN_OTHER;
+    } else {
+        return mx_jit_plan(cc);
+    }
+}
+
 uint32_t mx_jit_br_i(mx_jit_cc_t *cc, mx_x64_cc_t rel, mx_x64_cc_t swapped, mx_jit_form_t form) {
-    mx_jit_plan_t plan = mx_jit_plan(cc);
+    mx_jit_plan_t plan;
+    if (form == MX_JIT_FORM_RR) {
+        plan = mx_jit_loop_plan(cc);
+    } else {
+        plan = mx_jit_plan(cc);
+    }
     const mx_code_br_rr_t *rr = (const void *)cc->ip;
     const mx_code_br_ri_t *ri = (const void *)cc->ip;
     mx_x64_reg_t ra = mx_jit_use_g(cc, rr->a);
@@ -104,6 +124,7 @@ uint32_t mx_jit_br_f(mx_jit_cc_t *cc, uint32_t rel, mx_jit_form_t form) {
     const mx_code_br_rr_t *rr = (const void *)cc->ip;
     const mx_code_br_ri_t *ri = (const void *)cc->ip;
     uint32_t reg = mx_jit_use_x(cc, rr->a);
+    bool is_mem = form == MX_JIT_FORM_IR && rel != 2;
     uint32_t left;
     uint32_t right;
     if (form == MX_JIT_FORM_RR) {
@@ -113,6 +134,9 @@ uint32_t mx_jit_br_f(mx_jit_cc_t *cc, uint32_t rel, mx_jit_form_t form) {
         mx_jit_load_lit_x(cc, MX_JIT_XMM_SCRATCH, ri->imm);
         left = reg;
         right = MX_JIT_XMM_SCRATCH;
+    } else if (is_mem) {
+        left = MX_JIT_XMM_SCRATCH;
+        right = reg;
     } else {
         mx_jit_load_lit_x(cc, MX_JIT_XMM_SCRATCH, ri->imm);
         left = MX_JIT_XMM_SCRATCH;
@@ -123,7 +147,11 @@ uint32_t mx_jit_br_f(mx_jit_cc_t *cc, uint32_t rel, mx_jit_form_t form) {
     } else {
         mx_jit_plan_t plan = mx_jit_plan(cc);
         mx_jit_flush_plan(cc, plan);
-        mx_x64_ucomisd_rr(&cc->hot, right, left);
+        if (is_mem) {
+            mx_x64_ucomisd_rip(&cc->hot, right, mx_jit_pool(cc, ri->imm));
+        } else {
+            mx_x64_ucomisd_rr(&cc->hot, right, left);
+        }
         if (rel == 0) {
             return mx_jit_edges(cc, plan, MX_X64_CC_A);
         } else {

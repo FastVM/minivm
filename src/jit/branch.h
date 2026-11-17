@@ -7,6 +7,7 @@
 #include "cc.h"
 
 mx_jit_plan_t mx_jit_plan(const mx_jit_cc_t *cc);
+mx_jit_plan_t mx_jit_loop_plan(const mx_jit_cc_t *cc);
 void mx_jit_flush_plan(mx_jit_cc_t *cc, mx_jit_plan_t plan);
 uint8_t *mx_jit_side(mx_jit_cc_t *cc, mx_code_edge_t *edge);
 uint32_t mx_jit_edges(mx_jit_cc_t *cc, mx_jit_plan_t plan, mx_x64_cc_t taken);

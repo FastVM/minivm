@@ -38,11 +38,51 @@ void mx_jit_load_boff(mx_jit_cc_t *cc, mx_x64_reg_t e) {
     mx_x64_alu_ri(&cc->hot, MX_X64_ALU_SUB, e, 2);
 }
 
+bool mx_jit_is_upslot(uint32_t reg) {
+    uint32_t all = MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_ARRAY;
+    return (reg & all) == all;
+}
+
+uint32_t mx_jit_upslot_fact(uint32_t index, uint64_t hint) {
+    return MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_ARRAY | (index << MX_JIT_UPSLOT_SHIFT) | (uint32_t)hint;
+}
+
+uint32_t mx_jit_upslot_index(uint32_t reg) {
+    return (reg >> MX_JIT_UPSLOT_SHIFT) & 0xff;
+}
+
+uint64_t mx_jit_upslot_hint(uint32_t reg) {
+    return reg & ((UINT32_C(1) << MX_JIT_UPSLOT_SHIFT) - 1);
+}
+
+uint8_t mx_jit_upslot_of(const mx_jit_cc_t *cc, uint32_t index, uint64_t hint, uint64_t key) {
+    uint8_t g = mx_jit_find(cc->g, 16, mx_jit_upslot_fact(index, hint));
+    if (g != MX_JIT_NONE && cc->g[g].bits == key) {
+        return g;
+    } else {
+        return MX_JIT_NONE;
+    }
+}
+
+void mx_jit_make_upslot(mx_jit_cc_t *cc, uint32_t index, uint64_t hint, uint64_t key, int32_t at) {
+    uint32_t reg = mx_jit_upslot_fact(index, hint);
+    uint8_t old = mx_jit_find(cc->g, 16, reg);
+    if (old != MX_JIT_NONE) {
+        cc->g[old] = (mx_jit_cache_t) {};
+    }
+    mx_x64_reg_t e = mx_jit_alloc_g(cc);
+    mx_jit_set(cc, &cc->g[e], reg, false);
+    cc->g[e].bits = key;
+    mx_x64_lea(&cc->hot, e, MX_X64_RCX, at);
+}
+
 uint32_t mx_jit_fact_owner(uint32_t reg) {
     if ((reg & MX_JIT_FACT) == 0) {
         return reg;
     } else if (mx_jit_is_boff(reg)) {
         return reg & ~(MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT);
+    } else if (mx_jit_is_upslot(reg)) {
+        return 0;
     } else if ((reg & MX_JIT_FACT_UPVAL) != 0) {
         return (reg & ~(MX_JIT_FACT | MX_JIT_FACT_UPVAL)) >> 8;
     } else {
@@ -92,7 +132,8 @@ uint8_t mx_jit_slot_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key) {
 void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key) {
     uint32_t both = MX_JIT_FACT | MX_JIT_FACT_SLOT;
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && (cc->g[i].reg & (both | MX_JIT_FACT_UPVAL)) == both && (key == 0 || cc->g[i].bits == key)) {
+        bool is_slot = (cc->g[i].reg & (both | MX_JIT_FACT_UPVAL)) == both || mx_jit_is_upslot(cc->g[i].reg) || mx_jit_is_walk(cc->g[i].reg, cc->g[i].bits);
+        if (cc->g[i].is_used && is_slot && (key == 0 || cc->g[i].bits == key)) {
             cc->g[i] = (mx_jit_cache_t) {};
         }
     }
@@ -109,12 +150,51 @@ void mx_jit_make_slot(mx_jit_cc_t *cc, uint32_t abs, uint64_t key, int32_t at) {
     mx_x64_lea(&cc->hot, e, MX_X64_RCX, at);
 }
 
+uint32_t mx_jit_walk_cur(uint32_t abs) {
+    return MX_JIT_FACT | MX_JIT_FACT_SLOT | abs;
+}
+
+uint32_t mx_jit_walk_end(uint32_t abs) {
+    return MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | abs;
+}
+
+bool mx_jit_is_walk(uint32_t reg, uint64_t bits) {
+    uint32_t mask = MX_JIT_FACT | MX_JIT_FACT_UPVAL | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY;
+    uint32_t kind = reg & mask;
+    return (kind == (MX_JIT_FACT | MX_JIT_FACT_SLOT) && bits == 0) || (kind == (MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY) && bits == UINT64_MAX);
+}
+
+void mx_jit_make_walk(mx_jit_cc_t *cc, uint32_t abs) {
+    uint32_t regs[2] = { mx_jit_walk_cur(abs), mx_jit_walk_end(abs) };
+    uint64_t bits[2] = { 0, UINT64_MAX };
+    for (uint32_t i = 0; i < 2; i++) {
+        uint8_t old = mx_jit_find(cc->g, 16, regs[i]);
+        if (old != MX_JIT_NONE) {
+            cc->g[old] = (mx_jit_cache_t) {};
+        }
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        mx_x64_reg_t e = mx_jit_alloc_g(cc);
+        mx_jit_set(cc, &cc->g[e], regs[i], false);
+        cc->g[e].bits = bits[i];
+    }
+}
+
 uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index) {
     return MX_JIT_FACT | MX_JIT_FACT_UPVAL | (off << 8) | index;
 }
 
+mx_kind_t mx_jit_upval_kind(uint64_t bits) {
+    if (bits > UINT16_MAX) {
+        return MX_KIND_CLOSURE;
+    } else {
+        return (mx_kind_t)bits;
+    }
+}
+
 void mx_jit_drop_facts(mx_jit_cc_t *cc) {
     cc->nseen = 0;
+    cc->upalias = UINT32_MAX;
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0) {
             cc->g[i] = (mx_jit_cache_t) {};
@@ -125,6 +205,7 @@ void mx_jit_drop_facts(mx_jit_cc_t *cc) {
 void mx_jit_drop_upvals(mx_jit_cc_t *cc) {
     uint32_t both = MX_JIT_FACT | MX_JIT_FACT_UPVAL;
     cc->nseen = 0;
+    cc->upalias = UINT32_MAX;
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && (cc->g[i].reg & both) == both && !mx_jit_is_boff(cc->g[i].reg)) {
             cc->g[i] = (mx_jit_cache_t) {};
@@ -145,17 +226,20 @@ bool mx_jit_note_upval(mx_jit_cc_t *cc, uint32_t index, mx_kind_t kind) {
     } else if (cc->nhead != 0) {
         return true;
     } else {
-        uint32_t key = mx_jit_upval_fact(0, index);
-        uint32_t at = 0;
-        while (at < cc->nseen && cc->seen[at].reg != key) {
-            at += 1;
-        }
-        if (at < cc->nseen) {
-            cc->seen[at].bits = kind;
-        } else if (cc->nseen < MX_JIT_NGPR) {
-            cc->seen[cc->nseen] = (mx_jit_home_t) { .bits = kind, .reg = key };
-            cc->nseen += 1;
-        }
+        mx_jit_note_seen(cc, mx_jit_upval_fact(0, index), kind);
         return false;
+    }
+}
+
+void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits) {
+    uint32_t at = 0;
+    while (at < cc->nseen && cc->seen[at].reg != reg) {
+        at += 1;
+    }
+    if (at < cc->nseen) {
+        cc->seen[at].bits = bits;
+    } else if (cc->nseen < MX_JIT_NGPR) {
+        cc->seen[cc->nseen] = (mx_jit_home_t) { .bits = bits, .reg = reg };
+        cc->nseen += 1;
     }
 }

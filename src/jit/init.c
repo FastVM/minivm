@@ -12,11 +12,25 @@ mx_jit_bit_t mx_jit_probe(const void *zeroed, size_t size) {
     return bit;
 }
 
-mx_jit_layout_t mx_jit_layout(void) {
-    mx_t *vm = mx_mem_calloc(sizeof(mx_t));
-    vm->is_hooked = true;
-    mx_jit_bit_t vm_hooked = mx_jit_probe(vm, sizeof(mx_t));
-    mx_mem_free(vm);
+mx_jit_bit_t mx_jit_probe_hooked(mx_t *vm) {
+    const uint8_t *bytes = (const uint8_t *)vm;
+    bool was = vm->is_hooked;
+    mx_jit_bit_t bit = {};
+    for (size_t i = 0; i < sizeof(mx_t); i++) {
+        vm->is_hooked = false;
+        uint8_t off = bytes[i];
+        vm->is_hooked = true;
+        uint8_t on = bytes[i];
+        if (off != on) {
+            bit = (mx_jit_bit_t) { .off = (uint32_t)i, .mask = (uint8_t)(off ^ on) };
+        }
+    }
+    vm->is_hooked = was;
+    return bit;
+}
+
+mx_jit_layout_t mx_jit_layout(mx_t *vm) {
+    mx_jit_bit_t vm_hooked = mx_jit_probe_hooked(vm);
     return (mx_jit_layout_t) {
         .table_plain = mx_jit_probe(&(mx_obj_table_t) { .is_plain = true }, sizeof(mx_obj_table_t)),
         .table_size = mx_jit_probe(&(mx_obj_table_t) { .size = 0x3f }, sizeof(mx_obj_table_t)),
@@ -30,6 +44,14 @@ mx_jit_layout_t mx_jit_layout(void) {
         .pending_set = mx_jit_probe(&(mx_pending_t) { .is_set = true }, sizeof(mx_pending_t)),
         .vm_hooked = vm_hooked,
     };
+}
+
+mx_jit_isa_t mx_jit_isa(void) {
+    if (__builtin_cpu_supports("avx")) {
+        return MX_JIT_ISA_AVX;
+    } else {
+        return MX_JIT_ISA_SSE2;
+    }
 }
 
 static uint32_t mx_jit_hop_home(uintptr_t word) {
@@ -71,7 +93,7 @@ void mx_jit_init(mx_t *vm) {
             } else {
                 vm->jit.threshold = MX_JIT_THRESHOLD_DEFAULT;
             }
-            vm->jit.layout = mx_jit_layout();
+            vm->jit.layout = mx_jit_layout(vm);
             vm->jit.labels = mx_mem_alloc(sizeof(mx_jit_label_t) * (MX_JIT_STITCH_MAX + 2));
             vm->jit.pend = mx_mem_alloc(sizeof(mx_jit_pend_t) * (MX_JIT_STITCH_MAX + 2));
             for (uint64_t s = 0; s < 64; s++) {

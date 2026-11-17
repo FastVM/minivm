@@ -15,8 +15,8 @@
 #define MX_TABLE_HASH_FLOAT_MULT 37
 #define MX_TABLE_HASH_PTR_SHIFT 4
 #define MX_TABLE_HASH_MIN_CAP ((size_t)2)
-#define MX_TABLE_LOAD_NUM 3
-#define MX_TABLE_LOAD_DEN 4
+#define MX_TABLE_LOAD_NUM 7
+#define MX_TABLE_LOAD_DEN 8
 
 typedef uint8_t mx_table_step_t;
 enum {

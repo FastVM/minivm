@@ -47,11 +47,91 @@ bool mx_jit_is_caller_saved(mx_x64_reg_t r) {
 
 uint8_t mx_jit_find(const mx_jit_cache_t *bank, uint32_t n, uint32_t reg) {
     for (uint32_t i = 0; i < n; i++) {
-        if (bank[i].is_used && bank[i].reg == reg) {
+        if (bank[i].is_used && (bank[i].reg == reg || (bank[i].lend != MX_JIT_LEND_NONE && bank[i].lent == reg))) {
             return (uint8_t)i;
         }
     }
     return MX_JIT_NONE;
+}
+
+void mx_jit_store_lent(const mx_jit_cc_t *cc, mx_x64_t *a, uint8_t g) {
+    if (cc->g[g].lend == MX_JIT_LEND_DIRTY) {
+        mx_x64_store(a, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[g].lent), (mx_x64_reg_t)g);
+    }
+}
+
+bool mx_jit_lend_arg(mx_jit_cc_t *cc, uint32_t out, const mx_code_arg_t *arg) {
+    uint8_t g;
+    if ((arg->tag & 1) == 0) {
+        g = mx_jit_find_g(cc, (uint32_t)arg->value);
+    } else {
+        g = MX_JIT_NONE;
+    }
+    if (g == MX_JIT_NONE || cc->g[g].lend != MX_JIT_LEND_NONE) {
+        return false;
+    } else {
+        mx_jit_drop(cc, out);
+        mx_jit_cache_t *c = &cc->g[g];
+        if (c->is_dirty) {
+            c->lend = MX_JIT_LEND_DIRTY;
+        } else {
+            c->lend = MX_JIT_LEND_CLEAN;
+        }
+        c->lent = c->reg;
+        c->reg = cc->off + out;
+        c->is_dirty = true;
+        c->is_pinned = true;
+        cc->age += 1;
+        c->age = cc->age;
+        return true;
+    }
+}
+
+void mx_jit_settle_g(mx_jit_cc_t *cc, mx_x64_reg_t g) {
+    mx_jit_cache_t *c = &cc->g[g];
+    if (c->lend != MX_JIT_LEND_NONE) {
+        c->is_pinned = true;
+        mx_x64_reg_t q = mx_jit_alloc_g(cc);
+        mx_x64_mov_rr(&cc->hot, q, g);
+        cc->g[q] = (mx_jit_cache_t) {
+            .bits = c->bits,
+            .reg = c->lent,
+            .age = c->age,
+            .proof = c->proof,
+            .is_used = true,
+            .is_dirty = c->lend == MX_JIT_LEND_DIRTY,
+            .is_const = c->is_const,
+        };
+        c->lend = MX_JIT_LEND_NONE;
+    }
+}
+
+void mx_jit_settle(mx_jit_cc_t *cc) {
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].is_used) {
+            mx_jit_settle_g(cc, (mx_x64_reg_t)i);
+        }
+    }
+    mx_jit_unpin(cc);
+}
+
+void mx_jit_unlend(mx_jit_cc_t *cc, uint32_t from) {
+    for (uint32_t i = 0; i < 16; i++) {
+        mx_jit_cache_t *c = &cc->g[i];
+        bool is_lending = c->is_used && c->lend != MX_JIT_LEND_NONE;
+        if (is_lending && c->lent >= from) {
+            c->lend = MX_JIT_LEND_NONE;
+        } else if (is_lending && (c->reg & MX_JIT_FACT) == 0 && c->reg >= from) {
+            c->reg = c->lent;
+            c->is_dirty = c->lend == MX_JIT_LEND_DIRTY;
+            c->lend = MX_JIT_LEND_NONE;
+        }
+    }
+}
+
+bool mx_jit_lend_keeps(const mx_jit_cc_t *cc, mx_hop_t hop) {
+    mx_jit_pure_t pure;
+    return ((hop == MX_HOP_RETURN0 || hop == MX_HOP_RETURN1) && cc->ninline != 0) || hop == MX_HOP_CALL_LUA || hop == MX_HOP_UPVAL_GUARD || mx_jit_pure(cc, hop, &pure);
 }
 
 uint8_t mx_jit_find_g(const mx_jit_cc_t *cc, uint32_t reg) {
@@ -77,6 +157,18 @@ void mx_jit_set(mx_jit_cc_t *cc, mx_jit_cache_t *c, uint32_t reg, bool is_dirty)
     };
 }
 
+bool mx_jit_evicts_before(const mx_jit_cache_t *a, const mx_jit_cache_t *b) {
+    bool a_fact = (a->reg & MX_JIT_FACT) != 0 || a->proof != MX_JIT_PROOF_NONE;
+    bool b_fact = (b->reg & MX_JIT_FACT) != 0 || b->proof != MX_JIT_PROOF_NONE;
+    if (a_fact != b_fact) {
+        return b_fact;
+    } else if (a->is_dirty != b->is_dirty) {
+        return b->is_dirty;
+    } else {
+        return a->age < b->age;
+    }
+}
+
 mx_x64_reg_t mx_jit_alloc_g(mx_jit_cc_t *cc) {
     uint8_t oldest = MX_JIT_NONE;
     for (uint32_t i = 0; i < MX_JIT_NGPR; i++) {
@@ -84,7 +176,7 @@ mx_x64_reg_t mx_jit_alloc_g(mx_jit_cc_t *cc) {
         const mx_jit_cache_t *c = &cc->g[r];
         if (!c->is_pinned && !c->is_used) {
             return r;
-        } else if (!c->is_pinned && (oldest == MX_JIT_NONE || c->age < cc->g[oldest].age)) {
+        } else if (!c->is_pinned && (oldest == MX_JIT_NONE || mx_jit_evicts_before(c, &cc->g[oldest]))) {
             oldest = r;
         }
     }
@@ -92,6 +184,7 @@ mx_x64_reg_t mx_jit_alloc_g(mx_jit_cc_t *cc) {
     if (c->is_dirty) {
         mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), oldest);
     }
+    mx_jit_store_lent(cc, &cc->hot, oldest);
     *c = (mx_jit_cache_t) {};
     return oldest;
 }
@@ -118,8 +211,17 @@ void mx_jit_drop(mx_jit_cc_t *cc, uint32_t reg) {
     if (cc->fresh == cc->off + reg) {
         cc->fresh = UINT32_MAX;
     }
+    if (cc->upalias == cc->off + reg) {
+        cc->upalias = UINT32_MAX;
+    }
     uint8_t g = mx_jit_find_g(cc, reg);
-    if (g != MX_JIT_NONE) {
+    if (g != MX_JIT_NONE && cc->g[g].lend != MX_JIT_LEND_NONE && cc->g[g].lent == cc->off + reg) {
+        cc->g[g].lend = MX_JIT_LEND_NONE;
+    } else if (g != MX_JIT_NONE && cc->g[g].lend != MX_JIT_LEND_NONE) {
+        cc->g[g].reg = cc->g[g].lent;
+        cc->g[g].is_dirty = cc->g[g].lend == MX_JIT_LEND_DIRTY;
+        cc->g[g].lend = MX_JIT_LEND_NONE;
+    } else if (g != MX_JIT_NONE) {
         cc->g[g].is_used = false;
         cc->g[g].is_dirty = false;
     }
@@ -140,6 +242,7 @@ void mx_jit_drop(mx_jit_cc_t *cc, uint32_t reg) {
 }
 
 void mx_jit_drop_all(mx_jit_cc_t *cc) {
+    cc->upalias = UINT32_MAX;
     for (uint32_t i = 0; i < 16; i++) {
         cc->g[i] = (mx_jit_cache_t) {};
     }
@@ -204,9 +307,19 @@ uint32_t mx_jit_use_x(mx_jit_cc_t *cc, uint32_t reg) {
         uint32_t x = mx_jit_alloc_x(cc);
         if (g != MX_JIT_NONE) {
             mx_x64_movq_xr(&cc->hot, x, g);
-            mx_jit_set(cc, &cc->x[x], cc->off + reg, cc->g[g].is_dirty);
-            cc->g[g].is_used = false;
-            cc->g[g].is_dirty = false;
+            if (cc->g[g].lend != MX_JIT_LEND_NONE && cc->g[g].lent == cc->off + reg) {
+                mx_jit_set(cc, &cc->x[x], cc->off + reg, cc->g[g].lend == MX_JIT_LEND_DIRTY);
+                cc->g[g].lend = MX_JIT_LEND_NONE;
+            } else if (cc->g[g].lend != MX_JIT_LEND_NONE) {
+                mx_jit_set(cc, &cc->x[x], cc->off + reg, cc->g[g].is_dirty);
+                cc->g[g].reg = cc->g[g].lent;
+                cc->g[g].is_dirty = cc->g[g].lend == MX_JIT_LEND_DIRTY;
+                cc->g[g].lend = MX_JIT_LEND_NONE;
+            } else {
+                mx_jit_set(cc, &cc->x[x], cc->off + reg, cc->g[g].is_dirty);
+                cc->g[g].is_used = false;
+                cc->g[g].is_dirty = false;
+            }
         } else {
             mx_x64_movsd_load(&cc->hot, x, MX_X64_RBX, mx_jit_disp(reg));
             mx_jit_set(cc, &cc->x[x], cc->off + reg, false);
@@ -234,6 +347,9 @@ void mx_jit_spill(const mx_jit_cc_t *cc, mx_x64_t *a) {
         if (cc->g[i].is_used && cc->g[i].is_dirty) {
             mx_x64_store(a, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[i].reg), (mx_x64_reg_t)i);
         }
+        if (cc->g[i].is_used) {
+            mx_jit_store_lent(cc, a, (uint8_t)i);
+        }
     }
     for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
         if (cc->x[i].is_used && cc->x[i].is_dirty) {
@@ -246,6 +362,9 @@ void mx_jit_flush(mx_jit_cc_t *cc) {
     mx_jit_spill(cc, &cc->hot);
     for (uint32_t i = 0; i < 16; i++) {
         cc->g[i].is_dirty = false;
+        if (cc->g[i].lend == MX_JIT_LEND_DIRTY) {
+            cc->g[i].lend = MX_JIT_LEND_CLEAN;
+        }
     }
     for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
         cc->x[i].is_dirty = false;
@@ -281,6 +400,9 @@ void mx_jit_flush_live(mx_jit_cc_t *cc, mx_x64_t *a, uint32_t skip, const uint64
         if (c->is_used && c->is_dirty && c->reg != skip_abs && mx_jit_keep(cc, c->reg, live0, live1)) {
             mx_x64_store(a, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), (mx_x64_reg_t)i);
         }
+        if (c->is_used && c->lent != skip_abs && mx_jit_keep(cc, c->lent, live0, live1)) {
+            mx_jit_store_lent(cc, a, (uint8_t)i);
+        }
     }
     for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
         const mx_jit_cache_t *c = &cc->x[i];
@@ -294,7 +416,7 @@ mx_jit_homes_t mx_jit_capture(const mx_jit_cc_t *cc) {
     mx_jit_homes_t homes = {};
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used) {
-            homes.at[homes.n] = (mx_jit_home_t) { .bits = cc->g[i].bits, .reg = cc->g[i].reg, .phys = (uint8_t)i, .is_dirty = cc->g[i].is_dirty, .is_const = cc->g[i].is_const };
+            homes.at[homes.n] = (mx_jit_home_t) { .bits = cc->g[i].bits, .reg = cc->g[i].reg, .lent = cc->g[i].lent, .phys = (uint8_t)i, .proof = cc->g[i].proof, .lend = cc->g[i].lend, .is_dirty = cc->g[i].is_dirty, .is_const = cc->g[i].is_const };
             homes.n += 1;
         }
     }
@@ -316,6 +438,9 @@ void mx_jit_restore(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n) {
             mx_jit_set(cc, &cc->g[homes[i].phys], homes[i].reg, homes[i].is_dirty);
             cc->g[homes[i].phys].is_const = homes[i].is_const;
             cc->g[homes[i].phys].bits = homes[i].bits;
+            cc->g[homes[i].phys].proof = homes[i].proof;
+            cc->g[homes[i].phys].lent = homes[i].lent;
+            cc->g[homes[i].phys].lend = homes[i].lend;
         }
     }
     mx_jit_unpin(cc);
@@ -378,8 +503,10 @@ void mx_jit_merge(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const
             c = &cc->x[i - 16];
         }
         bool is_carried = false;
+        bool is_lent_carried = false;
         for (uint32_t h = 0; h < n; h++) {
             is_carried = is_carried || (homes[h].reg == c->reg && homes[h].is_dirty);
+            is_lent_carried = is_lent_carried || (homes[h].reg == c->lent && homes[h].is_dirty);
         }
         if (c->is_used && c->is_dirty && !is_carried && mx_jit_keep(cc, c->reg, live, live)) {
             if (i < 16) {
@@ -387,6 +514,9 @@ void mx_jit_merge(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const
             } else {
                 mx_x64_movsd_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), i - 16);
             }
+        }
+        if (i < 16 && c->is_used && !is_lent_carried && mx_jit_keep(cc, c->lent, live, live)) {
+            mx_jit_store_lent(cc, &cc->hot, (uint8_t)i);
         }
     }
     mx_jit_move_t moves[MX_JIT_NHOME];
@@ -475,6 +605,7 @@ void mx_jit_move_r(mx_jit_cc_t *cc, uint32_t out, uint32_t a) {
         mx_x64_mov_rr(&cc->hot, d, s);
         cc->g[d].is_const = cc->g[s].is_const;
         cc->g[d].bits = cc->g[s].bits;
+        cc->g[d].proof = cc->g[s].proof;
     }
 }
 
@@ -496,10 +627,14 @@ const mx_jit_cache_t *mx_jit_const_of(const mx_jit_cc_t *cc, uint32_t reg) {
 
 mx_x64_reg_t mx_jit_target_g(mx_jit_cc_t *cc, uint32_t out, uint32_t a, mx_x64_reg_t ra) {
     if (out == a) {
-        cc->g[ra].is_dirty = true;
-        cc->g[ra].is_const = false;
+        mx_jit_settle_g(cc, ra);
+        mx_x64_reg_t d = mx_jit_find_g(cc, a);
+        cc->g[d].is_pinned = true;
+        cc->g[d].is_dirty = true;
+        cc->g[d].is_const = false;
+        cc->g[d].proof = MX_JIT_PROOF_NONE;
         mx_jit_drop_arrays(cc, cc->off + out);
-        return ra;
+        return d;
     } else {
         mx_x64_reg_t d = mx_jit_def_g(cc, out);
         mx_x64_mov_rr(&cc->hot, d, ra);

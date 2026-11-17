@@ -7,8 +7,9 @@
 #include "cc.h"
 
 mx_jit_bit_t mx_jit_probe(const void *zeroed, size_t size);
-mx_jit_layout_t mx_jit_layout(void);
+mx_jit_bit_t mx_jit_probe_hooked(mx_t *vm);
+mx_jit_layout_t mx_jit_layout(mx_t *vm);
 void mx_jit_hop_map(mx_t *vm);
-mx_hop_t mx_jit_hop_of(const mx_t *vm, uintptr_t word);
+mx_jit_isa_t mx_jit_isa(void);
 
 #endif

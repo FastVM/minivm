@@ -76,15 +76,23 @@ typedef struct mx_x64_t mx_x64_t;
 
 struct mx_x64_t {
     uint8_t *p;
+    int32_t lag;
 };
 
 void mx_x64_u8(mx_x64_t *a, uint8_t v);
 void mx_x64_u16(mx_x64_t *a, uint16_t v);
 void mx_x64_u32(mx_x64_t *a, uint32_t v);
 void mx_x64_u64(mx_x64_t *a, uint64_t v);
+void mx_x64_settle(mx_x64_t *a);
 void mx_x64_head(mx_x64_t *a, uint32_t enc, uint32_t reg, uint32_t index, uint32_t rm);
 void mx_x64_rr(mx_x64_t *a, uint32_t enc, uint32_t reg, uint32_t rm);
 void mx_x64_rm(mx_x64_t *a, uint32_t enc, uint32_t reg, mx_x64_reg_t base, int32_t disp);
+void mx_x64_mem(mx_x64_t *a, uint32_t reg, mx_x64_reg_t base, int32_t disp);
+void mx_x64_vex_sd(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, uint32_t rm);
+void mx_x64_vcvtsi2sd_rr(mx_x64_t *a, uint32_t d, uint32_t v, mx_x64_reg_t r);
+void mx_x64_vsse_rr(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, uint32_t s);
+void mx_x64_vsse_rm(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, mx_x64_reg_t base, int32_t disp);
+void mx_x64_vsse_rip(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, const void *target);
 void mx_x64_rx(mx_x64_t *a, uint32_t enc, uint32_t reg, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
 
 void mx_x64_rip(mx_x64_t *a, uint32_t enc, uint32_t reg, const void *target);
@@ -105,9 +113,9 @@ void mx_x64_movzx16(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, int32_t disp
 void mx_x64_movzx8(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, int32_t disp);
 void mx_x64_load_x(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
 void mx_x64_store_x(mx_x64_t *a, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp, mx_x64_reg_t s);
-void mx_x64_movzx16_x(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
-void mx_x64_lea(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, int32_t disp);
+void mx_x64_movzx16_x(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);void mx_x64_lea(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, int32_t disp);
 void mx_x64_lea_x(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
+void mx_x64_lea_x1(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
 void mx_x64_lea_x2(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp);
 void mx_x64_lea32(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, int32_t disp);
 
@@ -160,6 +168,7 @@ void mx_x64_sse_rr(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t s);
 void mx_x64_sse_rm(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, mx_x64_reg_t base, int32_t disp);
 void mx_x64_ucomisd_rr(mx_x64_t *a, uint32_t l, uint32_t r);
 void mx_x64_ucomisd_rm(mx_x64_t *a, uint32_t l, mx_x64_reg_t base, int32_t disp);
+void mx_x64_ucomisd_rip(mx_x64_t *a, uint32_t l, const void *target);
 void mx_x64_cvtsi2sd_rr(mx_x64_t *a, uint32_t x, mx_x64_reg_t r);
 void mx_x64_cvtsi2sd_rm(mx_x64_t *a, uint32_t x, mx_x64_reg_t base, int32_t disp);
 void mx_x64_sqrtsd_rr(mx_x64_t *a, uint32_t d, uint32_t s);

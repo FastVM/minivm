@@ -44,7 +44,9 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
     for (uint32_t i = 0; i < 16; i++) {
         uint32_t reg = cc->g[i].reg;
         bool is_lost;
-        if ((reg & MX_JIT_FACT_UPVAL) != 0) {
+        if (mx_jit_is_upslot(reg) || mx_jit_is_walk(reg, cc->g[i].bits)) {
+            is_lost = true;
+        } else if ((reg & MX_JIT_FACT_UPVAL) != 0) {
             is_lost = false;
         } else if ((reg & MX_JIT_FACT_SLOT) != 0) {
             is_lost = true;

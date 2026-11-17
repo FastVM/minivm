@@ -21,14 +21,15 @@
 #endif
 
 #define MX_JIT_REGION_BYTES ((size_t)1 << 28)
-#define MX_JIT_COLD_OFFSET ((size_t)1 << 27)
 #define MX_JIT_MARGIN 65536
 #define MX_JIT_HOP_ROOM 8192
 #define MX_JIT_NONE 0xff
 #define MX_JIT_NGPR 10
-#define MX_JIT_NXMM 14
+#define MX_JIT_NXMM 13
+#define MX_JIT_XMM_STILL 13
 #define MX_JIT_XMM_SCRATCH 15
 #define MX_JIT_STITCH_MAX 32
+#define MX_JIT_LOOP_REACH 4
 #define MX_JIT_RECOMPILE_MAX 8
 #define MX_JIT_INLINE_DEPTH 3
 #define MX_JIT_INLINE_MAX 8
@@ -40,12 +41,15 @@
 #define MX_JIT_FACT_SLOT (UINT32_C(1) << 29)
 #define MX_JIT_FACT_ARRAY (UINT32_C(1) << 28)
 #define MX_JIT_BLANK_BITS 9
+#define MX_JIT_UPSLOT_SHIFT 20
 #define MX_JIT_EDGE_SIDE (UINT32_C(1) << 30)
 #define MX_JIT_KEY_BLOCK ((UINT64_C(1) << 48) - 1)
 #define MX_JIT_NHOME (MX_JIT_NGPR + MX_JIT_NXMM)
 #define MX_JIT_XMM_ID 16
 #define MX_JIT_NPHYS (MX_JIT_XMM_ID + MX_JIT_NXMM)
 #define MX_JIT_FRAME_BYTES (8 + (int32_t)(sizeof(mx_obj_t) * MX_RUN_SMALL))
+#define MX_JIT_SINK_AT 128
+_Static_assert(MX_JIT_SINK_AT + 8 * MX_TABLE_INLINE_ARRAY <= MX_JIT_FRAME_BYTES, "sunk elements fit the jit frame");
 
 typedef uint8_t mx_jit_slot_t;
 enum {
@@ -98,7 +102,15 @@ enum {
     MX_JIT_SLOT_T_GET_METHOD,
     MX_JIT_SLOT_T_GET_UPVAL,
     MX_JIT_SLOT_MISS,
+    MX_JIT_SLOT_CORO,
+    MX_JIT_SLOT_T_CORO,
     MX_JIT_SLOT_COUNT,
+};
+
+typedef uint8_t mx_jit_isa_t;
+enum {
+    MX_JIT_ISA_SSE2,
+    MX_JIT_ISA_AVX,
 };
 
 typedef uint8_t mx_jit_form_t;
@@ -106,6 +118,19 @@ enum {
     MX_JIT_FORM_RR,
     MX_JIT_FORM_RI,
     MX_JIT_FORM_IR,
+};
+
+typedef uint8_t mx_jit_proof_t;
+enum {
+    MX_JIT_PROOF_NONE,
+    MX_JIT_PROOF_PLAIN,
+};
+
+typedef uint8_t mx_jit_lend_t;
+enum {
+    MX_JIT_LEND_NONE,
+    MX_JIT_LEND_CLEAN,
+    MX_JIT_LEND_DIRTY,
 };
 
 typedef uint8_t mx_jit_plan_t;
@@ -126,6 +151,9 @@ typedef struct mx_jit_way_t mx_jit_way_t;
 typedef struct mx_jit_pair_way_t mx_jit_pair_way_t;
 typedef struct mx_jit_miss_t mx_jit_miss_t;
 typedef struct mx_jit_ways_t mx_jit_ways_t;
+typedef struct mx_jit_sink_t mx_jit_sink_t;
+typedef struct mx_jit_pure_t mx_jit_pure_t;
+typedef struct mx_jit_fold_t mx_jit_fold_t;
 
 struct mx_jit_way_t {
     uint8_t *code;
@@ -154,6 +182,9 @@ struct mx_jit_cache_t {
     uint64_t bits;
     uint32_t reg;
     uint32_t age;
+    uint32_t lent;
+    mx_jit_proof_t proof;
+    mx_jit_lend_t lend;
     bool is_used: 1;
     bool is_dirty: 1;
     bool is_pinned: 1;
@@ -163,7 +194,10 @@ struct mx_jit_cache_t {
 struct mx_jit_home_t {
     uint64_t bits;
     uint32_t reg;
+    uint32_t lent;
     uint8_t phys;
+    mx_jit_proof_t proof;
+    mx_jit_lend_t lend;
     bool is_dirty: 1;
     bool is_const: 1;
 };
@@ -184,6 +218,9 @@ struct mx_jit_inline_t {
     uint8_t *code;
     uint8_t *tail;
     uint8_t *link_tail;
+    uint64_t fn_bits;
+    uint32_t fn_reg;
+    uint32_t extra;
     uint32_t k;
     uint32_t nregs;
     uint32_t frame;
@@ -191,11 +228,37 @@ struct mx_jit_inline_t {
     uint32_t chain;
 };
 
+struct mx_jit_sink_t {
+    const uint8_t *ip;
+    uint32_t abs;
+    uint32_t len;
+    mx_kind_t kinds[MX_TABLE_INLINE_ARRAY];
+};
+
+struct mx_jit_fold_t {
+    uint8_t *at;
+    uint8_t *end;
+    const uint8_t *ip;
+    int32_t disp;
+    mx_x64_reg_t d;
+    mx_x64_reg_t a;
+    mx_x64_reg_t b;
+};
+
+struct mx_jit_pure_t {
+    uint32_t a;
+    uint32_t b;
+    uint32_t out;
+};
+
 struct mx_jit_label_t {
     uint8_t *code;
     uint8_t *at;
     uint32_t chain;
+    uint32_t lazy;
     uint32_t nhome;
+    uint32_t calm;
+    mx_jit_sink_t sink;
     mx_jit_home_t homes[MX_JIT_NHOME];
 };
 
@@ -216,6 +279,7 @@ struct mx_jit_pend_t {
     uint32_t ninline;
     uint32_t nhome;
     uint32_t val_out;
+    uint32_t calm;
     mx_kind_t val_kind;
     bool has_val: 1;
     mx_jit_inline_t stack[MX_JIT_INLINE_DEPTH];
@@ -255,8 +319,15 @@ struct mx_jit_cc_t {
     uint32_t next_chain;
     uint32_t ninline;
     uint32_t inlined;
+    uint32_t lazy;
     uint32_t fresh;
     uint32_t fresh_len;
+    uint32_t upalias;
+    uint32_t upalias_index;
+    uint32_t calm;
+    mx_jit_isa_t isa;
+    mx_jit_sink_t sink;
+    mx_jit_fold_t fold;
     mx_kind_t fresh_kinds[MX_TABLE_INLINE_ARRAY];
     mx_jit_cache_t g[16];
     mx_jit_cache_t x[MX_JIT_NXMM];
@@ -297,6 +368,7 @@ static inline mx_kind_t mx_jit_key_kind(uint64_t key, uint32_t n, uint32_t i) {
 #include "intrinsic.h"
 #include "regs.h"
 #include "ret.h"
+#include "sink.h"
 #include "str.h"
 #include "stub.h"
 #include "table.h"

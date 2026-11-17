@@ -449,7 +449,10 @@ void mx_table_array_push(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t value)
             tbl->array = tbl->inline_array;
             tbl->array_cap = MX_TABLE_INLINE_ARRAY;
         } else {
-            uint32_t ncap = tbl->array_cap * 2;
+            uint32_t ncap = 1;
+            while (ncap < tbl->array_cap * 2) {
+                ncap <<= 1;
+            }
             mx_gc_note_bytes(vm, sizeof(mx_obj_t) * ncap);
             if (tbl->array != tbl->inline_array) {
                 tbl->array = mx_gc_pool_realloc(vm, tbl->array, sizeof(mx_obj_t) * tbl->array_cap, sizeof(mx_obj_t) * ncap);

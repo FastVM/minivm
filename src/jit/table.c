@@ -368,21 +368,28 @@ void mx_jit_table_new(mx_jit_cc_t *cc) {
     if (nhash != 0 || (narray != 0 && !is_full) || bytes > MX_GC_LINE_SIZE || MX_GC_STRESS != 0) {
         mx_jit_hop_call(cc, MX_HOP_TABLE_NEW);
         mx_jit_drop(cc, out);
+    } else if (is_full) {
+        mx_jit_sink_new(cc, out);
     } else {
-        uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_NEW);
-        uint8_t *reload = cc->cold.p;
-        mx_x64_load(&cc->cold, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(out));
-        uint8_t *back = mx_jit_label_jmp(&cc->cold);
-        mx_x64_patch(cc->slow_join, reload);
-        mx_jit_bump_table(cc, is_full, stub);
-        mx_x64_patch(back, cc->hot.p);
-        mx_x64_reg_t d = mx_jit_def_g(cc, out);
-        mx_x64_mov_rr(&cc->hot, d, MX_X64_RDX);
-        if (is_full) {
-            cc->fresh = cc->off + out;
-            cc->fresh_len = 0;
-        }
+        mx_jit_table_alloc(cc, out, false);
     }
+}
+
+mx_x64_reg_t mx_jit_table_alloc(mx_jit_cc_t *cc, uint32_t out, bool is_full) {
+    uint8_t *stub = mx_jit_slow_stub(cc, MX_HOP_TABLE_NEW);
+    uint8_t *reload = cc->cold.p;
+    mx_x64_load(&cc->cold, MX_X64_RDX, MX_X64_RBX, mx_jit_disp(out));
+    uint8_t *back = mx_jit_label_jmp(&cc->cold);
+    mx_x64_patch(cc->slow_join, reload);
+    mx_jit_bump_table(cc, is_full, stub);
+    mx_x64_patch(back, cc->hot.p);
+    mx_x64_reg_t d = mx_jit_def_g(cc, out);
+    mx_x64_mov_rr(&cc->hot, d, MX_X64_RDX);
+    if (is_full) {
+        cc->fresh = cc->off + out;
+        cc->fresh_len = 0;
+    }
+    return d;
 }
 
 void mx_jit_bump_table(mx_jit_cc_t *cc, bool is_full, uint8_t *stub) {

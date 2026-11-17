@@ -47,12 +47,16 @@ uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
         }
         kind = way.kind;
     }
-    if (edge != NULL && fact != MX_JIT_NONE && cc->g[fact].bits == kind) {
+    if (edge != NULL && fact != MX_JIT_NONE && mx_jit_upval_kind(cc->g[fact].bits) == kind) {
         cc->age += 1;
         cc->g[fact].age = cc->age;
         cc->g[fact].is_pinned = true;
         mx_x64_mov_rr(&cc->hot, MX_X64_RAX, fact);
-        return mx_jit_finish_rax(cc, rec, out, edge, kind);
+        uint32_t n = mx_jit_finish_rax(cc, rec, out, edge, kind);
+        if (n != 0) {
+            mx_jit_note_alias(cc, out, op->index);
+        }
+        return n;
     } else {
         if (fact != MX_JIT_NONE) {
             cc->g[fact] = (mx_jit_cache_t) {};
@@ -71,8 +75,19 @@ uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
                 cc->g[e].bits = kind;
                 mx_x64_mov_rr(&cc->hot, e, MX_X64_RAX);
             }
-            return mx_jit_finish_rax(cc, rec, out, edge, kind);
+            uint32_t n = mx_jit_finish_rax(cc, rec, out, edge, kind);
+            if (n != 0) {
+                mx_jit_note_alias(cc, out, op->index);
+            }
+            return n;
         }
+    }
+}
+
+void mx_jit_note_alias(mx_jit_cc_t *cc, uint32_t out, uint32_t index) {
+    if (cc->off == 0 && !cc->rb->block->func->has_cells) {
+        cc->upalias = out;
+        cc->upalias_index = index;
     }
 }
 
@@ -103,7 +118,14 @@ void mx_jit_upval_guard(mx_jit_cc_t *cc) {
     mx_kind_t kind = op->kind;
     uint32_t key = mx_jit_upval_fact(cc->off, op->index);
     uint8_t fact = mx_jit_find(cc->g, 16, key);
-    if (fact != MX_JIT_NONE && cc->g[fact].bits == kind) {
+    if (fact != MX_JIT_NONE && mx_jit_upval_kind(cc->g[fact].bits) == kind && cc->g[fact].lend == MX_JIT_LEND_NONE && op->out != 0) {
+        mx_jit_drop(cc, op->out);
+        cc->age += 1;
+        cc->g[fact].age = cc->age;
+        cc->g[fact].is_pinned = true;
+        cc->g[fact].lend = MX_JIT_LEND_DIRTY;
+        cc->g[fact].lent = cc->off + op->out;
+    } else if (fact != MX_JIT_NONE && mx_jit_upval_kind(cc->g[fact].bits) == kind) {
         cc->age += 1;
         cc->g[fact].age = cc->age;
         cc->g[fact].is_pinned = true;
@@ -134,6 +156,7 @@ void mx_jit_upval_guard(mx_jit_cc_t *cc) {
         mx_x64_reg_t d = mx_jit_def_g(cc, op->out);
         mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
     }
+    mx_jit_note_alias(cc, op->out, op->index);
 }
 
 void mx_jit_upval_set(mx_jit_cc_t *cc) {

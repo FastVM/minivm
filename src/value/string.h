@@ -56,7 +56,8 @@ struct mx_str_t {
     };
 };
 
-#define MX_STR_TAIL_HEADER offsetof(mx_str_t, small)
+#define MX_STR_TAIL_HEADER (offsetof(mx_str_t, hash) + sizeof(uint32_t) + 1)
+_Static_assert(MX_STR_TAIL_HEADER <= offsetof(mx_str_t, small), "tail bytes follow the flags");
 
 struct mx_str_debug_t {
     mx_str_debug_t *next;
