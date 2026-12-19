@@ -67,7 +67,7 @@ bool mx_repl_try_expression(mx_t *vm, const char *prog, const char *line) {
         return false;
     } else {
         vm->rets.len = 0;
-        mx_obj_t res = mx_main_call(vm, mx_std_load_closure(vm, got.entry, mx_lua_of(vm)->std));
+        mx_obj_t res = mx_main_call(vm, mx_std_load_closure(vm, got.entry, mx_lua_of(vm)->std), 0, NULL);
         if (mx_obj_is_error(res)) {
             mx_main_report(vm, prog, res);
         } else {
@@ -78,7 +78,7 @@ bool mx_repl_try_expression(mx_t *vm, const char *prog, const char *line) {
 }
 
 void mx_repl_run_chunk(mx_t *vm, const char *prog, mx_ir_block_t *entry) {
-    mx_obj_t res = mx_main_call(vm, mx_std_load_closure(vm, entry, mx_lua_of(vm)->std));
+    mx_obj_t res = mx_main_call(vm, mx_std_load_closure(vm, entry, mx_lua_of(vm)->std), 0, NULL);
     if (mx_obj_is_error(res)) {
         mx_main_report(vm, prog, res);
     }

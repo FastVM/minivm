@@ -4,8 +4,10 @@ CC ?= cc
 NO_CROSSJUMPING := ${shell ${CC} -fno-crossjumping -E -x c /dev/null -o /dev/null 2>/dev/null && echo -fno-crossjumping}
 ALIGN_LABELS := ${shell ${CC} -Werror -falign-labels=16 -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-labels=16}
 
-OPT ?= -O3 -fno-math-errno -fno-trapping-math -fno-stack-protector ${NO_CROSSJUMPING} ${ALIGN_LABELS}
-OPT_COLD ?= -Os -fno-math-errno -fno-trapping-math -fno-stack-protector
+LTO ?= -flto=auto -ffat-lto-objects
+
+OPT ?= -O3 -fno-math-errno -fno-trapping-math -fno-stack-protector ${NO_CROSSJUMPING} ${ALIGN_LABELS} ${LTO}
+OPT_COLD ?= -Os -fno-math-errno -fno-trapping-math -fno-stack-protector ${LTO}
 
 DEFINES ?= -DNDEBUG
 
@@ -33,6 +35,13 @@ MAIN_DEPS = ${SRCS:%.c=build/dep/%.dep}
 
 LIB_OBJS = ${filter-out build/obj/src/cli/%,${MAIN_OBJS}}
 
+PROC_SRCS := ${wildcard test/proc/*.c}
+PROC_HDRS := ${wildcard test/proc/*.h}
+FUZZ_SRCS := ${wildcard test/fuzz/*.c} ${PROC_SRCS}
+FUZZ_HDRS := ${wildcard test/fuzz/*.h} ${PROC_HDRS}
+BENCH_SRCS := ${wildcard test/bench/*.c} ${PROC_SRCS}
+BENCH_HDRS := ${wildcard test/bench/*.h} ${PROC_HDRS}
+
 COLD_SRCS := ${filter src/lua/front/% src/jit/% src/cli/% src/lua/rt/lib/% src/lua/rt/api/% src/ir/% src/version/lower.c src/lua/rt/trace.c src/lua/rt/lua.c src/value/error.c src/lua/rt/meta.c src/lua/rt/prim.c src/lua/rt/cont.c src/lua/rt/pattern.c,${SRCS}}
 HOT_SRCS := src/jit/rt.c src/lua/rt/lib/lib_string.c src/lua/rt/lib/lib_table.c
 COLD_OBJS = ${filter-out ${HOT_SRCS:%.c=build/obj/%.o},${COLD_SRCS:%.c=build/obj/%.o}}
@@ -41,11 +50,15 @@ ${COLD_OBJS}: BASE_CFLAGS := ${OPT_COLD} ${DEFINES} ${CFLAGS}
 
 default: all
 
-all: minivm
+all: minivm fuzz bench lib
 
 minivm: build/bin/minivm${EXE}
 
 lib: build/lib/libminivm.a
+
+fuzz: build/bin/minivm-fuzz${EXE}
+
+bench: build/bin/minivm-bench${EXE}
 
 clean: .dummy
 	rm -rf build
@@ -57,6 +70,14 @@ install: build/bin/minivm .dummy
 build/lib/libminivm.a: ${LIB_OBJS}
 	@mkdir -p ${dir ${@}}
 	${AR} rcs ${@} ${LIB_OBJS}
+
+build/bin/minivm-fuzz${EXE}: ${FUZZ_SRCS} ${FUZZ_HDRS}
+	@mkdir -p ${dir ${@}}
+	${CC} -o ${@} ${FUZZ_SRCS} ${OPT_COLD} ${DEFINES} ${CFLAGS} ${LDFLAGS} ${LIBM_FLAGS}
+
+build/bin/minivm-bench${EXE}: ${BENCH_SRCS} ${BENCH_HDRS}
+	@mkdir -p ${dir ${@}}
+	${CC} -o ${@} ${BENCH_SRCS} ${OPT_COLD} ${DEFINES} ${CFLAGS} ${LDFLAGS} ${LIBM_FLAGS}
 
 build/bin/minivm${EXE}: ${MAIN_OBJS}
 	@mkdir -p ${dir ${@}}

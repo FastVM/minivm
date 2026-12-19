@@ -69,6 +69,7 @@ void mx_lower_move_i(mx_lower_t *l, uint32_t out, mx_obj_t v) {
 }
 
 void mx_lower_write(mx_lower_t *l, uint32_t out, mx_kind_t kind) {
+    l->fresh[out] = false;
     if (!mx_kind_is_open(l->types[out])) {
         l->types[out] = kind;
     } else if (l->types[out] != (mx_kind_t)(MX_KIND_CELL | kind)) {

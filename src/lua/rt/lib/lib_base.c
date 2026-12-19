@@ -170,7 +170,9 @@ int32_t mx_std_base_tonumber(mx_std_state_t *ls) {
         mx_std_checktype(ls, 1, MX_LUA_TYPE_STRING);
         mx_std_str_t sv = mx_std_checkstring(ls, 1);
         const char *str = sv.ptr;
-        if (base < MX_STD_MIN_RADIX || base > MX_STD_MAX_RADIX) {
+        if (ls->vm->std_error.is_set) {
+            return 0;
+        } else if (base < MX_STD_MIN_RADIX || base > MX_STD_MAX_RADIX) {
             return mx_std_argerror(ls, 2, "base out of range");
         }
         const char *lead = mx_std_skip_space(str);
@@ -202,7 +204,9 @@ int32_t mx_std_base_tonumber(mx_std_state_t *ls) {
 
 int32_t mx_std_base_next(mx_std_state_t *ls) {
     mx_std_checktype(ls, 1, MX_LUA_TYPE_TABLE);
-    if (mx_std_isnone(ls, 2)) {
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else if (mx_std_isnone(ls, 2)) {
         mx_std_pushnil(ls);
     }
     mx_std_settop(ls, 2);
@@ -239,15 +243,12 @@ int32_t mx_std_base_pairs(mx_std_state_t *ls) {
 }
 
 int32_t mx_std_base_inext(mx_std_state_t *ls) {
-    mx_lua_type_t t = mx_std_type(ls, 1);
-    if (t != MX_LUA_TYPE_TABLE && t != MX_LUA_TYPE_STRING && !mx_std_getmetatable(ls, 1)) {
-        return mx_std_typeerror(ls, 1, "table");
-    } else if (t != MX_LUA_TYPE_TABLE && t != MX_LUA_TYPE_STRING) {
-        mx_std_pop(ls, 1);
-    }
     int64_t i = mx_num_add(mx_std_checkinteger(ls, 2), 1);
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    }
     mx_std_geti(ls, 1, i);
-    if (mx_std_isnil(ls, -1)) {
+    if (ls->vm->std_error.is_set || mx_std_isnil(ls, -1)) {
         return 0;
     } else {
         mx_std_pushinteger(ls, i);
@@ -309,6 +310,9 @@ int32_t mx_std_base_rawlen(mx_std_state_t *ls) {
 int32_t mx_std_base_rawget(mx_std_state_t *ls) {
     mx_std_checktype(ls, 1, MX_LUA_TYPE_TABLE);
     mx_std_checkany(ls, 2);
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    }
     mx_std_settop(ls, 2);
     mx_std_rawget(ls, 1);
     return 1;
@@ -319,7 +323,9 @@ int32_t mx_std_base_rawset(mx_std_state_t *ls) {
     mx_std_checkany(ls, 2);
     mx_std_checkany(ls, 3);
     mx_obj_t *key = mx_std_at(ls, 2);
-    if (mx_std_isnoneornil(ls, 2)) {
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else if (mx_std_isnoneornil(ls, 2)) {
         return mx_std_error_noloc(ls, "table index is nil");
     } else if (key != NULL && mx_obj_is_float(*key) && mx_obj_get_float(*key) != mx_obj_get_float(*key)) {
         return mx_std_error_noloc(ls, "table index is NaN");
@@ -333,7 +339,9 @@ int32_t mx_std_base_rawset(mx_std_state_t *ls) {
 
 int32_t mx_std_base_setmetatable(mx_std_state_t *ls) {
     mx_std_checktype(ls, 1, MX_LUA_TYPE_TABLE);
-    if (!mx_std_isnoneornil(ls, 2) && !mx_std_istable(ls, 2)) {
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else if (!mx_std_isnoneornil(ls, 2) && !mx_std_istable(ls, 2)) {
         return mx_std_typeerror(ls, 2, "nil or table");
     } else if (mx_std_getmetatable(ls, 1)) {
         mx_std_getmetakey(ls, -1, MX_LUA_META_KEY_METATABLE);
@@ -802,7 +810,7 @@ bool mx_ffi_base_inext_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     int64_t i = mx_num_add(mx_obj_get_int(args[1]), 1);
     mx_obj_t v;
     if (i >= 1 && (uint64_t)i <= (uint64_t)t->array_len) {
-        v = t->array[i - 1];
+        v = mx_table_at(t, (size_t)(i - 1));
     } else {
         v = mx_table_get(t, mx_obj_of_int(i));
     }

@@ -23,7 +23,7 @@
 #endif
 
 #if !defined(MX_GC_NURSERY_MIN)
-#define MX_GC_NURSERY_MIN (512 * 1024)
+#define MX_GC_NURSERY_MIN (256 * 1024)
 #endif
 
 #if !defined(MX_GC_COLLECT_ENABLED)
@@ -60,18 +60,20 @@
 
 #define MX_GC_IDENT_KEYS_INITIAL 64
 #define MX_GC_TENURE_AGE 2
-#define MX_GC_POOL_CLASSES 24
+#define MX_GC_POOL_CLASSES 47
 #define MX_GC_POOL_MIN_SHIFT 5
-#define MX_GC_POOL_SLAB_CLASSES 4
+#define MX_GC_POOL_SLAB_CLASSES 7
 #define MX_GC_POOL_SLAB_BYTES ((size_t)64 * 1024)
 #define MX_GC_POOL_SLAB_HEADER 16
-#define MX_GC_OWNED_CACHE_SLOTS 64
+#define MX_GC_OWNED_CACHE_SLOTS 1024
 #define MX_GC_MARK_WRAP 250
 #define MX_GC_MARK_OLD 254
 #define MX_GC_MARK_STALE 255
 #define MX_GC_MINORS_PER_MAJOR 1024
 #define MX_GC_MAJOR_GROWTH_MAX 8
 #define MX_GC_SLAB_BYTES ((size_t)2 << 20)
+#define MX_GC_HUGE_AFTER 8
+#define MX_GC_HUGE_MIN ((size_t)4 << 20)
 
 typedef uint8_t mx_gc_param_t;
 enum {
@@ -108,7 +110,6 @@ struct mx_gc_block_t {
     uint32_t live_lines;
     mx_gc_block_t *next;
     mx_gc_block_t *recycle_next;
-    mx_obj_head_t *old_head;
     union {
         uint8_t line_mark[MX_GC_LINES_PER_BLOCK];
         uint64_t line_marks8[MX_GC_LINES_PER_BLOCK / 8];
@@ -217,6 +218,7 @@ struct mx_gc_dirty_t {
     mx_gc_block_t **scan;
     size_t scan_cap;
     uintptr_t last_base;
+    uintptr_t old_base;
 };
 
 struct mx_gc_objs_t {
@@ -331,6 +333,10 @@ void mx_gc_interns_sweep(mx_t *vm, mx_gc_t *gc);
 bool mx_gc_obj_start_test(mx_gc_block_t *block, void *ptr);
 uint8_t *mx_gc_block_data(mx_gc_block_t *block);
 size_t mx_gc_line_of(mx_gc_block_t *block, void *ptr);
+bool mx_gc_slab_is_huge(size_t index);
+uint8_t *mx_gc_map_huge(size_t slab);
+void mx_gc_unmap_huge(uint8_t *slab);
+void mx_gc_advise_huge(void *ptr, size_t bytes);
 mx_gc_block_t *mx_gc_map_aligned_block(mx_gc_t *gc);
 mx_gc_block_t *mx_gc_new_block(mx_gc_t *gc);
 bool mx_gc_next_hole_in_block(mx_gc_t *gc, mx_gc_block_t *block, size_t from_line);
@@ -344,6 +350,7 @@ void mx_gc_dirty_block(mx_gc_t *gc, mx_gc_block_t *b);
 void mx_gc_card_set(mx_gc_block_t *b, void *ptr);
 bool mx_gc_card_test(const uint8_t *cards, mx_gc_block_t *b, void *ptr);
 mx_gc_pool_class_t mx_gc_pool_class_of(size_t bytes);
+size_t mx_gc_pool_class_bytes(mx_gc_pool_class_t cls);
 size_t mx_gc_large_index_slot(mx_gc_t *gc, uintptr_t payload);
 void mx_gc_large_index_rebuild(mx_gc_t *gc);
 size_t mx_gc_obj_size(mx_t *vm, mx_obj_head_t *head);
@@ -356,8 +363,6 @@ bool mx_gc_ident_key_has(const mx_gc_t *gc, void *obj);
 void *mx_gc_address(mx_t *vm, mx_obj_t v);
 void mx_gc_ident_keys_prune(mx_gc_t *gc);
 void *mx_gc_maybe_evacuate(mx_t *vm, mx_gc_t *gc, void *obj);
-mx_obj_head_t **mx_gc_next_slot(mx_obj_head_t *head);
-void mx_gc_old_record_block(mx_gc_block_t *block, mx_obj_head_t *head);
 void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block);
 void mx_gc_gray_push(mx_gc_t *gc, mx_obj_head_t *head);
 

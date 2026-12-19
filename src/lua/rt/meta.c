@@ -526,7 +526,10 @@ void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
         mx_meta_result(vm, mx_obj_of_number(-mx_obj_get_float(num.value)));
     } else {
         mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_UNM]);
-        if (mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm)) {
+        bool is_default = mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm);
+        if (is_default && mx_obj_is_string(v)) {
+            mx_meta_result(vm, mx_error_raw(vm, "attempt to %s a '%s' with a '%s'", mx_op_names[MX_OP_UNM], mx_meta_typename(vm, v), mx_meta_typename(vm, v)));
+        } else if (is_default) {
             mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
         } else {
             mx_obj_t *pair = (mx_obj_t[2]) {v, v};

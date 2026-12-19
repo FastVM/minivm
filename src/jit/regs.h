@@ -40,6 +40,7 @@ mx_jit_homes_t mx_jit_capture(const mx_jit_cc_t *cc);
 void mx_jit_restore(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n);
 void mx_jit_move_phys(mx_jit_cc_t *cc, uint8_t dst, uint8_t src);
 void mx_jit_parallel_moves(mx_jit_cc_t *cc, mx_jit_move_t *moves, uint32_t n);
+bool mx_jit_merge_idle(const mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const uint64_t *live);
 void mx_jit_merge(mx_jit_cc_t *cc, const mx_jit_home_t *homes, uint32_t n, const uint64_t *live);
 void mx_jit_load_reg(mx_jit_cc_t *cc, mx_x64_reg_t d, uint32_t reg);
 void mx_jit_load_arg(mx_jit_cc_t *cc, mx_x64_reg_t d, const mx_code_arg_t *arg);

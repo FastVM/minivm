@@ -44,8 +44,7 @@ MX_RUN_OP void mx_run_op_table_init(mx_t *vm, mx_val_t *base, const mx_code_tabl
     uint64_t at = (uint64_t)k.val.i64 - 1;
     if (k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
         mx_gc_write_barrier_slot(vm, tbl, v);
-        tbl->array[at] = v;
-        tbl->array_len += 1;
+        mx_table_array_append(vm, tbl, v);
         if (tbl->len == (uint32_t)at) {
             tbl->len = tbl->array_len;
         }
@@ -59,8 +58,7 @@ MX_RUN_OP void mx_run_op_table_init_ik(mx_t *vm, mx_val_t *base, const mx_code_t
     mx_obj_t v = mx_run_arg(&op->v, base);
     uint64_t at = (uint64_t)op->k - 1;
     if (v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
-        tbl->array[at] = v;
-        tbl->array_len += 1;
+        mx_table_array_append(vm, tbl, v);
         if (tbl->len == (uint32_t)at) {
             tbl->len = tbl->array_len;
         }
@@ -109,7 +107,7 @@ MX_RUN_OP bool mx_run_op_unpack(mx_t *vm, mx_val_t *base, const mx_code_unpack_t
     mx_obj_t *out = mx_vm_rets_reserve(vm, n);
     for (uint32_t i = 0; i < n; i++) {
         if (i < pack->array_len) {
-            out[i] = pack->array[i];
+            out[i] = mx_table_at(pack, i);
         } else {
             out[i] = mx_table_get(pack, mx_obj_of_int((int64_t)i + 1));
         }

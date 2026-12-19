@@ -39,7 +39,6 @@ struct mx_str_rope_t {
 
 struct mx_str_t {
     mx_obj_head_t head;
-    uint32_t cap;
     uint32_t len;
     char *buf;
     uint32_t hash;
@@ -50,6 +49,7 @@ struct mx_str_t {
     bool is_gc: 1;
     bool is_tail: 1;
     bool is_kept: 1;
+    uint32_t cap;
     union {
         mx_str_rope_t rope;
         char small[MX_STR_SSO_CAP + 1];
@@ -57,7 +57,24 @@ struct mx_str_t {
 };
 
 #define MX_STR_TAIL_HEADER (offsetof(mx_str_t, hash) + sizeof(uint32_t) + 1)
-_Static_assert(MX_STR_TAIL_HEADER <= offsetof(mx_str_t, small), "tail bytes follow the flags");
+_Static_assert(MX_STR_TAIL_HEADER <= offsetof(mx_str_t, cap), "tail bytes follow the flags");
+
+static inline size_t mx_str_tail_bytes(uint32_t len) {
+    size_t bytes = MX_STR_TAIL_HEADER + (size_t)len + 1;
+    if (bytes < offsetof(mx_str_t, small)) {
+        return offsetof(mx_str_t, small);
+    } else {
+        return bytes;
+    }
+}
+
+static inline uint32_t mx_str_cap(const mx_str_t *buf) {
+    if (buf->is_tail) {
+        return buf->len + 1;
+    } else {
+        return buf->cap;
+    }
+}
 
 struct mx_str_debug_t {
     mx_str_debug_t *next;

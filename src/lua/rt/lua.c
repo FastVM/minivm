@@ -16,7 +16,6 @@ void mx_lua_close(mx_t *vm) {
 }
 
 void mx_lua_set_arg(mx_t *vm, int32_t argc, char **argv, int32_t script) {
-    mx_lua_t *lua = mx_lua_of(vm);
     mx_obj_table_t *arg = mx_table_new(vm);
     int32_t zero;
     if (script >= argc) {
@@ -27,36 +26,40 @@ void mx_lua_set_arg(mx_t *vm, int32_t argc, char **argv, int32_t script) {
     for (int32_t i = 0; i < argc; i++) {
         mx_table_set(vm, arg, mx_obj_of_int(i - zero), mx_obj_new_string(vm, argv[i]));
     }
-    mx_table_set(vm, mx_obj_get_table(lua->std), mx_obj_intern(vm, "arg"), mx_obj_of_table(arg));
+    mx_table_set(vm, mx_obj_get_table(mx_lua_of(vm)->std), mx_obj_intern(vm, "arg"), mx_obj_of_table(arg));
+}
+
+void mx_lua_drop_global(mx_t *vm, mx_obj_table_t *g, mx_obj_table_t *base, const char *name) {
+    mx_obj_t key = mx_obj_intern(vm, name);
+    mx_table_set(vm, g, key, mx_obj_of_nil());
+    mx_table_set(vm, base, key, mx_obj_of_nil());
 }
 
 void mx_lua_drop_extensions(mx_t *vm) {
     mx_lua_t *lua = mx_lua_of(vm);
     mx_obj_table_t *g = mx_obj_get_table(lua->std);
     mx_obj_table_t *base = mx_obj_get_table(mx_table_get(mx_obj_get_table(lua->libs), mx_obj_intern(vm, "_G")));
-    const char *const globals[] = {"callcc", "callcci", "vm", "unpack"};
-    for (size_t i = 0; i < sizeof(globals) / sizeof(globals[0]); i++) {
-        mx_obj_t key = mx_obj_intern(vm, globals[i]);
-        mx_table_set(vm, g, key, mx_obj_of_nil());
-        mx_table_set(vm, base, key, mx_obj_of_nil());
-    }
-    mx_obj_t tablib = mx_table_get(g, mx_obj_intern(vm, "table"));
-    mx_table_set(vm, mx_obj_get_table(tablib), mx_obj_intern(vm, "keys"), mx_obj_of_nil());
-    mx_table_set(vm, mx_obj_get_table(tablib), mx_obj_intern(vm, "values"), mx_obj_of_nil());
+    mx_lua_drop_global(vm, g, base, "callcc");
+    mx_lua_drop_global(vm, g, base, "callcci");
+    mx_lua_drop_global(vm, g, base, "vm");
+    mx_lua_drop_global(vm, g, base, "unpack");
+    mx_obj_table_t *tablib = mx_obj_get_table(mx_table_get(g, mx_obj_intern(vm, "table")));
+    mx_table_set(vm, tablib, mx_obj_intern(vm, "keys"), mx_obj_of_nil());
+    mx_table_set(vm, tablib, mx_obj_intern(vm, "values"), mx_obj_of_nil());
 }
 
-void mx_lua_warning(mx_t *vm, const char *msg, bool tocont) {
+void mx_lua_warning(mx_t *vm, const char *msg, bool is_partial) {
     mx_lua_warn_t *w = &mx_lua_of(vm)->warn;
     if (w->fn != NULL) {
-        w->fn(w->ud, msg, tocont);
+        w->fn(w->ud, msg, is_partial);
     } else if (w->is_cont) {
         fputs(msg, stderr);
-        if (!tocont) {
+        if (!is_partial) {
             fputs("\n", stderr);
             w->is_cont = false;
         }
         fflush(stderr);
-    } else if (!tocont && msg[0] == '@') {
+    } else if (!is_partial && msg[0] == '@') {
         if (strcmp(msg, "@on") == 0) {
             w->is_on = true;
         } else if (strcmp(msg, "@off") == 0) {
@@ -64,7 +67,7 @@ void mx_lua_warning(mx_t *vm, const char *msg, bool tocont) {
         }
     } else if (w->is_on) {
         fprintf(stderr, "Lua warning: %s", msg);
-        if (tocont) {
+        if (is_partial) {
             w->is_cont = true;
         } else {
             fputs("\n", stderr);
@@ -88,11 +91,11 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     mx_gc_add_root(vm, &lua->io_out);
     mx_gc_add_root(vm, &lua->light_cfns);
     mx_gc_add_root(vm, &lua->libs);
-    for (uint32_t i = 0; i < MX_LUA_TYPE_COUNT; i++) {
+    for (mx_lua_type_t i = 0; i < MX_LUA_TYPE_COUNT; i++) {
         mx_gc_add_root(vm, &lua->type_metas[i]);
         mx_gc_add_root(vm, &lua->type_names[i]);
     }
-    for (uint32_t i = 0; i < MX_LUA_META_KEY_COUNT; i++) {
+    for (mx_lua_meta_key_t i = 0; i < MX_LUA_META_KEY_COUNT; i++) {
         mx_gc_add_root(vm, &lua->meta_keys[i]);
     }
     lua->file_kind = mx_kind_register(vm, mx_kind_base("FILE*"));

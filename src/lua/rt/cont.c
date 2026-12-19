@@ -33,12 +33,7 @@ void mx_cont_start(mx_t *vm, size_t nargs, mx_obj_t *args, bool allow_table) {
         args[0] = mx_error_raw(vm, "attempt to use '%s' across a C-call boundary", name);
     } else {
         mx_thread_t *th = vm->thread;
-        mx_obj_t *ups = (mx_obj_t[3]) {
-            mx_obj_of_thread(th),
-            mx_obj_of_int((int64_t)th->frame + 6),
-            mx_obj_of_int(0),
-        };
-        mx_obj_t k = mx_std_cfn_new(vm, mx_cont_invoke, 3, ups);
+        mx_obj_t k = mx_std_cfn_new(vm, mx_cont_invoke, 3, (mx_obj_t[3]) { mx_obj_of_thread(th), mx_obj_of_int((int64_t)th->frame + 6), mx_obj_of_int(0) });
         uint32_t n = (uint32_t)nargs;
         mx_obj_t *call = mx_vm_tmp_reserve(vm, n + 1);
         if (target.val.bits == fn.val.bits) {
@@ -69,27 +64,27 @@ const char *mx_cont_fail(mx_t *vm, mx_thread_t *th, mx_thread_t *target, uint32_
         return "attempt to invoke a continuation after its callcc returned";
     } else if (target != th || !vm->pending.is_ok) {
         return "attempt to invoke a continuation across a C-call boundary";
-    }
-    uint32_t at = th->frame;
-    while (at != p && at != MX_THREAD_NONE) {
-        if (mx_link_tag(th->slots[at].bits) == MX_LINK_ENTRY) {
-            return "attempt to invoke a continuation across a C-call boundary";
-        }
-        at = mx_link_caller(th->slots[at].bits);
-    }
-    if (at != p) {
-        return "attempt to invoke a continuation after its callcc returned";
     } else {
-        return NULL;
+        uint32_t at = th->frame;
+        while (at != p && at != MX_THREAD_NONE) {
+            if (mx_link_tag(th->slots[at].bits) == MX_LINK_ENTRY) {
+                return "attempt to invoke a continuation across a C-call boundary";
+            }
+            at = mx_link_caller(th->slots[at].bits);
+        }
+        if (at != p) {
+            return "attempt to invoke a continuation after its callcc returned";
+        } else {
+            return NULL;
+        }
     }
 }
 
 void mx_cont_invoke(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_thread_t *th = vm->thread;
     mx_obj_cfn_t *k = (mx_obj_cfn_t *)mx_ref_obj(mx_thread_objs(th, th->frame + 2)->val.ref);
-    mx_thread_t *target = mx_obj_get_thread(k->values[0]);
     uint32_t p = (uint32_t)mx_obj_get_int(k->values[1]);
-    const char *fail = mx_cont_fail(vm, th, target, p, mx_obj_get_int(k->values[2]));
+    const char *fail = mx_cont_fail(vm, th, mx_obj_get_thread(k->values[0]), p, mx_obj_get_int(k->values[2]));
     if (fail != NULL) {
         args[0] = mx_error_raw(vm, "%s", fail);
     } else {

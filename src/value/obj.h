@@ -41,7 +41,6 @@ struct mx_obj_closure_t {
     mx_obj_head_t head;
     uint32_t len;
     mx_ir_block_t *block;
-    void *gc_next;
     mx_obj_upval_t *upvals[];
 };
 
@@ -49,7 +48,6 @@ struct mx_obj_upval_t {
     mx_obj_head_t head;
     uint32_t at;
     mx_thread_t *thread;
-    void *gc_next;
     mx_obj_upval_t *next;
     uint32_t kind_at;
     mx_obj_t value;
@@ -59,7 +57,6 @@ struct mx_obj_cfn_t {
     mx_obj_head_t head;
     uint32_t len;
     mx_ffi_t *fn;
-    void *gc_next;
     mx_std_fn_t *std_fn;
     const char *std_name;
     mx_obj_t values[];

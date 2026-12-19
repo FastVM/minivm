@@ -6,7 +6,16 @@
 
 #include "cc.h"
 
+bool mx_jit_home_typed(const mx_jit_home_t *home);
+bool mx_jit_home_ranged(const mx_jit_home_t *home);
+const mx_jit_label_t *mx_jit_label_match(const mx_jit_cc_t *cc, const uint8_t *code, mx_jit_match_t match);
 const mx_jit_label_t *mx_jit_label_of(const mx_jit_cc_t *cc, const uint8_t *code);
+const mx_jit_label_t *mx_jit_label_guarded(const mx_jit_cc_t *cc, const uint8_t *code);
+void mx_jit_label_guards(mx_jit_cc_t *cc, const mx_jit_label_t *label, uint8_t *fail);
+void mx_jit_note_inner(mx_jit_cc_t *cc, const uint8_t *code);
+uint8_t *mx_jit_inner_fail(mx_jit_cc_t *cc, uint8_t *code);
+bool mx_jit_kind_at(const mx_jit_cc_t *cc, const mx_version_t *target, uint32_t abs, mx_kind_t kind);
+void mx_jit_inner_facts(mx_jit_cc_t *cc, uint8_t *code);
 bool mx_jit_can_stitch(const mx_jit_cc_t *cc, uint8_t *code);
 bool mx_jit_reaches(const mx_ir_block_t *from, const mx_ir_block_t *to, uint32_t depth);
 void mx_jit_push_pend(mx_jit_cc_t *cc, uint8_t *code, uint8_t *site);
@@ -18,6 +27,10 @@ void mx_jit_stitch_poll(mx_jit_cc_t *cc, mx_version_t *target);
 bool mx_jit_has_label(const mx_jit_cc_t *cc, const uint8_t *code);
 void mx_jit_back_poll(mx_jit_cc_t *cc, const mx_jit_label_t *label, mx_version_t *target);
 void mx_jit_snapshot(mx_jit_cc_t *cc);
+void mx_jit_snapshot_base(mx_jit_cc_t *cc, uint32_t abs);
+mx_jit_range_t mx_jit_head_range(const mx_jit_cache_t *c);
+bool mx_jit_range_holds(const mx_jit_cache_t *c, const mx_jit_home_t *home);
+void mx_jit_head_range_guard(mx_jit_cc_t *cc, const mx_jit_home_t *home, uint8_t *miss);
 bool mx_jit_head_fact(const mx_jit_cc_t *cc, const mx_jit_cache_t *c, const mx_version_t *first, const uint64_t *live);
 void mx_jit_snapshot_upvals(mx_jit_cc_t *cc);
 void mx_jit_head_facts(mx_jit_cc_t *cc);

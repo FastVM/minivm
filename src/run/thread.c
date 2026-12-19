@@ -22,28 +22,29 @@ mx_thread_t *mx_thread_new(mx_t *vm, mx_obj_t entry_fn) {
 bool mx_thread_grow(mx_t *vm, mx_thread_t *th, uint32_t need) {
     if (need > MX_THREAD_MAX_WORDS) {
         return false;
-    }
-    uint64_t want;
-    if ((uint64_t)th->cap * 2 < MX_THREAD_MIN_WORDS) {
-        want = MX_THREAD_MIN_WORDS;
     } else {
-        want = (uint64_t)th->cap * 2;
+        uint64_t want;
+        if ((uint64_t)th->cap * 2 < MX_THREAD_MIN_WORDS) {
+            want = MX_THREAD_MIN_WORDS;
+        } else {
+            want = (uint64_t)th->cap * 2;
+        }
+        while (want < need) {
+            want *= 2;
+        }
+        uint64_t cap;
+        if (want > MX_THREAD_MAX_WORDS) {
+            cap = MX_THREAD_MAX_WORDS;
+        } else {
+            cap = want;
+        }
+        th->slots = mx_mem_realloc(th->slots, sizeof(mx_val_t) * cap);
+        memset(th->slots + th->cap, 0, sizeof(mx_val_t) * (cap - th->cap));
+        mx_gc_note_bytes(vm, sizeof(mx_val_t) * (cap - th->cap));
+        th->cap = (uint32_t)cap;
+        mx_thread_rebound(th);
+        return true;
     }
-    while (want < need) {
-        want *= 2;
-    }
-    uint64_t cap;
-    if (want > MX_THREAD_MAX_WORDS) {
-        cap = MX_THREAD_MAX_WORDS;
-    } else {
-        cap = want;
-    }
-    th->slots = mx_mem_realloc(th->slots, sizeof(mx_val_t) * cap);
-    memset(th->slots + th->cap, 0, sizeof(mx_val_t) * (cap - th->cap));
-    mx_gc_note_bytes(vm, sizeof(mx_val_t) * (cap - th->cap));
-    th->cap = (uint32_t)cap;
-    mx_thread_rebound(th);
-    return true;
 }
 
 void mx_thread_finalize(mx_thread_t *th) {
@@ -63,18 +64,19 @@ mx_obj_upval_t *mx_thread_upval_find(mx_t *vm, mx_thread_t *th, uint32_t at, uin
     }
     if (*link != NULL && (*link)->at == at) {
         return *link;
+    } else {
+        mx_obj_upval_t *uv = mx_gc_alloc(vm, sizeof(mx_obj_upval_t));
+        *uv = (mx_obj_upval_t) {
+            .head = (mx_obj_head_t) { .kind = vm->kinds.upval },
+            .at = at,
+            .thread = th,
+            .next = *link,
+            .kind_at = kind_at,
+            .value = mx_obj_of_nil(),
+        };
+        *link = uv;
+        return uv;
     }
-    mx_obj_upval_t *uv = mx_gc_alloc(vm, sizeof(mx_obj_upval_t));
-    *uv = (mx_obj_upval_t) {
-        .head = (mx_obj_head_t) { .kind = vm->kinds.upval },
-        .at = at,
-        .thread = th,
-        .next = *link,
-        .kind_at = kind_at,
-        .value = mx_obj_of_nil(),
-    };
-    *link = uv;
-    return uv;
 }
 
 void mx_thread_close_upvals(mx_t *vm, mx_thread_t *th, uint32_t from) {

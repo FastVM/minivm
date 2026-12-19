@@ -144,7 +144,7 @@ void mx_jit_upval_guard(mx_jit_cc_t *cc) {
         mx_jit_exit_to(cc, &cc->cold);
         uint8_t *other = cc->cold.p;
         mx_jit_upval_fetch(&cc->cold, cl, op->index);
-        mx_jit_cold_ways(cc, op->rec, op->out, kind);
+        mx_jit_cold_ways(cc, op->rec, op->out, kind, kind);
         mx_x64_jmp(&cc->cold, miss);
         mx_jit_upval_load(cc, cl, op->index, kind, other);
         if (mx_jit_note_upval(cc, op->index, kind)) {

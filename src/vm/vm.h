@@ -13,9 +13,15 @@
 #define MX_ARENA_ALIGN ((size_t)8)
 #define MX_MEM_RESERVE_BYTES ((size_t)4 << 20)
 #define MX_MEM_RESERVE_CHUNKS 2
+#define MX_VM_INT_STRS 1024
+#define MX_VM_CHUNK_CACHE 256
 #define MX_VM_FNV_OFFSET 0x811c9dc5
 #define MX_VM_FNV_PRIME 0x01000193
 #define MX_VM_HASH_MULT UINT64_C(0x9E3779B97F4A7C15)
+
+#if !defined(MX_JIT_THRESHOLD_DEFAULT)
+#define MX_JIT_THRESHOLD_DEFAULT 10
+#endif
 
 typedef uint16_t mx_kind_t;
 enum {
@@ -443,8 +449,8 @@ struct mx_t {
     mx_obj_t char_strs[256];
     mx_str_t *str_cache[2048];
     mx_rep_cache_t rep_cache[64];
-    mx_str_t *int_strs[1024];
-    mx_chunk_cache_t chunk_cache[256];
+    mx_str_t *int_strs[MX_VM_INT_STRS];
+    mx_chunk_cache_t chunk_cache[MX_VM_CHUNK_CACHE];
 
     mx_jit_t jit;
 
@@ -455,7 +461,16 @@ struct mx_t {
     bool is_mem_low: 1;
 };
 
+typedef struct mx_vm_opts_t mx_vm_opts_t;
+
+struct mx_vm_opts_t {
+    uint32_t jit_threshold;
+    bool is_jit_off: 1;
+};
+
 bool mx_mem_refill(void);
+void mx_mem_release(void);
+void mx_mem_flag_low(void);
 void mx_mem_attach(mx_t *vm);
 void mx_mem_detach(mx_t *vm);
 void mx_mem_exhausted(void);
@@ -477,7 +492,7 @@ void mx_arena_release(mx_arena_t *arena, mx_arena_mark_t mark);
 void mx_arena_free(mx_arena_t *arena);
 
 bool mx_gc_verify_failed(const mx_t *vm);
-mx_t *mx_vm_new(void);
+mx_t *mx_vm_new(mx_vm_opts_t opts);
 void mx_vm_free(mx_t *vm);
 
 static inline size_t mx_vm_hash_slot(uint64_t key, size_t cap) {

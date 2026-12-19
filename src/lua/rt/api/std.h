@@ -617,7 +617,7 @@ uint64_t mx_std_rand_rotl(uint64_t x, uint32_t n);
 uint64_t mx_std_rand_next(mx_t *vm);
 void mx_std_rand_seed(mx_t *vm, uint64_t n1, uint64_t n2);
 uint64_t mx_std_rand_entropy(mx_t *vm);
-uint64_t mx_std_rand_upto(mx_t *vm, uint64_t span);
+uint64_t mx_std_rand_project(mx_t *vm, uint64_t ran, uint64_t n);
 
 int32_t mx_std_io_close(mx_std_state_t *ls);
 int32_t mx_std_io_flush(mx_std_state_t *ls);

@@ -5,21 +5,22 @@
 #include "../vm/gc.h"
 
 mx_obj_table_t *mx_table_new(mx_t *vm) {
-    return mx_table_init(vm, sizeof(mx_obj_table_t), false);
+    return mx_table_init(vm, MX_TABLE_INLINE_ARRAY);
 }
 
 mx_obj_table_t *mx_table_new_short(mx_t *vm) {
-    return mx_table_init(vm, MX_TABLE_SHORT_SIZE, true);
+    return mx_table_init(vm, 0);
 }
 
 mx_obj_table_t *mx_table_new_sized(mx_t *vm, uint32_t narray, uint32_t nhash) {
     mx_obj_table_t *tbl;
     if (narray >= 1 && narray <= MX_TABLE_INLINE_ARRAY) {
-        tbl = mx_table_init(vm, sizeof(mx_obj_table_t), false);
-        tbl->array = tbl->inline_array;
-        tbl->array_cap = MX_TABLE_INLINE_ARRAY;
+        tbl = mx_table_init(vm, narray);
+        tbl->slots = tbl->inline_array;
+        tbl->akind = MX_KIND_MIXED;
+        tbl->array_cap = narray;
     } else {
-        tbl = mx_table_init(vm, MX_TABLE_SHORT_SIZE, true);
+        tbl = mx_table_init(vm, 0);
         if (narray != 0) {
             mx_table_array_reserve(vm, tbl, narray);
         }
@@ -51,7 +52,8 @@ mx_obj_table_t *mx_table_new_pack(mx_t *vm, const mx_obj_t *src, uint32_t count,
         for (uint32_t i = 0; i < count; i++) {
             arr[i] = src[i];
         }
-        pack->array = arr;
+        pack->slots = arr;
+        pack->akind = MX_KIND_MIXED;
         pack->array_len = count;
         uint32_t border = count;
         while (border > 0 && mx_obj_is_nil(arr[border - 1])) {
@@ -121,14 +123,14 @@ mx_obj_t mx_table_get_slow(mx_obj_table_t *tbl, mx_obj_t key) {
     if (mx_obj_is_int(key)) {
         int64_t i = mx_obj_get_int(key);
         if (1 <= i && i <= (int64_t)tbl->array_len) {
-            return tbl->array[i - 1];
+            return mx_table_at(tbl, (size_t)(i - 1));
         }
     } else if (mx_obj_is_float(key)) {
         double f = mx_obj_get_float(key);
         if (1 <= f && f <= (double)tbl->array_len) {
             uint32_t i = (uint32_t)f;
             if ((double)i == f) {
-                return tbl->array[i - 1];
+                return mx_table_at(tbl, i - 1);
             }
         }
     }
@@ -280,6 +282,11 @@ void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl) {
     while (mx_table_hash_cap_of(nsize) < live * 2) {
         nsize += 1;
     }
+    if (live == 0 && nsize == tbl->size) {
+        memset(tbl->entries, 0, sizeof(mx_table_entry_t) * olen);
+        tbl->used = 0;
+        return;
+    }
     size_t nlen = mx_table_hash_cap_of(nsize);
     mx_table_entry_t *nentries = mx_table_entries_new(vm, nsize);
     uint32_t used = 0;
@@ -302,8 +309,13 @@ void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl) {
 
 void mx_table_extend_len(mx_obj_table_t *restrict tbl, uint32_t from) {
     uint32_t next = from;
-    while (next < tbl->array_len && !mx_obj_is_nil(tbl->array[next])) {
-        next += 1;
+    if (mx_table_is_mixed(tbl)) {
+        const mx_obj_t *objs = mx_table_objs(tbl);
+        while (next < tbl->array_len && !mx_obj_is_nil(objs[next])) {
+            next += 1;
+        }
+    } else if (next < tbl->array_len) {
+        next = tbl->array_len;
     }
     if (next == tbl->array_len) {
         while (!mx_obj_is_nil(mx_table_get(tbl, mx_obj_of_int((int64_t)next + 1)))) {
@@ -437,60 +449,177 @@ mx_table_steal_t mx_table_hash_steal(mx_obj_table_t *restrict tbl, uint32_t key)
     return (mx_table_steal_t) { .value = mx_obj_of_nil(), .is_stolen = false };
 }
 
+mx_kind_t mx_table_uniform(const mx_obj_table_t *tbl) {
+    const mx_obj_t *objs = mx_table_objs(tbl);
+    if (tbl->array_len == 0) {
+        return MX_KIND_NIL;
+    } else {
+        mx_kind_t kind = objs[0].kind;
+        for (uint32_t i = 1; i < tbl->array_len; i++) {
+            if (objs[i].kind != kind) {
+                return MX_KIND_NIL;
+            }
+        }
+        return kind;
+    }
+}
+
+void mx_table_array_grow(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t cap, mx_kind_t kind) {
+    bool is_heap = tbl->slots != NULL && tbl->slots != tbl->inline_array;
+    bool is_typed = !mx_table_is_mixed(tbl);
+    bool can_type = !tbl->is_weak && tbl->array_cap <= MX_TABLE_INLINE_ARRAY && cap > MX_TABLE_INLINE_ARRAY;
+    if (tbl->array_cap != 0 && !is_typed && can_type) {
+        mx_kind_t have = mx_table_uniform(tbl);
+        is_typed = have != MX_KIND_NIL && (kind == MX_KIND_NIL || kind == have);
+        if (is_typed) {
+            const mx_obj_t *objs = mx_table_objs(tbl);
+            mx_val_t *vals = mx_gc_pool_alloc(vm, sizeof(mx_val_t) * cap);
+            for (uint32_t i = 0; i < tbl->array_len; i++) {
+                vals[i] = objs[i].val;
+            }
+            if (is_heap) {
+                mx_gc_pool_free(vm, tbl->slots, sizeof(mx_obj_t) * tbl->array_cap);
+            }
+            mx_gc_note_bytes(vm, sizeof(mx_val_t) * cap);
+            mx_gc_note_final_owned(&tbl->head);
+            tbl->slots = vals;
+            tbl->akind = have;
+            tbl->array_cap = cap;
+            return;
+        }
+    } else if (tbl->array_cap == 0) {
+        is_typed = can_type;
+        if (is_typed) {
+            tbl->akind = MX_KIND_NIL;
+        } else {
+            tbl->akind = MX_KIND_MIXED;
+        }
+    }
+    size_t width = mx_table_width(tbl->akind);
+    mx_gc_note_bytes(vm, width * cap);
+    if (is_heap) {
+        tbl->slots = mx_gc_pool_realloc(vm, tbl->slots, width * tbl->array_cap, width * cap);
+    } else {
+        void *slots = mx_gc_pool_alloc(vm, width * cap);
+        if (tbl->slots != NULL) {
+            memcpy(slots, tbl->slots, width * tbl->array_len);
+        }
+        mx_gc_note_final_owned(&tbl->head);
+        tbl->slots = slots;
+    }
+    tbl->array_cap = cap;
+}
+
+void mx_table_make_mixed(mx_t *vm, mx_obj_table_t *restrict tbl, mx_kind_t cand) {
+    mx_kind_t kind = tbl->akind;
+    uint32_t cap = tbl->array_cap;
+    if (cap != 0) {
+        mx_obj_t *objs = mx_gc_pool_realloc(vm, tbl->slots, sizeof(mx_val_t) * cap, sizeof(mx_obj_t) * cap);
+        const mx_val_t *vals = (const mx_val_t *)objs;
+        for (uint32_t i = tbl->array_len; i > 0; i--) {
+            mx_val_t val = vals[i - 1];
+            objs[i - 1] = (mx_obj_t) { .kind = kind, .val = val };
+        }
+        tbl->slots = objs;
+    }
+    if (cand == MX_KIND_NIL || tbl->head.kind != vm->kinds.table || tbl->array_len == 0) {
+        tbl->akind = MX_KIND_MIXED;
+    } else {
+        tbl->akind = MX_TABLE_TRACK | cand;
+        tbl->left = tbl->array_len;
+    }
+}
+
+void mx_table_retype(mx_t *vm, mx_obj_table_t *restrict tbl) {
+    mx_kind_t cand = tbl->akind & (mx_kind_t)~MX_TABLE_TRACK;
+    bool is_heap = tbl->slots != tbl->inline_array && tbl->array_cap > MX_TABLE_INLINE_ARRAY;
+    if (is_heap && !tbl->is_weak && tbl->head.kind == vm->kinds.table && mx_table_uniform(tbl) == cand) {
+        const mx_obj_t *objs = mx_table_objs(tbl);
+        mx_val_t *vals = mx_table_vals(tbl);
+        for (uint32_t i = 0; i < tbl->array_len; i++) {
+            mx_val_t val = objs[i].val;
+            vals[i] = val;
+        }
+        tbl->akind = cand;
+        tbl->array_cap *= 2;
+    } else {
+        tbl->akind = MX_KIND_MIXED;
+    }
+}
+
+void mx_table_put(mx_t *vm, mx_obj_table_t *restrict tbl, size_t i, mx_obj_t value) {
+    mx_kind_t akind = tbl->akind;
+    if (akind == value.kind) {
+        mx_table_vals(tbl)[i] = value.val;
+    } else if (akind == MX_KIND_MIXED) {
+        mx_table_objs(tbl)[i] = value;
+    } else if (akind < MX_TABLE_TRACK) {
+        mx_table_make_mixed(vm, tbl, value.kind);
+        mx_table_put(vm, tbl, i, value);
+    } else {
+        mx_obj_t *slot = &mx_table_objs(tbl)[i];
+        mx_kind_t cand = akind & (mx_kind_t)~MX_TABLE_TRACK;
+        mx_kind_t old = slot->kind;
+        *slot = value;
+        if (value.kind == cand && old != cand && tbl->left <= 1) {
+            mx_table_retype(vm, tbl);
+        } else if (value.kind == cand && old != cand) {
+            tbl->left -= 1;
+        } else if (value.kind != old) {
+            tbl->akind = MX_KIND_MIXED;
+        }
+    }
+}
+
 void mx_table_array_push(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t value) {
     mx_gc_write_barrier(vm, tbl, value);
     if (tbl->array_len == tbl->array_cap) {
-        if (tbl->array_cap == 0 && tbl->is_short) {
-            tbl->array = mx_gc_pool_alloc(vm, sizeof(mx_obj_t) * MX_TABLE_INLINE_ARRAY);
-            mx_gc_note_bytes(vm, sizeof(mx_obj_t) * MX_TABLE_INLINE_ARRAY);
-            mx_gc_note_final_owned(&tbl->head);
-            tbl->array_cap = MX_TABLE_INLINE_ARRAY;
+        if (tbl->array_cap == 0 && tbl->icap == 0) {
+            mx_table_array_grow(vm, tbl, MX_TABLE_INLINE_ARRAY, value.kind);
         } else if (tbl->array_cap == 0) {
-            tbl->array = tbl->inline_array;
-            tbl->array_cap = MX_TABLE_INLINE_ARRAY;
+            tbl->slots = tbl->inline_array;
+            tbl->akind = MX_KIND_MIXED;
+            tbl->array_cap = tbl->icap;
         } else {
             uint32_t ncap = 1;
             while (ncap < tbl->array_cap * 2) {
                 ncap <<= 1;
             }
-            mx_gc_note_bytes(vm, sizeof(mx_obj_t) * ncap);
-            if (tbl->array != tbl->inline_array) {
-                tbl->array = mx_gc_pool_realloc(vm, tbl->array, sizeof(mx_obj_t) * tbl->array_cap, sizeof(mx_obj_t) * ncap);
-            } else {
-                mx_obj_t *narray = mx_gc_pool_alloc(vm, sizeof(mx_obj_t) * ncap);
-                memcpy(narray, tbl->array, sizeof(mx_obj_t) * tbl->array_len);
-                mx_gc_note_final_owned(&tbl->head);
-                tbl->array = narray;
-            }
-            tbl->array_cap = ncap;
+            mx_table_array_grow(vm, tbl, ncap, value.kind);
         }
     }
-    tbl->array[tbl->array_len] = value;
+    mx_table_array_append(vm, tbl, value);
+}
+
+void mx_table_array_append(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t value) {
+    mx_kind_t akind = tbl->akind;
+    bool is_blank = akind < MX_TABLE_TRACK && tbl->array_len == 0;
+    if (value.kind != MX_KIND_NIL && (akind == value.kind || is_blank)) {
+        tbl->akind = value.kind;
+        mx_table_vals(tbl)[tbl->array_len] = value.val;
+    } else {
+        if (akind < MX_TABLE_TRACK) {
+            mx_table_make_mixed(vm, tbl, MX_KIND_NIL);
+        } else if (akind != MX_KIND_MIXED && akind != (MX_TABLE_TRACK | value.kind)) {
+            tbl->akind = MX_KIND_MIXED;
+        }
+        mx_table_objs(tbl)[tbl->array_len] = value;
+    }
     tbl->array_len += 1;
 }
 
-void mx_table_array_free(mx_t *vm, mx_obj_t *array, uint32_t cap) {
-    mx_gc_pool_free(vm, array, sizeof(mx_obj_t) * cap);
+void mx_table_array_free(mx_t *vm, mx_obj_table_t *tbl) {
+    mx_gc_pool_free(vm, tbl->slots, mx_table_width(tbl->akind) * tbl->array_cap);
 }
 
 void mx_table_array_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t cap) {
     bool have = cap <= tbl->array_cap;
-    if (!have && cap <= MX_TABLE_INLINE_ARRAY && tbl->array_cap == 0 && !tbl->is_short) {
-        tbl->array = tbl->inline_array;
-        tbl->array_cap = MX_TABLE_INLINE_ARRAY;
+    if (!have && cap <= tbl->icap && tbl->array_cap == 0) {
+        tbl->slots = tbl->inline_array;
+        tbl->akind = MX_KIND_MIXED;
+        tbl->array_cap = tbl->icap;
     } else if (!have) {
-        mx_gc_note_bytes(vm, sizeof(mx_obj_t) * cap);
-        if (tbl->array != NULL && tbl->array != tbl->inline_array) {
-            tbl->array = mx_gc_pool_realloc(vm, tbl->array, sizeof(mx_obj_t) * tbl->array_cap, sizeof(mx_obj_t) * cap);
-        } else {
-            mx_obj_t *narray = mx_gc_pool_alloc(vm, sizeof(mx_obj_t) * cap);
-            if (tbl->array != NULL) {
-                memcpy(narray, tbl->array, sizeof(mx_obj_t) * tbl->array_len);
-            }
-            mx_gc_note_final_owned(&tbl->head);
-            tbl->array = narray;
-        }
-        tbl->array_cap = cap;
+        mx_table_array_grow(vm, tbl, cap, MX_KIND_NIL);
     }
 }
 
@@ -499,8 +628,8 @@ void mx_table_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t key, mx_obj_t
     if (idx.is_int && 1 <= idx.value && idx.value <= (int64_t)tbl->array_len) {
         mx_gc_write_barrier(vm, tbl, value);
         uint32_t i = (uint32_t)idx.value;
-        bool was_nil = mx_obj_is_nil(tbl->array[i - 1]);
-        tbl->array[i - 1] = value;
+        bool was_nil = mx_table_kind_at(tbl, i - 1) == MX_KIND_NIL;
+        mx_table_put(vm, tbl, i - 1, value);
         if (mx_obj_is_nil(value)) {
             if (i <= tbl->len) {
                 tbl->len = i - 1;
@@ -532,7 +661,7 @@ mx_table_pair_t mx_table_pairs_hash_from(mx_t *vm, mx_obj_table_t *tbl, size_t s
             const mx_table_entry_t *e = &tbl->entries[i];
             if (e->key_kind != MX_KIND_NIL && e->val_kind != MX_KIND_NIL) {
                 if (tbl->head.kind == vm->kinds.table) {
-                    tbl->hidden = (uint64_t)i + 1;
+                    tbl->hint = (uint32_t)i + 1;
                 }
                 return (mx_table_pair_t) { .key = mx_table_entry_key(e), .val = mx_table_entry_val(e), .is_valid = true };
             }
@@ -543,8 +672,9 @@ mx_table_pair_t mx_table_pairs_hash_from(mx_t *vm, mx_obj_table_t *tbl, size_t s
 
 mx_table_pair_t mx_table_pairs_array_from(mx_t *vm, mx_obj_table_t *tbl, size_t astart) {
     for (size_t i = astart; i < tbl->array_len; i++) {
-        if (!mx_obj_is_nil(tbl->array[i])) {
-            return (mx_table_pair_t) { .key = mx_obj_of_int((int64_t)(i + 1)), .val = tbl->array[i], .is_valid = true };
+        mx_obj_t val = mx_table_at(tbl, i);
+        if (!mx_obj_is_nil(val)) {
+            return (mx_table_pair_t) { .key = mx_obj_of_int((int64_t)(i + 1)), .val = val, .is_valid = true };
         }
     }
     return mx_table_pairs_hash_from(vm, tbl, 0);
@@ -560,8 +690,9 @@ mx_table_next_t mx_table_next(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key) {
             from = (size_t)key.val.i64;
         }
         for (size_t i = from; i < tbl->array_len; i++) {
-            if (!mx_obj_is_nil(tbl->array[i])) {
-                return (mx_table_next_t) { .key = mx_obj_of_int((int64_t)(i + 1)), .val = tbl->array[i], .step = MX_TABLE_STEP_PAIR };
+            mx_obj_t val = mx_table_at(tbl, i);
+            if (!mx_obj_is_nil(val)) {
+                return (mx_table_next_t) { .key = mx_obj_of_int((int64_t)(i + 1)), .val = val, .step = MX_TABLE_STEP_PAIR };
             }
         }
     }
@@ -600,8 +731,8 @@ mx_table_pair_t mx_table_pairs_next(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key)
         return (mx_table_pair_t) { .key = mx_obj_of_nil(), .val = mx_obj_of_nil(), .is_valid = false };
     }
     size_t len = mx_table_hash_cap(tbl);
-    if (tbl->head.kind == vm->kinds.table && tbl->hidden != 0 && tbl->hidden <= len) {
-        size_t hint = (size_t)tbl->hidden - 1;
+    if (tbl->head.kind == vm->kinds.table && tbl->hint != 0 && tbl->hint <= len) {
+        size_t hint = (size_t)tbl->hint - 1;
         const mx_table_entry_t *he = &tbl->entries[hint];
         if ((he->key_kind == key.kind && he->key.bits == key.val.bits) || mx_table_entry_was_key(he, key)) {
             return mx_table_pairs_hash_from(vm, tbl, hint + 1);

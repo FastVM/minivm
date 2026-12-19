@@ -17,6 +17,11 @@ void mx_jit_divmod(mx_jit_cc_t *cc, bool is_mod, uint32_t out, mx_jit_opnd_t a, 
 bool mx_jit_divmod_pow2(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, int64_t d);
 bool mx_jit_divmod_const(mx_jit_cc_t *cc, bool is_mod, uint32_t out, uint32_t a, int64_t d);
 void mx_jit_shift_i(mx_jit_cc_t *cc, bool is_left, uint32_t out, uint32_t a, int64_t count);
+bool mx_jit_mul_shares(const mx_jit_mul_t *one, const mx_jit_mul_t *two);
+void mx_jit_mul_gap(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t a, uint32_t b);
+void mx_jit_mul_edge(mx_jit_cc_t *cc);
+void mx_jit_mul_redef(mx_jit_cc_t *cc, uint32_t abs);
+void mx_jit_mul_head(mx_jit_cc_t *cc);
 void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint32_t b);
 void mx_jit_sse_ri(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm);
 void mx_jit_sse_ir(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint64_t imm);

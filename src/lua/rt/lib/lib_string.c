@@ -144,10 +144,13 @@ int32_t mx_std_string_rep(mx_std_state_t *ls) {
             mx_str_t *out = mx_str_new_gc_sized(ls->vm, (uint32_t)total);
             for (int64_t i = 0; i < n; i++) {
                 if (i > 0 && seplen > 0) {
-                    mx_str_append(out, sep, (uint32_t)seplen);
+                    memcpy(&out->buf[out->len], sep, seplen);
+                    out->len += (uint32_t)seplen;
                 }
-                mx_str_append(out, s, (uint32_t)len);
+                memcpy(&out->buf[out->len], s, len);
+                out->len += (uint32_t)len;
             }
+            out->buf[out->len] = '\0';
             mx_std_push(ls, mx_obj_of_string(out));
             return 1;
         }
@@ -931,7 +934,9 @@ mx_obj_t mx_std_str_of(mx_t *vm, const char *ptr, size_t len) {
     } else {
         mx_str_t *out = mx_str_new_gc_sized(vm, (uint32_t)len);
         if (len > 0) {
-            mx_str_append(out, ptr, (uint32_t)len);
+            memcpy(out->buf, ptr, len);
+            out->buf[len] = '\0';
+            out->len = (uint32_t)len;
         }
         return mx_obj_of_string(out);
     }

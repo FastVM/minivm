@@ -487,7 +487,7 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
         } else if (c == '.') {
             is_int = false;
             lex->pos += 1;
-        } else if (mx_lex_byte_is_digit(c) || (is_hex && mx_lex_byte_is_hex(c))) {
+        } else if (mx_lex_byte_is_hex(c)) {
             lex->pos += 1;
         } else {
             is_scanning = false;
@@ -495,13 +495,7 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
     }
     if (lex->pos < lex->len && mx_lex_byte_is_name(mx_lex_at(lex, lex->pos))) {
         lex->pos += 1;
-        uint32_t bad_stop;
-        if (lex->pos < lex->len && mx_lex_byte_is_name(mx_lex_at(lex, lex->pos))) {
-            bad_stop = lex->pos + 1;
-        } else {
-            bad_stop = lex->pos;
-        }
-        return (mx_lex_scan_t) { .error = mx_lex_error_slice(lex, start, bad_stop, "malformed number") };
+        return (mx_lex_scan_t) { .error = mx_lex_error_slice(lex, start, lex->pos, "malformed number") };
     }
     uint32_t stop = lex->pos;
     mx_str_t *buf = lex->scratch;
@@ -522,7 +516,9 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
         errno = 0;
         char *end;
         int64_t val = strtoll(text, &end, 10);
-        if (errno == ERANGE || *end != '\0') {
+        if (*end != '\0') {
+            return (mx_lex_scan_t) { .error = mx_lex_error_slice(lex, start, stop, "malformed number") };
+        } else if (errno == ERANGE) {
             return mx_lex_scan_value(MX_LEX_TYPE_NUMBER, start, stop, mx_obj_of_number(strtod(text, NULL)));
         } else {
             return mx_lex_scan_value(MX_LEX_TYPE_NUMBER, start, stop, mx_obj_of_int(val));

@@ -14,10 +14,19 @@
 #include "../vm/vm.h"
 
 void mx_main_usage(const char *prog, const mx_main_cmd_t *cmd) {
-    if (cmd->is_missing_arg) {
-        fprintf(stderr, "%s: '%s' needs argument\n", prog, cmd->bad);
-    } else {
-        fprintf(stderr, "%s: unrecognized option '%s'\n", prog, cmd->bad);
+    switch (cmd->bad_kind) {
+        case MX_MAIN_BAD_MISSING_ARG: {
+            fprintf(stderr, "%s: '%s' needs argument\n", prog, cmd->bad);
+            break;
+        }
+        case MX_MAIN_BAD_NUMBER: {
+            fprintf(stderr, "%s: '%s' needs a number\n", prog, cmd->bad);
+            break;
+        }
+        default: {
+            fprintf(stderr, "%s: unrecognized option '%s'\n", prog, cmd->bad);
+            break;
+        }
     }
     fprintf(
         stderr,
@@ -31,56 +40,87 @@ void mx_main_usage(const char *prog, const mx_main_cmd_t *cmd) {
         "  -E         ignore environment variables\n"
         "  -W         turn warnings on\n"
         "  --ext      keep the MiniVM extensions (callcc, vm, ...)\n"
+        "  --no-jit   run without the JIT\n"
+        "  --jit-threshold n  compile a version after n entries (default %u)\n"
         "  --         treat the next argument as the script\n"
         "  -          run standard input as the script\n",
-        prog
+        prog,
+        (uint32_t)MX_JIT_THRESHOLD_DEFAULT
     );
+}
+
+mx_main_count_t mx_main_count_of(const char *text) {
+    uint64_t value = 0;
+    size_t at = 0;
+    while (text[at] >= '0' && text[at] <= '9' && value <= UINT32_MAX) {
+        value = value * 10 + (uint64_t)(text[at] - '0');
+        at += 1;
+    }
+    return (mx_main_count_t) { .value = (uint32_t)value, .is_count = at > 0 && text[at] == '\0' && value <= UINT32_MAX };
 }
 
 mx_main_cmd_t mx_main_parse(int32_t argc, char **argv) {
     mx_main_cmd_t cmd = (mx_main_cmd_t) {
         .steps = mx_mem_alloc(sizeof(mx_main_step_t) * (size_t)argc),
+        .vm_opts = (mx_vm_opts_t) { .jit_threshold = MX_JIT_THRESHOLD_DEFAULT },
     };
-    int32_t i = 1;
-    while (i < argc && cmd.bad == NULL && cmd.script == 0) {
-        const char *a = argv[i];
-        if (a[0] != '-') {
-            cmd.script = i;
-        } else if (strcmp(a, "-") == 0) {
-            cmd.script = i;
+    int32_t at = 1;
+    while (at < argc) {
+        const char *arg = argv[at];
+        if (arg[0] != '-') {
+            cmd.script = at;
+            break;
+        } else if (strcmp(arg, "-") == 0) {
+            cmd.script = at;
             cmd.is_stdin_script = true;
-        } else if (strcmp(a, "--") == 0) {
-            if (i + 1 < argc) {
-                cmd.script = i + 1;
+            break;
+        } else if (strcmp(arg, "--") == 0) {
+            if (at + 1 < argc) {
+                cmd.script = at + 1;
             }
-            i = argc;
-        } else if (strcmp(a, "--ext") == 0) {
+            break;
+        } else if (strcmp(arg, "--ext") == 0) {
             cmd.is_ext = true;
-        } else if (strcmp(a, "-i") == 0) {
+        } else if (strcmp(arg, "--no-jit") == 0) {
+            cmd.vm_opts.is_jit_off = true;
+        } else if (strcmp(arg, "--jit-threshold") == 0 && at + 1 >= argc) {
+            cmd.bad = arg;
+            cmd.bad_kind = MX_MAIN_BAD_MISSING_ARG;
+            break;
+        } else if (strcmp(arg, "--jit-threshold") == 0) {
+            at += 1;
+            mx_main_count_t got = mx_main_count_of(argv[at]);
+            if (got.is_count) {
+                cmd.vm_opts.jit_threshold = got.value;
+            } else {
+                cmd.bad = arg;
+                cmd.bad_kind = MX_MAIN_BAD_NUMBER;
+                break;
+            }
+        } else if (strcmp(arg, "-i") == 0) {
             cmd.is_interactive = true;
             cmd.is_version = true;
-        } else if (strcmp(a, "-v") == 0) {
+        } else if (strcmp(arg, "-v") == 0) {
             cmd.is_version = true;
-        } else if (strcmp(a, "-E") == 0) {
+        } else if (strcmp(arg, "-E") == 0) {
             cmd.is_noenv = true;
-        } else if (strcmp(a, "-W") == 0) {
+        } else if (strcmp(arg, "-W") == 0) {
             cmd.steps[cmd.nsteps] = (mx_main_step_t) { .kind = MX_MAIN_STEP_WARN };
             cmd.nsteps += 1;
-        } else if (a[1] == 'e' || a[1] == 'l') {
-            bool is_attached = a[2] != '\0';
+        } else if ((arg[1] == 'e' || arg[1] == 'l') && arg[2] == '\0' && (at + 1 >= argc || argv[at + 1][0] == '-')) {
+            cmd.bad = arg;
+            cmd.bad_kind = MX_MAIN_BAD_MISSING_ARG;
+            break;
+        } else if (arg[1] == 'e' || arg[1] == 'l') {
             const char *text;
-            if (!is_attached && (i + 1 >= argc || argv[i + 1][0] == '-')) {
-                cmd.bad = a;
-                cmd.is_missing_arg = true;
-                text = a + 2;
-            } else if (!is_attached) {
-                i += 1;
-                text = argv[i];
+            if (arg[2] == '\0') {
+                at += 1;
+                text = argv[at];
             } else {
-                text = a + 2;
+                text = arg + 2;
             }
             mx_main_step_kind_t kind;
-            if (a[1] == 'e') {
+            if (arg[1] == 'e') {
                 kind = MX_MAIN_STEP_EXEC;
                 cmd.has_exec = true;
             } else {
@@ -89,9 +129,10 @@ mx_main_cmd_t mx_main_parse(int32_t argc, char **argv) {
             cmd.steps[cmd.nsteps] = (mx_main_step_t) { .text = text, .kind = kind };
             cmd.nsteps += 1;
         } else {
-            cmd.bad = a;
+            cmd.bad = arg;
+            break;
         }
-        i += 1;
+        at += 1;
     }
     return cmd;
 }
@@ -148,20 +189,39 @@ void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
 }
 
-mx_obj_t mx_main_call(mx_t *vm, mx_obj_t fn) {
+mx_obj_t mx_main_call(mx_t *vm, mx_obj_t fn, uint32_t nargs, mx_obj_t *args) {
     mx_vm_hold(vm, fn);
-    mx_obj_t got = mx_pcall(vm, fn, 0, NULL, mx_obj_of_ffi(mx_main_msgh));
+    mx_obj_t got = mx_pcall(vm, fn, nargs, args, mx_obj_of_ffi(mx_main_msgh));
     mx_vm_release(vm);
     return got;
 }
 
-mx_main_exit_t mx_main_run_source(mx_t *vm, const char *prog, const char *src, uint32_t len, const char *chunkname) {
+mx_obj_t mx_main_call_script(mx_t *vm, mx_obj_t fn) {
+    mx_obj_t arg = mx_table_get(mx_obj_get_table(mx_lua_of(vm)->std), mx_obj_intern(vm, "arg"));
+    if (!mx_obj_is_table(arg)) {
+        return mx_error_value(vm, mx_obj_new_string(vm, "'arg' is not a table"));
+    } else {
+        mx_obj_table_t *t = mx_obj_get_table(arg);
+        uint32_t n = (uint32_t)t->len;
+        mx_obj_t *args = mx_mem_alloc(sizeof(mx_obj_t) * ((size_t)n + 1));
+        for (uint32_t i = 0; i < n; i++) {
+            args[i] = mx_table_get(t, mx_obj_of_int((int64_t)i + 1));
+        }
+        mx_obj_t got = mx_main_call(vm, fn, n, args);
+        mx_mem_free(args);
+        return got;
+    }
+}
+
+mx_main_exit_t mx_main_run_source(mx_t *vm, const char *prog, const char *src, uint32_t len, const char *chunkname, bool is_script) {
     mx_chunk_compiled_t got = mx_chunk_compile(vm, src, len, chunkname);
     mx_obj_t result;
     if (got.error != NULL) {
         result = mx_obj_of_error(got.error);
+    } else if (is_script) {
+        result = mx_main_call_script(vm, mx_std_load_closure(vm, got.entry, mx_lua_of(vm)->std));
     } else {
-        result = mx_main_call(vm, mx_std_load_closure(vm, got.entry, mx_lua_of(vm)->std));
+        result = mx_main_call(vm, mx_std_load_closure(vm, got.entry, mx_lua_of(vm)->std), 0, NULL);
     }
     if (mx_obj_is_error(result)) {
         mx_main_report(vm, prog, result);
@@ -171,9 +231,10 @@ mx_main_exit_t mx_main_run_source(mx_t *vm, const char *prog, const char *src, u
     }
 }
 
-mx_main_exit_t mx_main_run_file(mx_t *vm, const char *prog, const char *fname) {
+mx_main_exit_t mx_main_run_file(mx_t *vm, const char *prog, const char *fname, bool is_script) {
     mx_std_text_t text;
     mx_str_t *name = mx_str_new();
+    errno = 0;
     if (fname == NULL) {
         text = mx_std_read_stream(stdin);
         mx_str_format(name, "=stdin");
@@ -185,31 +246,32 @@ mx_main_exit_t mx_main_run_file(mx_t *vm, const char *prog, const char *fname) {
         if (fname == NULL) {
             fprintf(stderr, "%s: cannot read stdin\n", prog);
         } else {
-            fprintf(stderr, "%s: cannot open %s\n", prog, fname);
+            fprintf(stderr, "%s: cannot open %s: %s\n", prog, fname, strerror(errno));
         }
         mx_str_free(name);
         return MX_MAIN_EXIT_ERROR;
-    }
-    char *body;
-    size_t len;
-    if (text.len >= 3 && memcmp(text.ptr, "\xEF\xBB\xBF", 3) == 0) {
-        body = text.ptr + 3;
-        len = text.len - 3;
     } else {
-        body = text.ptr;
-        len = text.len;
-    }
-    if (len > 0 && body[0] == '#') {
-        size_t eol = 0;
-        while (eol < len && body[eol] != '\n') {
-            eol += 1;
+        char *body;
+        size_t len;
+        if (text.len >= 3 && memcmp(text.ptr, "\xEF\xBB\xBF", 3) == 0) {
+            body = text.ptr + 3;
+            len = text.len - 3;
+        } else {
+            body = text.ptr;
+            len = text.len;
         }
-        memset(body, ' ', eol);
+        if (len > 0 && body[0] == '#') {
+            size_t eol = 0;
+            while (eol < len && body[eol] != '\n') {
+                eol += 1;
+            }
+            memset(body, ' ', eol);
+        }
+        mx_main_exit_t status = mx_main_run_source(vm, prog, body, (uint32_t)len, name->buf, is_script);
+        mx_mem_free(text.ptr);
+        mx_str_free(name);
+        return status;
     }
-    mx_main_exit_t status = mx_main_run_source(vm, prog, body, (uint32_t)len, name->buf);
-    mx_mem_free(text.ptr);
-    mx_str_free(name);
-    return status;
 }
 
 mx_main_exit_t mx_main_require(mx_t *vm, const char *prog, const char *spec) {
@@ -224,9 +286,7 @@ mx_main_exit_t mx_main_require(mx_t *vm, const char *prog, const char *spec) {
         global_len = (uint32_t)strlen(spec);
     }
     mx_obj_table_t *g = mx_obj_get_table(mx_lua_of(vm)->std);
-    mx_obj_t require = mx_table_get(g, mx_obj_intern_strn(vm, "require", 7));
-    mx_obj_t *args = (mx_obj_t[1]) {mx_obj_new_string(vm, module)};
-    mx_obj_t got = mx_call(vm, require, 1, args);
+    mx_obj_t got = mx_main_call(vm, mx_table_get(g, mx_obj_intern_strn(vm, "require", 7)), 1, (mx_obj_t[1]) { mx_obj_new_string(vm, module) });
     if (mx_obj_is_error(got)) {
         mx_main_report(vm, prog, got);
         return MX_MAIN_EXIT_ERROR;
@@ -250,9 +310,9 @@ mx_main_exit_t mx_main_run_init(mx_t *vm, const char *prog) {
     if (init == NULL) {
         return MX_MAIN_EXIT_OK;
     } else if (init[0] == '@') {
-        return mx_main_run_file(vm, prog, init + 1);
+        return mx_main_run_file(vm, prog, init + 1, false);
     } else {
-        return mx_main_run_source(vm, prog, init, (uint32_t)strlen(init), chunkname);
+        return mx_main_run_source(vm, prog, init, (uint32_t)strlen(init), chunkname, false);
     }
 }
 
@@ -262,7 +322,7 @@ mx_main_exit_t mx_main_run_steps(mx_t *vm, const char *prog, const mx_main_cmd_t
         const mx_main_step_t *step = &cmd->steps[i];
         switch (step->kind) {
             case MX_MAIN_STEP_EXEC: {
-                status = mx_main_run_source(vm, prog, step->text, (uint32_t)strlen(step->text), MX_MAIN_CHUNK_COMMAND);
+                status = mx_main_run_source(vm, prog, step->text, (uint32_t)strlen(step->text), MX_MAIN_CHUNK_COMMAND, false);
                 break;
             }
             case MX_MAIN_STEP_REQUIRE: {
@@ -283,14 +343,14 @@ mx_main_exit_t mx_main_run_all(mx_t *vm, const char *prog, const mx_main_cmd_t *
         return MX_MAIN_EXIT_ERROR;
     } else if (mx_main_run_steps(vm, prog, cmd) != MX_MAIN_EXIT_OK) {
         return MX_MAIN_EXIT_ERROR;
-    } else if (cmd->script != 0 && cmd->is_stdin_script && mx_main_run_file(vm, prog, NULL) != MX_MAIN_EXIT_OK) {
+    } else if (cmd->script != 0 && cmd->is_stdin_script && mx_main_run_file(vm, prog, NULL, true) != MX_MAIN_EXIT_OK) {
         return MX_MAIN_EXIT_ERROR;
-    } else if (cmd->script != 0 && !cmd->is_stdin_script && mx_main_run_file(vm, prog, argv[cmd->script]) != MX_MAIN_EXIT_OK) {
+    } else if (cmd->script != 0 && !cmd->is_stdin_script && mx_main_run_file(vm, prog, argv[cmd->script], true) != MX_MAIN_EXIT_OK) {
         return MX_MAIN_EXIT_ERROR;
     } else if (is_interactive) {
         return mx_repl_run(vm, prog);
     } else if (cmd->script == 0 && !cmd->has_exec && !is_version) {
-        return mx_main_run_file(vm, prog, NULL);
+        return mx_main_run_file(vm, prog, NULL, false);
     } else {
         return MX_MAIN_EXIT_OK;
     }
@@ -303,28 +363,27 @@ int main(int argc, char **argv) {
         mx_main_usage(prog, &cmd);
         mx_mem_free(cmd.steps);
         return MX_MAIN_EXIT_ERROR;
-    }
-    mx_t *vm = mx_vm_new();
-    mx_lua_t *lua = mx_lua_open(vm, cmd.is_noenv);
-    lua->is_ext = cmd.is_ext;
-    if (!cmd.is_ext) {
-        mx_lua_drop_extensions(vm);
-    }
-    mx_lua_set_arg(vm, argc, argv, cmd.script);
-    bool is_auto = cmd.script == 0 && !cmd.has_exec && !cmd.is_version && isatty(STDIN_FILENO);
-    bool is_version = cmd.is_version || is_auto;
-    if (is_version) {
-        printf("%s\n", MX_MAIN_BANNER);
-        fflush(stdout);
-    }
-    mx_main_exit_t status = mx_main_run_all(vm, prog, &cmd, argv, cmd.is_interactive || is_auto, is_version);
-    mx_mem_free(cmd.steps);
-    mx_lua_close(vm);
-    bool is_heap_bad = mx_gc_verify_failed(vm);
-    mx_vm_free(vm);
-    if (is_heap_bad) {
-        return MX_MAIN_EXIT_ERROR;
     } else {
-        return status;
+        mx_t *vm = mx_vm_new(cmd.vm_opts);
+        mx_lua_open(vm, cmd.is_noenv)->is_ext = cmd.is_ext;
+        if (!cmd.is_ext) {
+            mx_lua_drop_extensions(vm);
+        }
+        mx_lua_set_arg(vm, argc, argv, cmd.script);
+        bool is_auto = cmd.script == 0 && !cmd.has_exec && !cmd.is_version && isatty(STDIN_FILENO);
+        if (cmd.is_version || is_auto) {
+            printf("%s\n", MX_MAIN_BANNER);
+            fflush(stdout);
+        }
+        mx_main_exit_t status = mx_main_run_all(vm, prog, &cmd, argv, cmd.is_interactive || is_auto, cmd.is_version || is_auto);
+        mx_mem_free(cmd.steps);
+        mx_lua_close(vm);
+        bool is_heap_bad = mx_gc_verify_failed(vm);
+        mx_vm_free(vm);
+        if (is_heap_bad) {
+            return MX_MAIN_EXIT_ERROR;
+        } else {
+            return status;
+        }
     }
 }

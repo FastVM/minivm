@@ -23,7 +23,7 @@ mx_gc_t *mx_gc_new(void) {
             [MX_GC_PARAM_STEPSIZE] = 9600,
             [MX_GC_PARAM_MINORMUL] = 20,
             [MX_GC_PARAM_MAJORMINOR] = 50,
-            [MX_GC_PARAM_MINORMAJOR] = 68,
+            [MX_GC_PARAM_MINORMAJOR] = 60,
         },
         .mark_value = 1,
         .is_generational = MX_GC_INCREMENTAL == 0,
@@ -279,7 +279,11 @@ void mx_gc_free(mx_t *vm, mx_gc_t *gc) {
         lg = next;
     }
     for (size_t i = 0; i < gc->slabs.len; i++) {
-        mx_mem_free(gc->slabs.ptr[i]);
+        if (mx_gc_slab_is_huge(i)) {
+            mx_gc_unmap_huge(gc->slabs.ptr[i]);
+        } else {
+            mx_mem_free(gc->slabs.ptr[i]);
+        }
     }
     mx_mem_free(gc->slabs.ptr);
     mx_mem_free(gc->block_index.ptr);
@@ -363,13 +367,77 @@ size_t mx_gc_line_of(mx_gc_block_t *block, void *ptr) {
     return ((uint8_t *)ptr - (uint8_t *)block) / MX_GC_LINE_SIZE;
 }
 
+#if MX_JIT_SUPPORTED
+
+bool mx_gc_slab_is_huge(size_t index) {
+    return index >= MX_GC_HUGE_AFTER;
+}
+
+uint8_t *mx_gc_map_huge(size_t slab) {
+    uint8_t *raw = mmap(NULL, slab * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) {
+        mx_mem_exhausted();
+    }
+    uintptr_t aligned = ((uintptr_t)raw + (slab - 1)) & ~(uintptr_t)(slab - 1);
+    size_t head = aligned - (uintptr_t)raw;
+    if (head != 0) {
+        munmap(raw, head);
+    }
+    if (head != slab) {
+        munmap((uint8_t *)aligned + slab, slab - head);
+    }
+    madvise((void *)aligned, slab, MADV_HUGEPAGE);
+    return (uint8_t *)aligned;
+}
+
+void mx_gc_unmap_huge(uint8_t *slab) {
+    munmap(slab, MX_GC_SLAB_BYTES);
+}
+
+void mx_gc_advise_huge(void *ptr, size_t bytes) {
+    if (bytes >= MX_GC_HUGE_MIN) {
+        uintptr_t mask = MX_GC_SLAB_BYTES - 1;
+        uintptr_t from = ((uintptr_t)ptr + mask) & ~mask;
+        uintptr_t to = ((uintptr_t)ptr + bytes) & ~mask;
+        if (to > from) {
+            madvise((void *)from, to - from, MADV_HUGEPAGE);
+        }
+    }
+}
+
+#else
+
+void mx_gc_advise_huge(void *ptr, size_t bytes) {
+}
+
+bool mx_gc_slab_is_huge(size_t index) {
+    return false;
+}
+
+uint8_t *mx_gc_map_huge(size_t slab) {
+    return mx_mem_calloc(slab);
+}
+
+void mx_gc_unmap_huge(uint8_t *slab) {
+    mx_mem_free(slab);
+}
+
+#endif
+
 mx_gc_block_t *mx_gc_map_aligned_block(mx_gc_t *gc) {
     size_t bs = MX_GC_BLOCK_SIZE;
     if (gc->slabs.cursor == NULL || gc->slabs.cursor + bs > gc->slabs.end) {
         size_t slab = MX_GC_SLAB_BYTES;
-        uint8_t *raw = mx_mem_calloc(slab + bs + sizeof(void *));
-        uintptr_t at = (uintptr_t)raw + sizeof(void *);
-        uintptr_t aligned = (at + (bs - 1)) & ~(uintptr_t)(bs - 1);
+        uint8_t *raw;
+        uintptr_t aligned;
+        if (mx_gc_slab_is_huge(gc->slabs.len)) {
+            raw = mx_gc_map_huge(slab);
+            aligned = (uintptr_t)raw;
+        } else {
+            raw = mx_mem_calloc(slab + bs + sizeof(void *));
+            uintptr_t at = (uintptr_t)raw + sizeof(void *);
+            aligned = (at + (bs - 1)) & ~(uintptr_t)(bs - 1);
+        }
         if (gc->slabs.len >= gc->slabs.cap) {
             gc->slabs.cap = (gc->slabs.len + 1) * 2;
             gc->slabs.ptr = mx_mem_realloc(gc->slabs.ptr, sizeof(void *) * gc->slabs.cap);
@@ -621,8 +689,11 @@ mx_gc_pool_class_t mx_gc_pool_class_of(size_t bytes) {
     if (bytes <= ((size_t)1 << MX_GC_POOL_MIN_SHIFT)) {
         return 0;
     } else {
-        uint64_t v = (uint64_t)(bytes - 1) >> MX_GC_POOL_MIN_SHIFT;
-        uint32_t cls = 64 - (uint32_t)__builtin_clzll(v);
+        uint32_t top = 63 - (uint32_t)__builtin_clzll((uint64_t)(bytes - 1));
+        uint32_t cls = (top - MX_GC_POOL_MIN_SHIFT) * 2 + 1;
+        if (bytes > ((size_t)3 << (top - 1))) {
+            cls += 1;
+        }
         if (cls >= MX_GC_POOL_CLASSES) {
             return MX_GC_POOL_CLASSES;
         } else {
@@ -631,8 +702,16 @@ mx_gc_pool_class_t mx_gc_pool_class_of(size_t bytes) {
     }
 }
 
+size_t mx_gc_pool_class_bytes(mx_gc_pool_class_t cls) {
+    if (cls % 2 == 0) {
+        return ((size_t)1 << MX_GC_POOL_MIN_SHIFT) << (cls / 2);
+    } else {
+        return ((size_t)3 << (MX_GC_POOL_MIN_SHIFT - 1)) << (cls / 2);
+    }
+}
+
 void *mx_gc_pool_slab_take(mx_gc_t *gc, mx_gc_pool_class_t cls) {
-    size_t chunk = (size_t)1 << (cls + MX_GC_POOL_MIN_SHIFT);
+    size_t chunk = mx_gc_pool_class_bytes(cls);
     if (gc->pool.bump[cls] == NULL || gc->pool.bump[cls] + chunk > gc->pool.bump_end[cls]) {
         uint8_t *slab = mx_mem_alloc(MX_GC_POOL_SLAB_BYTES);
         *(void **)slab = gc->pool.slabs;
@@ -652,7 +731,10 @@ void *mx_gc_pool_alloc(mx_t *vm, size_t bytes) {
     if (cls == MX_GC_POOL_CLASSES) {
         return mx_mem_alloc(bytes);
     } else if (cls >= MX_GC_POOL_SLAB_CLASSES) {
-        return mx_mem_alloc((size_t)1 << (cls + MX_GC_POOL_MIN_SHIFT));
+        size_t want = mx_gc_pool_class_bytes(cls);
+        void *ret = mx_mem_alloc(want);
+        mx_gc_advise_huge(ret, want);
+        return ret;
     } else if (gc->pool.free[cls] != NULL) {
         void *ret = gc->pool.free[cls];
         gc->pool.free[cls] = *(void **)ret;
@@ -682,11 +764,13 @@ void *mx_gc_pool_realloc(mx_t *vm, void *ptr, size_t old_bytes, size_t bytes) {
         } else {
             size_t want;
             if (cls != MX_GC_POOL_CLASSES) {
-                want = (size_t)1 << (cls + MX_GC_POOL_MIN_SHIFT);
+                want = mx_gc_pool_class_bytes(cls);
             } else {
                 want = bytes;
             }
-            return mx_mem_realloc(ptr, want);
+            void *ret = mx_mem_realloc(ptr, want);
+            mx_gc_advise_huge(ret, want);
+            return ret;
         }
     }
 }
@@ -808,15 +892,11 @@ bool mx_gc_large_owns(mx_gc_t *gc, void *ptr) {
 
 size_t mx_gc_obj_size(mx_t *vm, mx_obj_head_t *head) {
     if (head->kind >= MX_KIND_FIRST_DATA && head->is_container) {
-        if (((mx_obj_table_t *)head)->is_short) {
-            return MX_TABLE_SHORT_SIZE;
-        } else {
-            return sizeof(mx_obj_table_t);
-        }
+        return mx_table_bytes(((mx_obj_table_t *)head)->icap);
     } else if (head->kind == MX_KIND_STRING) {
         mx_str_t *buf = (mx_str_t *)head;
         if (buf->is_tail) {
-            return MX_STR_TAIL_HEADER + buf->cap;
+            return mx_str_tail_bytes(buf->len);
         } else {
             return sizeof(mx_str_t);
         }
@@ -851,8 +931,8 @@ size_t mx_gc_obj_payload_size(mx_obj_head_t *head) {
         if (table->entries != NULL) {
             bytes += mx_table_hash_cap(table) * sizeof(mx_table_entry_t);
         }
-        if (table->array != NULL && table->array != table->inline_array) {
-            bytes += table->array_cap * sizeof(mx_obj_t);
+        if (table->slots != NULL && table->slots != table->inline_array) {
+            bytes += table->array_cap * mx_table_width(table->akind);
         }
         return bytes;
     } else {
@@ -994,8 +1074,8 @@ void *mx_gc_maybe_evacuate(mx_t *vm, mx_gc_t *gc, void *obj) {
         if (head->kind >= MX_KIND_FIRST_DATA && head->is_container) {
             mx_obj_table_t *from_table = obj;
             mx_obj_table_t *to_table = to;
-            if (from_table->array == from_table->inline_array) {
-                to_table->array = to_table->inline_array;
+            if (from_table->slots == from_table->inline_array) {
+                to_table->slots = to_table->inline_array;
             }
         }
         head->is_forwarded = true;
@@ -1005,22 +1085,12 @@ void *mx_gc_maybe_evacuate(mx_t *vm, mx_gc_t *gc, void *obj) {
     }
 }
 
-mx_obj_head_t **mx_gc_next_slot(mx_obj_head_t *head) {
-    return (mx_obj_head_t **)((uint8_t *)head + offsetof(mx_obj_table_t, gc_next));
-}
-
-void mx_gc_old_record_block(mx_gc_block_t *block, mx_obj_head_t *head) {
-    *mx_gc_next_slot(head) = block->old_head;
-    block->old_head = head;
-}
-
 void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block) {
     if (head->is_old) {
         if (!gc->is_minor && block != NULL) {
             block->is_old = true;
             mx_gc_card_set(block, head);
             mx_gc_dirty_block(gc, block);
-            mx_gc_old_record_block(block, head);
         }
     } else if (head->age < MX_GC_TENURE_AGE) {
         head->age += 1;
@@ -1030,7 +1100,6 @@ void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block)
             block->is_old = true;
             mx_gc_card_set(block, head);
             mx_gc_dirty_block(gc, block);
-            mx_gc_old_record_block(block, head);
         }
         gc->cycle.promoted_bytes += mx_gc_obj_size(gc->vm, head) + mx_gc_obj_payload_size(head);
     }
@@ -1380,6 +1449,12 @@ void mx_gc_mark_precise_roots(mx_t *vm) {
             }
         }
         vm->interns.young.len = w;
+        for (size_t i = 0; i < sizeof(vm->str_cache) / sizeof(vm->str_cache[0]); i++) {
+            vm->str_cache[i] = NULL;
+        }
+        for (size_t i = 0; i < sizeof(vm->rep_cache) / sizeof(vm->rep_cache[0]); i++) {
+            vm->rep_cache[i] = (mx_rep_cache_t) {};
+        }
     }
     for (uint32_t i = 0; i < vm->kinds.len; i++) {
         for (mx_op_t op = 0; op < MX_OP_COUNT; op++) {
@@ -1419,8 +1494,13 @@ mx_obj_t mx_gc_scan_old_slot(mx_gc_t *gc, mx_obj_t slot) {
     mx_gc_block_t *cb = (mx_gc_block_t *)((uintptr_t)ptr & ~(MX_GC_BLOCK_SIZE - 1));
     if (!mx_gc_kind_is_ref(gc->vm, kind)) {
         return slot;
+    } else if ((uintptr_t)cb == gc->dirty.old_base) {
+        return slot;
     } else if (ptr == NULL || !mx_gc_block_owned(gc, ptr)) {
         return mx_gc_mark_slot(gc, slot);
+    } else if (!cb->has_young) {
+        gc->dirty.old_base = (uintptr_t)cb;
+        return slot;
     } else {
 #if MX_GC_VERIFY
         if (!mx_gc_obj_start_test(cb, ptr)) {
@@ -1458,13 +1538,22 @@ void mx_gc_scan_dirty_cards(mx_gc_t *gc) {
                     b->card[c] = 0;
                 }
                 bool is_kept = false;
-                for (mx_obj_head_t *h = b->old_head; h != NULL; h = *mx_gc_next_slot(h)) {
-                    if (h->is_old && !h->is_forwarded && h->kind != gc->vm->kinds.thread && mx_gc_card_test(cards, b, h)) {
-                        gc->has_found_young = false;
-                        mx_gc_scan_obj(gc, h, true);
-                        if (gc->has_found_young) {
-                            mx_gc_card_set(b, h);
-                            is_kept = true;
+                for (size_t line = MX_GC_BLOCK_HEADER_LINES; line < MX_GC_LINES_PER_BLOCK; line++) {
+                    uint32_t bits = 0;
+                    if ((cards[line >> 3] & (1u << (line & 7))) != 0) {
+                        bits = b->starts[line];
+                    }
+                    while (bits != 0) {
+                        uint32_t k = (uint32_t)__builtin_ctz(bits);
+                        bits &= bits - 1;
+                        mx_obj_head_t *h = (mx_obj_head_t *)((uint8_t *)b + line * MX_GC_LINE_SIZE + k * 8);
+                        if (h->is_old && !h->is_forwarded && h->kind != MX_KIND_STRING && h->kind != gc->vm->kinds.thread) {
+                            gc->has_found_young = false;
+                            mx_gc_scan_obj(gc, h, true);
+                            if (gc->has_found_young) {
+                                mx_gc_card_set(b, h);
+                                is_kept = true;
+                            }
                         }
                     }
                 }
@@ -1580,14 +1669,24 @@ void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan) {
     if (weak_keys || weak_vals) {
         mx_gc_weak_note(gc, table);
     }
-    if (table->array != NULL) {
+    if (weak_vals && !mx_table_is_mixed(table)) {
+        mx_table_make_mixed(gc->vm, table, MX_KIND_NIL);
+    }
+    if (table->slots != NULL && mx_table_is_mixed(table)) {
         mx_t *vm = gc->vm;
-        mx_obj_t *array = table->array;
+        mx_obj_t *array = mx_table_objs(table);
         uint32_t len = table->array_len;
         for (uint32_t i = 0; i < len; i++) {
             if (mx_gc_kind_is_ref(vm, array[i].kind) && (!weak_vals || !mx_gc_slot_collectable(gc, array[i]))) {
                 array[i] = mx_gc_visit_slot(gc, array[i], is_old_scan);
             }
+        }
+    } else if (table->slots != NULL && mx_gc_kind_is_ref(gc->vm, table->akind)) {
+        mx_kind_t kind = table->akind;
+        mx_val_t *vals = mx_table_vals(table);
+        uint32_t len = table->array_len;
+        for (uint32_t i = 0; i < len; i++) {
+            vals[i] = mx_gc_visit_slot(gc, mx_obj_of_raw(kind, vals[i]), is_old_scan).val;
         }
     }
     if (table->entries != NULL) {
@@ -1681,17 +1780,21 @@ mx_gc_fate_t mx_gc_slot_fate(const mx_gc_t *gc, mx_obj_t slot) {
 }
 
 void mx_gc_weak_clear_table(mx_gc_t *gc, mx_obj_table_t *table, bool weak_keys, bool weak_vals) {
-    if (weak_vals && table->array != NULL) {
+    if (weak_vals && !mx_table_is_mixed(table)) {
+        mx_table_make_mixed(gc->vm, table, MX_KIND_NIL);
+    }
+    if (weak_vals && table->slots != NULL) {
+        mx_obj_t *array = mx_table_objs(table);
         for (uint32_t i = 0; i < table->array_len; i++) {
-            if (mx_gc_slot_collectable(gc, table->array[i])) {
-                mx_gc_fate_t fate = mx_gc_slot_fate(gc, table->array[i]);
+            if (mx_gc_slot_collectable(gc, array[i])) {
+                mx_gc_fate_t fate = mx_gc_slot_fate(gc, array[i]);
                 if (fate.is_dead) {
-                    table->array[i] = mx_obj_of_nil();
+                    array[i] = mx_obj_of_nil();
                     if (i < table->len) {
                         table->len = i;
                     }
                 } else {
-                    table->array[i] = fate.slot;
+                    array[i] = fate.slot;
                 }
             }
         }
@@ -1839,9 +1942,9 @@ void mx_gc_finalize(mx_t *vm, mx_obj_head_t *head) {
             mx_table_entries_free(vm, table->entries, table->size);
             table->entries = NULL;
         }
-        if (table->array != NULL && table->array != table->inline_array) {
-            mx_table_array_free(vm, table->array, table->array_cap);
-            table->array = NULL;
+        if (table->slots != NULL && table->slots != table->inline_array) {
+            mx_table_array_free(vm, table);
+            table->slots = NULL;
         }
     } else if (head->kind == vm->kinds.thread) {
         mx_thread_finalize((mx_thread_t *)head);
@@ -2065,9 +2168,9 @@ void mx_gc_verify_obj(mx_gc_t *gc, mx_obj_head_t *h) {
         }
     } else if (h->kind >= MX_KIND_FIRST_DATA && h->is_container) {
         mx_obj_table_t *t = (mx_obj_table_t *)h;
-        if (t->array != NULL) {
+        if (t->slots != NULL) {
             for (uint32_t i = 0; i < t->array_len; i++) {
-                mx_gc_verify_child(gc, h, "arr", i, t->array[i]);
+                mx_gc_verify_child(gc, h, "arr", i, mx_table_at(t, i));
             }
         }
         if (t->entries != NULL) {
@@ -2096,19 +2199,6 @@ void mx_gc_verify_obj(mx_gc_t *gc, mx_obj_head_t *h) {
 void mx_gc_verify(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
     for (mx_gc_block_t *b = gc->blocks.live; b != NULL; b = b->next) {
-        mx_obj_head_t *h = b->old_head;
-        while (h != NULL) {
-            bool is_inside = (uintptr_t)h - (uintptr_t)b < MX_GC_BLOCK_SIZE;
-            if (!is_inside || !mx_gc_obj_start_test(b, h) || !h->is_old) {
-                fprintf(stderr, "gc: block=%p old_head entry=%p kind=%u collection=%zu minor=%u\n", (void *)b, (void *)h, h->kind, gc->stats.collections, (unsigned)gc->is_minor);
-                gc->stats.verify_failures += 1;
-                h = NULL;
-            } else {
-                h = *mx_gc_next_slot(h);
-            }
-        }
-    }
-    for (mx_gc_block_t *b = gc->blocks.live; b != NULL; b = b->next) {
         for (size_t line = 0; line < MX_GC_LINES_PER_BLOCK; line++) {
             uint32_t bits = b->starts[line];
             for (size_t k = 0; k < 16; k++) {
@@ -2128,7 +2218,6 @@ void mx_gc_prepare_major(mx_gc_t *gc, bool is_incremental) {
     for (mx_gc_block_t *b = gc->blocks.live; b != NULL; b = b->next) {
         b->is_old = false;
         b->is_dirty = false;
-        b->old_head = NULL;
         for (size_t g = 0; g < MX_GC_LINES_PER_BLOCK / 8; g++) {
             b->card[g] = 0;
             b->old_only[g] = 0;
@@ -2212,9 +2301,6 @@ void mx_gc_caches_clear(mx_t *vm) {
     for (size_t i = 0; i < sizeof(vm->rep_cache) / sizeof(vm->rep_cache[0]); i++) {
         vm->rep_cache[i] = (mx_rep_cache_t) {};
     }
-    for (size_t i = 0; i < sizeof(vm->int_strs) / sizeof(vm->int_strs[0]); i++) {
-        vm->int_strs[i] = NULL;
-    }
 }
 
 size_t mx_gc_step_budget(const mx_gc_t *gc) {
@@ -2244,6 +2330,7 @@ bool mx_gc_tick(mx_t *vm) {
 }
 
 void mx_gc_next_mark(mx_gc_t *gc) {
+    gc->dirty.old_base = 0;
     gc->evac = (mx_gc_bump_t) {};
     gc->evac_bytes = 0;
     if (gc->mark_value >= MX_GC_MARK_WRAP) {
@@ -2281,7 +2368,6 @@ void mx_gc_next_mark(mx_gc_t *gc) {
 bool mx_gc_collect(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
     mx_gc_abort_marking(gc);
-    mx_gc_caches_clear(vm);
     size_t old_live;
     if (gc->cycle.old_live_after_major < MX_GC_INITIAL_THRESHOLD) {
         old_live = MX_GC_INITIAL_THRESHOLD;
@@ -2300,6 +2386,7 @@ bool mx_gc_collect(mx_t *vm) {
     gc->is_major_forced = false;
     gc->is_minor = !need_major;
     if (need_major) {
+        mx_gc_caches_clear(vm);
         mx_gc_prepare_major(gc, false);
     } else {
         gc->is_evacuating = false;
@@ -2372,7 +2459,7 @@ bool mx_gc_finish(mx_t *vm) {
     if (gc->is_minor) {
         gc->cycle.threshold = mx_gc_budget(gc, gc->cycle.young_line_bytes + large_bytes);
     } else {
-        gc->cycle.threshold = mx_gc_budget(gc, live_bytes / 5);
+        gc->cycle.threshold = mx_gc_budget(gc, live_bytes / 8);
     }
 #if MX_GC_VERIFY
     if (gc->stats.verify_failures == 0) {

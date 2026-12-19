@@ -23,6 +23,19 @@ enum {
     MX_DUMP_LIT_PRIM,
 };
 
+typedef uint8_t mx_dump_prim_t;
+enum {
+    MX_DUMP_PRIM_TABLE_APPEND,
+    MX_DUMP_PRIM_PACK,
+    MX_DUMP_PRIM_FORPREP_INITIAL,
+    MX_DUMP_PRIM_FORPREP_LIMIT,
+    MX_DUMP_PRIM_FORPREP_STEP,
+    MX_DUMP_PRIM_GLOBAL_FRESH,
+    MX_DUMP_PRIM_CLOSE_CHECK,
+    MX_DUMP_PRIM_CLOSE_CALL,
+    MX_DUMP_PRIM_COUNT,
+};
+
 typedef struct mx_dump_writer_t mx_dump_writer_t;
 typedef struct mx_dump_reader_t mx_dump_reader_t;
 typedef struct mx_dump_loaded_t mx_dump_loaded_t;
@@ -51,8 +64,7 @@ struct mx_dump_loaded_t {
     const char *error;
 };
 
-extern mx_ffi_t *const mx_dump_prims[];
-extern const uint32_t mx_dump_nprims;
+extern mx_ffi_t *const mx_dump_prims[MX_DUMP_PRIM_COUNT];
 
 void mx_dump_uv(mx_dump_writer_t *w, uint64_t v);
 void mx_dump_bytes(mx_dump_writer_t *w, const char *data, size_t len);
@@ -74,8 +86,11 @@ bool mx_dump_is_lit(mx_ir_arg_t arg, mx_kind_t kind);
 bool mx_dump_is_index(mx_ir_arg_t arg, uint64_t limit);
 bool mx_dump_args_ok(const mx_ir_arg_t *args, uint32_t nargs, bool can_spread, bool can_prim, bool can_block);
 bool mx_dump_instr_ok(mx_dump_reader_t *r, mx_ir_instr_opcode_t op, bool has_out, const mx_ir_arg_t *args, uint32_t nargs, bool is_entry);
+bool mx_dump_instr_shape_ok(const mx_ir_func_t *func, mx_ir_instr_opcode_t op, bool has_out, const mx_ir_arg_t *args, uint32_t nargs, bool is_entry);
 bool mx_dump_prim_ok(const mx_ir_arg_t *args, uint32_t nargs);
+bool mx_dump_is_flow(uint8_t op);
 bool mx_dump_branch_ok(mx_dump_reader_t *r, const mx_ir_branch_t *br, const mx_ir_arg_t *args, uint32_t nargs);
+bool mx_dump_branch_shape_ok(const mx_ir_func_t *func, const mx_ir_branch_t *br, const mx_ir_arg_t *args, uint32_t nargs);
 void mx_dump_read_block(mx_dump_reader_t *r, mx_ir_block_t **blocks, uint32_t i);
 mx_ir_block_t *mx_dump_read_func(mx_dump_reader_t *r);
 mx_dump_loaded_t mx_dump_load(mx_t *vm, const char *data, size_t len);

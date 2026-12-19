@@ -111,15 +111,21 @@ static uint32_t mx_x64_xmm(uint32_t x) {
 }
 
 void mx_x64_movsd_rip(mx_x64_t *a, uint32_t x, const void *target) {
+    a->fp_run += 1;
     mx_x64_rip(a, MX_X64_PF2 | MX_X64_0F | 0x10, mx_x64_xmm(x), target);
 }
 
 void mx_x64_sse_rip(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, const void *target) {
+    a->fp += 1;
     mx_x64_rip(a, MX_X64_PF2 | MX_X64_0F | op, mx_x64_xmm(d), target);
 }
 
 void mx_x64_mov_rr(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t s) {
     mx_x64_rr(a, MX_X64_REX_W | 0x89, s, d);
+}
+
+void mx_x64_cmov(mx_x64_t *a, mx_x64_cc_t cc, mx_x64_reg_t d, mx_x64_reg_t s) {
+    mx_x64_rr(a, MX_X64_REX_W | MX_X64_0F | 0x40 | cc, d, s);
 }
 
 void mx_x64_mov32_rr(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t s) {
@@ -203,6 +209,10 @@ void mx_x64_lea_x(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t i
 
 void mx_x64_lea_x1(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp) {
     mx_x64_sib(a, MX_X64_REX_W | 0x8d, d, base, index, 0, disp);
+}
+
+void mx_x64_lea_x4(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp) {
+    mx_x64_sib(a, MX_X64_REX_W | 0x8d, d, base, index, 2, disp);
 }
 
 void mx_x64_lea_x2(mx_x64_t *a, mx_x64_reg_t d, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp) {
@@ -424,18 +434,27 @@ void mx_x64_patch(uint8_t *site, const uint8_t *target) {
 }
 
 void mx_x64_movq_xr(mx_x64_t *a, uint32_t x, mx_x64_reg_t r) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_P66 | MX_X64_REX_W | MX_X64_0F | 0x6e, mx_x64_xmm(x), r);
 }
 
 void mx_x64_movq_rx(mx_x64_t *a, mx_x64_reg_t r, uint32_t x) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_P66 | MX_X64_REX_W | MX_X64_0F | 0x7e, mx_x64_xmm(x), r);
 }
 
 void mx_x64_movsd_load(mx_x64_t *a, uint32_t x, mx_x64_reg_t base, int32_t disp) {
+    a->fp_run += 1;
     mx_x64_rm(a, MX_X64_PF2 | MX_X64_0F | 0x10, mx_x64_xmm(x), base, disp);
 }
 
+void mx_x64_movsd_load_x(mx_x64_t *a, uint32_t x, mx_x64_reg_t base, mx_x64_reg_t index, int32_t disp) {
+    a->fp_run += 1;
+    mx_x64_rx(a, MX_X64_PF2 | MX_X64_0F | 0x10, mx_x64_xmm(x), base, index, disp);
+}
+
 void mx_x64_movsd_store(mx_x64_t *a, mx_x64_reg_t base, int32_t disp, uint32_t x) {
+    a->fp_run += 1;
     mx_x64_rm(a, MX_X64_PF2 | MX_X64_0F | 0x11, mx_x64_xmm(x), base, disp);
 }
 
@@ -444,14 +463,22 @@ void mx_x64_movaps(mx_x64_t *a, uint32_t d, uint32_t s) {
 }
 
 void mx_x64_sse_rr(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t s) {
+    a->fp += 1;
     mx_x64_rr(a, MX_X64_PF2 | MX_X64_0F | op, mx_x64_xmm(d), mx_x64_xmm(s));
 }
 
 void mx_x64_sse_rm(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, mx_x64_reg_t base, int32_t disp) {
+    a->fp += 1;
     mx_x64_rm(a, MX_X64_PF2 | MX_X64_0F | op, mx_x64_xmm(d), base, disp);
 }
 
+void mx_x64_fp_pad(mx_x64_t *a, uint32_t x) {
+    a->fp += 1;
+    mx_x64_rr(a, MX_X64_P66 | MX_X64_0F | 0x76, mx_x64_xmm(x), mx_x64_xmm(x));
+}
+
 void mx_x64_vex_sd(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, uint32_t rm) {
+    a->fp += 1;
     if (rm == MX_X64_RBX) {
         mx_x64_settle(a);
     }
@@ -464,6 +491,7 @@ void mx_x64_vex_sd(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, uint32_
 }
 
 void mx_x64_vcvtsi2sd_rr(mx_x64_t *a, uint32_t d, uint32_t v, mx_x64_reg_t r) {
+    a->fp_run += 1;
     if (r == MX_X64_RBX) {
         mx_x64_settle(a);
     }
@@ -493,30 +521,37 @@ void mx_x64_vsse_rip(mx_x64_t *a, mx_x64_sse_t op, uint32_t d, uint32_t v, const
 }
 
 void mx_x64_ucomisd_rr(mx_x64_t *a, uint32_t l, uint32_t r) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_P66 | MX_X64_0F | 0x2e, mx_x64_xmm(l), mx_x64_xmm(r));
 }
 
 void mx_x64_ucomisd_rm(mx_x64_t *a, uint32_t l, mx_x64_reg_t base, int32_t disp) {
+    a->fp_run += 1;
     mx_x64_rm(a, MX_X64_P66 | MX_X64_0F | 0x2e, mx_x64_xmm(l), base, disp);
 }
 
 void mx_x64_ucomisd_rip(mx_x64_t *a, uint32_t l, const void *target) {
+    a->fp_run += 1;
     mx_x64_rip(a, MX_X64_P66 | MX_X64_0F | 0x2e, mx_x64_xmm(l), target);
 }
 
 void mx_x64_cvtsi2sd_rr(mx_x64_t *a, uint32_t x, mx_x64_reg_t r) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_PF2 | MX_X64_REX_W | MX_X64_0F | 0x2a, mx_x64_xmm(x), r);
 }
 
 void mx_x64_cvtsi2sd_rm(mx_x64_t *a, uint32_t x, mx_x64_reg_t base, int32_t disp) {
+    a->fp_run += 1;
     mx_x64_rm(a, MX_X64_PF2 | MX_X64_REX_W | MX_X64_0F | 0x2a, mx_x64_xmm(x), base, disp);
 }
 
 void mx_x64_sqrtsd_rr(mx_x64_t *a, uint32_t d, uint32_t s) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_PF2 | MX_X64_0F | 0x51, mx_x64_xmm(d), mx_x64_xmm(s));
 }
 
 void mx_x64_cvttsd2si(mx_x64_t *a, mx_x64_reg_t r, uint32_t x) {
+    a->fp_run += 1;
     mx_x64_rr(a, MX_X64_PF2 | MX_X64_REX_W | MX_X64_0F | 0x2c, r, mx_x64_xmm(x));
 }
 

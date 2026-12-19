@@ -2,6 +2,9 @@
 #include "cc.h"
 
 uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
+    if (hop != MX_HOP_TABLE_GET_SK) {
+        cc->held = (mx_jit_held_t) {};
+    }
     if (hop == MX_HOP_RETURN1 && cc->ninline != 0) {
         return mx_jit_return_inline(cc, &((const mx_code_return1_t *)(const void *)cc->ip)->v);
     } else if (hop == MX_HOP_RETURN0 && cc->ninline != 0) {
@@ -62,7 +65,22 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_ADD_I64_RI_BR_LE_RI:
         case MX_HOP_ADD_I64_RI_BR_EQ_RR:
         case MX_HOP_ADD_I64_RI_BR_EQ_RI: {
+            uint8_t before = mx_jit_find_g(cc, a);
+            mx_jit_range_t range = MX_JIT_RANGE_NONE;
+            uint32_t limit = 0;
+            if (out == a && imm == 1 && before != MX_JIT_NONE) {
+                range = cc->g[before].range;
+                limit = cc->g[before].limit;
+            }
             mx_jit_alu_i(cc, MX_X64_ALU_ADD, out, a, imm);
+            uint8_t after = mx_jit_find_g(cc, out);
+            if (after != MX_JIT_NONE && range == MX_JIT_RANGE_LT) {
+                cc->g[after].range = MX_JIT_RANGE_LE;
+                cc->g[after].limit = limit;
+            } else if (after != MX_JIT_NONE && range == MX_JIT_RANGE_SOFT_LT) {
+                cc->g[after].range = MX_JIT_RANGE_SOFT_LE;
+                cc->g[after].limit = limit;
+            }
             return sizeof(mx_code_rri_t);
         }
         case MX_HOP_SUB_I64_RR: {

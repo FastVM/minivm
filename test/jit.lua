@@ -35,6 +35,284 @@ for i = 1, 2000 do
 end
 assert(last[1] == 2000 and #last == 1)
 
+local function tail_vals(i)
+    if i <= 3000 then
+        return i
+    elseif i <= 3300 then
+        return i, -i
+    elseif i <= 3600 then
+        return
+    elseif i <= 3900 then
+        return nil
+    else
+        return i * 0.5
+    end
+end
+local tails = 0
+for i = 1, 4200 do
+    local p = {i, tail_vals(i)}
+    if i <= 3000 then
+        assert(#p == 2 and p[2] == i)
+    elseif i <= 3300 then
+        assert(#p == 3 and p[2] == i and p[3] == -i)
+    elseif i <= 3900 then
+        assert(#p == 1 and p[2] == nil)
+    else
+        assert(#p == 2 and p[2] == i * 0.5)
+    end
+    tails = tails + p[1]
+end
+assert(tails == 8822100)
+
+local function bump(self, x)
+    self.n = (self.n + x) % 1048576
+    return self.n
+end
+local function bump_alias(a, b, x)
+    local seen = a.n
+    a.n = seen + x
+    b.n = seen - x
+    return a.n
+end
+local function bump_float(self, x)
+    self.f = self.f + x
+    return self.f
+end
+local cell = {n = 0, f = 0.5}
+local other = {n = 0}
+local got = 0
+local want = 0
+local plain = 0
+local fgot = 0.0
+for i = 1, 3000 do
+    got = got + bump(cell, i)
+    plain = (plain + i) % 1048576
+    want = want + plain
+    assert(bump_alias(other, other, i) == -i)
+    other.n = 0
+    fgot = fgot + bump_float(cell, 0.25)
+end
+assert(cell.n == plain and got == want and cell.f == 750.5 and fgot == 1126875.0)
+
+local function field_k(o, x)
+    return o.k + x
+end
+local lazy = {k = 1}
+local lazy_cur = 1
+local lazy_got = 0
+local lazy_want = 0
+local lazy_trace
+for i = 1, 4000 do
+    if i == 3000 then
+        lazy.k = 1.5
+        lazy_cur = 1.5
+    elseif i == 3500 then
+        lazy.k = nil
+        lazy_cur = 7
+        setmetatable(lazy, {__index = function(t, key)
+            collectgarbage()
+            lazy_trace = debug.traceback()
+            return 7
+        end})
+    end
+    lazy_got = lazy_got + field_k(lazy, i)
+    lazy_want = lazy_want + lazy_cur + i
+end
+assert(lazy_got == lazy_want and lazy_trace:find("field_k", 1, true))
+
+for _, n in ipairs({1, 3, 9, 17, 100, 129, 700}) do
+    local sparse = {}
+    for i = 1, n do
+        sparse["k" .. i] = i
+    end
+    local seen = 0
+    local total = 0
+    for _ = 1, 40 do
+        for _, v in pairs(sparse) do
+            seen = seen + 1
+            total = total + v
+        end
+    end
+    assert(seen == 40 * n and total == 20 * n * (n + 1))
+end
+
+local function many(n)
+    if n == 0 then
+        return
+    elseif n == 1 then
+        return 10
+    else
+        return 10, 20, 30, 40, 50
+    end
+end
+local grown = 0
+for i = 1, 3000 do
+    local one = {i}
+    one[2] = i + 1
+    one[3] = i + 2
+    one[4] = i + 3
+    one[#one + 1] = i + 4
+    local two = {i, "x"}
+    table.insert(two, i * 2)
+    table.insert(two, 1, "front")
+    local none = {i, many(0)}
+    local single = {many(1)}
+    local spread = {i, many(i % 3)}
+    assert(#one == 5 and one[1] == i and one[4] == i + 3 and one[5] == i + 4)
+    assert(#two == 4 and two[1] == "front" and two[2] == i and two[3] == "x" and two[4] == i * 2)
+    assert(#none == 1 and #single == 1 and single[1] == 10)
+    if i % 3 == 0 then
+        assert(#spread == 1)
+    elseif i % 3 == 1 then
+        assert(#spread == 2 and spread[2] == 10)
+    else
+        assert(#spread == 6 and spread[6] == 50)
+    end
+    grown = grown + one[3] + two[4] + #spread
+end
+assert(grown == 13519500)
+
+local cells = {}
+for i = 1, 200 do
+    cells[i] = i
+end
+local newindex_hits = 0
+for pass = 1, 60 do
+    for i = 1, 200 do
+        cells[i] = cells[i] + (i % 3)
+    end
+    if pass == 20 then
+        setmetatable(cells, {__newindex = function(t, k, v)
+            newindex_hits = newindex_hits + 1
+            rawset(t, k, v)
+        end})
+    elseif pass == 40 then
+        for i = 1, 200 do
+            cells[i] = cells[i] + 0.5
+        end
+    end
+end
+local cells_sum = 0
+for i = 1, 200 do
+    cells_sum = cells_sum + cells[i]
+end
+assert(cells_sum == 20100 + 60 * 201 + 100 and newindex_hits == 0)
+local grow = {}
+for round = 1, 30 do
+    for i = 1, round * 4 do
+        grow[i] = (grow[i] or 0) + 1
+    end
+end
+assert(#grow == 120 and grow[1] == 30 and grow[4] == 30 and grow[5] == 29 and grow[120] == 1)
+
+local seven = tonumber("7")
+local hundred = tonumber("100")
+for i = -3000, 3000 do
+    local m7 = i % 7
+    local q7 = i // 7
+    local m100 = i % 100
+    local q100 = i // 100
+    local same = i
+    same = same % 7
+    assert(m7 == i % seven and q7 == i // seven and m100 == i % hundred and q100 == i // hundred and same == m7)
+    local three = seven - 4
+    local doubled = i * 2
+    local scaled = i
+    scaled = scaled * 8
+    assert(i % 3 == i % three and i % 9 == i % (three * three) and i % 15 == i % (three * 5) and i % 5 == i % (three + 2))
+    assert(doubled == i + i and scaled == doubled + doubled + doubled + doubled and i * 1 == i)
+end
+
+local ping = coroutine.wrap(function()
+    for i = 1, 5000 do
+        if i == 3000 then
+            collectgarbage()
+        end
+        if i <= 4000 then
+            coroutine.yield(i)
+        elseif i <= 4500 then
+            coroutine.yield(i + 0.5)
+        else
+            coroutine.yield("s" .. i)
+        end
+    end
+    return "done"
+end)
+local ping_ints = 0
+local ping_floats = 0.0
+local ping_strs = 0
+for i = 1, 5000 do
+    local got = ping()
+    if i <= 4000 then
+        ping_ints = ping_ints + got
+    elseif i <= 4500 then
+        ping_floats = ping_floats + got
+    else
+        ping_strs = ping_strs + #got
+    end
+end
+assert(ping_ints == 8002000 and ping_floats == 2125500.0 and ping_strs == 2500)
+assert(ping() == "done" and not pcall(ping))
+
+local echo = coroutine.wrap(function(x)
+    while true do
+        x = coroutine.yield(x * 2)
+    end
+end)
+local echoed = 0
+for i = 1, 4000 do
+    echoed = echoed + echo(i)
+end
+assert(echoed == 16004000)
+
+local outer = coroutine.wrap(function()
+    local inner = coroutine.wrap(function()
+        for i = 1, 3000 do
+            coroutine.yield(i)
+        end
+    end)
+    for _ = 1, 3000 do
+        coroutine.yield(inner() + 1)
+    end
+end)
+local nested_sum = 0
+for _ = 1, 3000 do
+    nested_sum = nested_sum + outer()
+end
+assert(nested_sum == 4504500)
+
+local stepper = coroutine.create(function()
+    for i = 1, 3000 do
+        coroutine.yield(i)
+    end
+end)
+local stepped = 0
+for _ = 1, 3000 do
+    local ok, v = coroutine.resume(stepper)
+    assert(ok and coroutine.status(stepper) == "suspended")
+    stepped = stepped + v
+end
+assert(stepped == 4501500)
+
+local faulty = coroutine.wrap(function()
+    for i = 1, 3000 do
+        if i == 2500 then
+            error("stop here", 0)
+        end
+        coroutine.yield(i)
+    end
+end)
+local faults = 0
+for i = 1, 2500 do
+    local ok, v = pcall(faulty)
+    if ok then
+        faults = faults + v
+    else
+        assert(i == 2500 and v == "stop here")
+    end
+end
+assert(faults == 3123750)
+
 collectgarbage()
 local base_kb = collectgarbage("count")
 local held
@@ -396,5 +674,110 @@ for i = 1, 2000 do
     end
 end
 assert(errs == 2000)
+
+local ints = {}
+for i = 1, 3000 do
+    ints[i] = i
+end
+local isum = 0
+for i = 1, 3000 do
+    ints[i] = ints[i] + 1
+    isum = isum + ints[i]
+end
+assert(isum == 4504500)
+ints[1500] = 1.5
+assert(ints[1500] == 1.5 and ints[1499] == 1500 and ints[3000] == 3001 and #ints == 3000)
+for i = 1, 3000 do
+    ints[i] = i * 0.5
+end
+local fsum3 = 0
+for i = 1, 3000 do
+    fsum3 = fsum3 + ints[i]
+end
+assert(fsum3 == 2250750.0)
+local strs2 = {}
+for i = 1, 300 do
+    strs2[i] = tostring(i)
+end
+collectgarbage()
+collectgarbage()
+assert(strs2[277] == "277")
+table.sort(strs2)
+assert(strs2[1] == "1" and strs2[2] == "10" and strs2[300] == "99")
+table.insert(strs2, 1, "x")
+assert(strs2[1] == "x" and strs2[2] == "1" and #strs2 == 301)
+assert(table.remove(strs2) == "99" and #strs2 == 300)
+assert(table.concat(strs2, "", 2, 4) == "110100")
+local halves = {}
+for i = 1, 50 do
+    halves[i] = i * 0.5
+end
+local hsum = 0
+for _, v in ipairs(halves) do
+    hsum = hsum + v
+end
+assert(hsum == 637.5)
+local ksum = 0
+for k in pairs(halves) do
+    ksum = ksum + k
+end
+assert(ksum == 1275)
+assert(select("#", table.unpack(halves, 1, 10)) == 10)
+halves[50] = nil
+assert(#halves == 49 and halves[49] == 24.5)
+local held_tabs = {}
+for i = 1, 200 do
+    held_tabs[i] = {i}
+end
+collectgarbage()
+assert(held_tabs[150][1] == 150)
+local weak = setmetatable({}, {__mode = "v"})
+for i = 1, 10 do
+    weak[i] = {}
+end
+collectgarbage()
+collectgarbage()
+assert(weak[1] == nil)
+
+local hash_parts = {"", "a", "bc", "def", "ghij", "klmno", "pqrstu", "vwxyz01", "23456789", "abcdefghi", "0123456789abcdef", "0123456789abcdefg", "the quick brown fox jumps over"}
+local hashed = {}
+for i = 1, #hash_parts do
+    rawset(hashed, hash_parts[i] .. "!", i)
+end
+for _ = 1, 300 do
+    for i = 1, #hash_parts do
+        local k = hash_parts[i] .. "!"
+        assert(hashed[k] == i)
+        assert(rawget(hashed, hash_parts[i] .. "!") == i)
+    end
+end
+local filled = {}
+for i = 1, 3000 do
+    filled["key" .. i] = i
+end
+local fsum = 0
+for i = 1, 3000 do
+    fsum = fsum + filled["key" .. i]
+end
+assert(fsum == 4501500)
+local churn = {}
+for i = 1, 5000 do
+    local k = "c" .. i
+    churn[k] = i
+    if i % 3 ~= 0 then
+        churn[k] = nil
+    end
+end
+local churn_n = 0
+local churn_sum = 0
+for k, v in pairs(churn) do
+    churn_n = churn_n + 1
+    churn_sum = churn_sum + v
+    assert(k == "c" .. v)
+end
+assert(churn_n == 1666 and churn_sum == 4165833)
+for i = 1, 5000 do
+    assert((churn["c" .. i] ~= nil) == (i % 3 == 0))
+end
 
 print("ok")

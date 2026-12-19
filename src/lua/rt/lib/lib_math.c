@@ -60,8 +60,9 @@ int32_t mx_std_math_fmod(mx_std_state_t *ls) {
             mx_std_pushinteger(ls, a % b);
         }
     } else {
+        double b = mx_std_checkfloat(ls, 2);
         double a = mx_std_checkfloat(ls, 1);
-        mx_std_pushfloat(ls, fmod(a, mx_std_checkfloat(ls, 2)));
+        mx_std_pushfloat(ls, fmod(a, b));
     }
     return 1;
 }
@@ -253,36 +254,33 @@ uint64_t mx_std_rand_entropy(mx_t *vm) {
     return t ^ (c << 32) ^ (uint64_t)(uintptr_t)vm;
 }
 
-uint64_t mx_std_rand_upto(mx_t *vm, uint64_t span) {
-    uint64_t x = mx_std_rand_next(vm);
-    if (span == UINT64_MAX) {
-        return x;
+uint64_t mx_std_rand_project(mx_t *vm, uint64_t ran, uint64_t n) {
+    uint64_t lim = n;
+    for (uint32_t sh = 1; (lim & (lim + 1)) != 0; sh *= 2) {
+        lim |= lim >> sh;
     }
-    uint64_t n = span + 1;
-    unsigned __int128 m = (unsigned __int128)x * n;
-    if ((uint64_t)m < n) {
-        uint64_t reject = (0 - n) % n;
-        while ((uint64_t)m < reject) {
-            m = (unsigned __int128)mx_std_rand_next(vm) * n;
-        }
+    ran &= lim;
+    while (ran > n) {
+        ran = mx_std_rand_next(vm) & lim;
     }
-    return (uint64_t)(m >> 64);
+    return ran;
 }
 
 int32_t mx_std_math_random(mx_std_state_t *ls) {
     mx_t *vm = ls->vm;
+    uint64_t rv = mx_std_rand_next(vm);
     int64_t lo;
     int64_t hi;
     switch (mx_std_top(ls)) {
         case 0: {
-            mx_std_pushfloat(ls, (double)(mx_std_rand_next(vm) >> 11) * 0x1.0p-53);
+            mx_std_pushfloat(ls, (double)(rv >> 11) * 0x1.0p-53);
             return 1;
         }
         case 1: {
             lo = 1;
             hi = mx_std_checkinteger(ls, 1);
-            if (hi == 0) {
-                mx_std_pushinteger(ls, (int64_t)mx_std_rand_next(vm));
+            if (!ls->vm->std_error.is_set && hi == 0) {
+                mx_std_pushinteger(ls, (int64_t)rv);
                 return 1;
             }
             break;
@@ -296,10 +294,12 @@ int32_t mx_std_math_random(mx_std_state_t *ls) {
             return mx_std_error(ls, "wrong number of arguments");
         }
     }
-    if (lo > hi) {
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else if (lo > hi) {
         return mx_std_argerror(ls, 1, "interval is empty");
     }
-    uint64_t off = mx_std_rand_upto(vm, (uint64_t)hi - (uint64_t)lo);
+    uint64_t off = mx_std_rand_project(vm, rv, (uint64_t)hi - (uint64_t)lo);
     mx_std_pushinteger(ls, (int64_t)((uint64_t)lo + off));
     return 1;
 }

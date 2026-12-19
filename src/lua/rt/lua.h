@@ -54,7 +54,7 @@ typedef struct mx_lua_hook_t mx_lua_hook_t;
 typedef struct mx_rand_t mx_rand_t;
 typedef struct mx_lua_foreign_t mx_lua_foreign_t;
 typedef struct mx_lua_warn_t mx_lua_warn_t;
-typedef void mx_lua_warnf_t(void *ud, const char *msg, int32_t tocont);
+typedef void mx_lua_warnf_t(void *ud, const char *msg, int32_t is_partial);
 typedef void *mx_lua_allocf_t(void *ud, void *ptr, size_t osize, size_t nsize);
 
 struct mx_lua_warn_t {
@@ -121,7 +121,8 @@ static inline mx_lua_t *mx_lua_of(mx_t *vm) {
 mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv);
 void mx_lua_close(mx_t *vm);
 void mx_lua_set_arg(mx_t *vm, int32_t argc, char **argv, int32_t script);
+void mx_lua_drop_global(mx_t *vm, mx_obj_table_t *g, mx_obj_table_t *base, const char *name);
 void mx_lua_drop_extensions(mx_t *vm);
-void mx_lua_warning(mx_t *vm, const char *msg, bool tocont);
+void mx_lua_warning(mx_t *vm, const char *msg, bool is_partial);
 
 #endif

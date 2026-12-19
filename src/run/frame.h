@@ -37,6 +37,7 @@ mx_val_t *mx_frame_base(const mx_frame_t *f);
 int64_t mx_frame_line(const mx_frame_t *f);
 mx_obj_t mx_frame_reg(const mx_frame_t *f, uint32_t reg);
 bool mx_frame_set_reg(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_obj_t v);
+void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind_t old, mx_kind_t kind);
 const mx_ir_local_t *mx_frame_local(const mx_frame_t *f, int64_t n);
 
 #endif

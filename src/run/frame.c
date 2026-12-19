@@ -81,12 +81,13 @@ mx_ir_block_t *mx_frame_func(const mx_frame_t *f) {
 int64_t mx_frame_line(const mx_frame_t *f) {
     if (!f->is_lua || f->at == NULL) {
         return -1;
-    }
-    mx_location_range_t range = mx_resume_range(f->at);
-    if (range.source == NULL) {
-        return -1;
     } else {
-        return (int64_t)mx_source_line(range.source, range.start);
+        mx_location_range_t range = mx_resume_range(f->at);
+        if (range.source == NULL) {
+            return -1;
+        } else {
+            return (int64_t)mx_source_line(range.source, range.start);
+        }
     }
 }
 
@@ -94,56 +95,61 @@ mx_obj_t mx_frame_reg(const mx_frame_t *f, uint32_t reg) {
     const mx_ir_func_t *func = mx_frame_func(f)->func;
     if (f->at == NULL || reg >= func->nregs) {
         return mx_obj_of_nil();
-    }
-    mx_val_t *base = mx_frame_base(f);
-    mx_kind_t known;
-    if (reg < f->at->nkinds) {
-        known = f->at->kinds[reg];
     } else {
-        known = MX_KIND_NIL;
+        mx_kind_t known;
+        if (reg < f->at->nkinds) {
+            known = f->at->kinds[reg];
+        } else {
+            known = MX_KIND_NIL;
+        }
+        mx_kind_t kind;
+        if (known == MX_KIND_CELL_ANY || known == MX_KIND_SLOT) {
+            kind = (mx_kind_t)mx_frame_base(f)[func->nregs + reg].bits;
+        } else {
+            kind = mx_kind_plain(known);
+        }
+        return mx_obj_of_raw(kind, mx_frame_base(f)[reg]);
     }
-    mx_kind_t kind;
-    if (known == MX_KIND_CELL_ANY || known == MX_KIND_SLOT) {
-        kind = (mx_kind_t)base[func->nregs + reg].bits;
-    } else {
-        kind = mx_kind_plain(known);
-    }
-    return mx_obj_of_raw(kind, base[reg]);
 }
 
 bool mx_frame_set_reg(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_obj_t v) {
     const mx_ir_func_t *func = mx_frame_func(f)->func;
     if (f->at == NULL || f->rec_at == MX_THREAD_NONE || reg >= func->nregs) {
         return false;
-    }
-    mx_val_t *base = mx_frame_base(f);
-    mx_kind_t old;
-    if (reg < f->at->nkinds) {
-        old = f->at->kinds[reg];
     } else {
-        old = MX_KIND_NIL;
-    }
-    base[reg] = v.val;
-    if (mx_kind_is_cell(old)) {
-        base[func->nregs + reg].bits = v.kind;
-    }
-    if (old == MX_KIND_CELL_ANY || old == MX_KIND_SLOT || mx_kind_plain(old) == v.kind) {
+        mx_val_t *base = mx_frame_base(f);
+        mx_kind_t old;
+        if (reg < f->at->nkinds) {
+            old = f->at->kinds[reg];
+        } else {
+            old = MX_KIND_NIL;
+        }
+        base[reg] = v.val;
+        if (mx_kind_is_cell(old)) {
+            base[func->nregs + reg].bits = v.kind;
+        }
+        if (old != MX_KIND_CELL_ANY && old != MX_KIND_SLOT && mx_kind_plain(old) != v.kind) {
+            mx_frame_override_kind(vm, f, reg, old, v.kind);
+        }
         return true;
     }
+}
+
+void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind_t old, mx_kind_t kind) {
+    const mx_resume_t *at = f->at;
     uint32_t n;
-    if (reg + 1 > f->at->nkinds) {
+    if (reg + 1 > at->nkinds) {
         n = reg + 1;
     } else {
-        n = f->at->nkinds;
+        n = at->nkinds;
     }
     mx_kind_t *kinds = mx_mem_calloc(sizeof(mx_kind_t) * n);
-    memcpy(kinds, f->at->kinds, sizeof(mx_kind_t) * f->at->nkinds);
+    memcpy(kinds, at->kinds, sizeof(mx_kind_t) * at->nkinds);
     if (mx_kind_is_open(old)) {
-        kinds[reg] = MX_KIND_CELL | v.kind;
+        kinds[reg] = MX_KIND_CELL | kind;
     } else {
-        kinds[reg] = v.kind;
+        kinds[reg] = kind;
     }
-    const mx_resume_t *at = f->at;
     mx_resume_t *over = mx_ir_alloc(vm, sizeof(mx_resume_t));
     *over = (mx_resume_t) {
         .cache = (mx_resume_cache_t) {},
@@ -165,25 +171,24 @@ bool mx_frame_set_reg(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_obj_t v) {
     };
     mx_mem_free(kinds);
     f->th->slots[f->rec_at].bits = (uintptr_t)over;
-    return true;
 }
 
 const mx_ir_local_t *mx_frame_local(const mx_frame_t *f, int64_t n) {
     if (!f->is_lua || f->at == NULL || n < 1) {
         return NULL;
-    }
-    const mx_ir_block_t *head = mx_frame_func(f);
-    const mx_ir_func_t *func = head->func;
-    uint32_t pos = mx_resume_range(f->at).start;
-    int64_t seen = 0;
-    for (uint32_t i = 0; i < func->locals.len; i++) {
-        const mx_ir_local_t *local = &func->locals.ptr[i];
-        if (!(local->is_pack && head->is_main) && local->start <= pos && pos < local->stop) {
-            seen += 1;
-            if (seen == n) {
-                return local;
+    } else {
+        const mx_ir_block_t *head = mx_frame_func(f);
+        uint32_t pos = mx_resume_range(f->at).start;
+        int64_t seen = 0;
+        for (uint32_t i = 0; i < head->func->locals.len; i++) {
+            const mx_ir_local_t *local = &head->func->locals.ptr[i];
+            if (!(local->is_pack && head->is_main) && local->start <= pos && pos < local->stop) {
+                seen += 1;
+                if (seen == n) {
+                    return local;
+                }
             }
         }
+        return NULL;
     }
-    return NULL;
 }

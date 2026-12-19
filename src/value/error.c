@@ -106,7 +106,7 @@ mx_error_chunkid_t mx_error_chunkid(const char *file) {
         const char *nl = strchr(file, '\n');
         size_t len = strlen(file);
         size_t room = cap - sizeof("[string \"...\"]");
-        if (nl == NULL && len <= room) {
+        if (nl == NULL && len < room) {
             snprintf(got.id, cap, "[string \"%s\"]", file);
         } else {
             size_t line;
@@ -194,14 +194,7 @@ void mx_error_locate(mx_t *vm, mx_error_t *err, const mx_location_range_t *range
         } else {
             name = (mx_varname_t) { .name = NULL, .kind = MX_VARHINT_NONE };
         }
-        size_t hint_len;
-        if (name.kind != MX_VARHINT_NONE) {
-            hint_len = strlen(mx_varhint_names[name.kind]) + strlen(name.name) + 6;
-        } else {
-            hint_len = 0;
-        }
-        size_t where_len = sizeof(mx_error_chunkid_t) + MX_STR_INT_DIGITS + 3;
-        mx_str_t *msg = mx_str_new_gc_sized(vm, (uint32_t)(where_len + raw->len + hint_len));
+        mx_str_t *msg = mx_str_new_gc(vm);
         mx_error_where(msg, range);
         const char *space = memchr(raw->buf, ' ', raw->len);
         uint32_t split;

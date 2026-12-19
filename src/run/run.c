@@ -203,11 +203,14 @@ mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t va
     }
     if (key.kind == MX_KIND_INT && value.kind != MX_KIND_NIL) {
         uint64_t at = (uint64_t)key.val.i64 - 1;
-        if (at < (uint64_t)tbl->array_len && !mx_obj_is_nil(tbl->array[at])) {
+        if (at < (uint64_t)tbl->array_len && mx_table_kind_at(tbl, at) != MX_KIND_NIL) {
             mx_gc_write_barrier_slot(vm, tbl, value);
-            tbl->array[at] = value;
+            mx_table_put(vm, tbl, at, value);
             return mx_obj_of_nil();
         } else if (at == (uint64_t)tbl->array_len && !tbl->has_int_hash) {
+            if (slot != NULL) {
+                *slot = MX_RUN_SLOT_APPENDED;
+            }
             mx_table_array_push(vm, tbl, value);
             if (tbl->len == (uint32_t)at) {
                 tbl->len = tbl->array_len;
@@ -1164,14 +1167,13 @@ L_TABLE_SET: {
         mx_obj_table_t *tbl = mx_obj_get_table(t);
         if (tbl->meta == NULL && k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL) {
             uint64_t at = (uint64_t)k.val.i64 - 1;
-            if (at < (uint64_t)tbl->array_len && tbl->array[at].kind != MX_KIND_NIL) {
+            if (at < (uint64_t)tbl->array_len && mx_table_kind_at(tbl, at) != MX_KIND_NIL) {
                 mx_gc_write_barrier_slot(vm, tbl, v);
-                tbl->array[at] = v;
+                mx_table_put(vm, tbl, at, v);
                 MX_DISPATCH();
             } else if (at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
                 mx_gc_write_barrier_slot(vm, tbl, v);
-                tbl->array[at] = v;
-                tbl->array_len += 1;
+                mx_table_array_append(vm, tbl, v);
                 if (tbl->len == (uint32_t)at) {
                     tbl->len = tbl->array_len;
                 }
@@ -1206,14 +1208,13 @@ table_set_int: {
     mx_obj_table_t *tbl = mx_obj_get_table(st);
     if (tbl->meta == NULL && sv.kind != MX_KIND_NIL) {
         uint64_t at = (uint64_t)gk - 1;
-        if (at < (uint64_t)tbl->array_len && tbl->array[at].kind != MX_KIND_NIL) {
+        if (at < (uint64_t)tbl->array_len && mx_table_kind_at(tbl, at) != MX_KIND_NIL) {
             mx_gc_write_barrier_slot(vm, tbl, sv);
-            tbl->array[at] = sv;
+            mx_table_put(vm, tbl, at, sv);
             MX_DISPATCH();
         } else if (at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
             mx_gc_write_barrier_slot(vm, tbl, sv);
-            tbl->array[at] = sv;
-            tbl->array_len += 1;
+            mx_table_array_append(vm, tbl, sv);
             if (tbl->len == (uint32_t)at) {
                 tbl->len = tbl->array_len;
             }
@@ -1640,7 +1641,7 @@ table_get_int: {
     mx_obj_table_t *tbl = mx_ref_obj(base[gt].ref);
     int64_t k = gk;
     if (tbl->is_plain && (uint64_t)k - 1 < (uint64_t)tbl->array_len) {
-        mx_obj_t v = tbl->array[k - 1];
+        mx_obj_t v = mx_table_at(tbl, (size_t)(k - 1));
         if (!mx_obj_is_nil(v) || tbl->meta == NULL) {
             if (v.kind == ghot->kind) {
                 base[gout] = v.val;

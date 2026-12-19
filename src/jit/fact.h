@@ -20,7 +20,7 @@ void mx_jit_make_upslot(mx_jit_cc_t *cc, uint32_t index, uint64_t hint, uint64_t
 uint32_t mx_jit_fact_owner(uint32_t reg);
 void mx_jit_drop_arrays(mx_jit_cc_t *cc, uint32_t abs);
 uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint32_t index);
-void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index);
+void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index, mx_kind_t kind, int32_t disp);
 uint8_t mx_jit_slot_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key);
 void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key);
 void mx_jit_make_slot(mx_jit_cc_t *cc, uint32_t abs, uint64_t key, int32_t at);
@@ -34,6 +34,17 @@ void mx_jit_drop_facts(mx_jit_cc_t *cc);
 void mx_jit_drop_upvals(mx_jit_cc_t *cc);
 void mx_jit_make_fact(mx_jit_cc_t *cc, mx_x64_reg_t t, uint32_t abs, uint32_t size);
 bool mx_jit_note_upval(mx_jit_cc_t *cc, uint32_t index, mx_kind_t kind);
+void mx_jit_want_typed(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind);
+uint32_t mx_jit_base_fact(uint32_t abs);
+bool mx_jit_is_base(uint32_t reg);
+uint8_t mx_jit_free_g(const mx_jit_cc_t *cc);
+uint8_t mx_jit_use_base(mx_jit_cc_t *cc, mx_x64_reg_t t);
+void mx_jit_drop_limits(mx_jit_cc_t *cc, uint32_t abs);
+void mx_jit_drop_limits_from(mx_jit_cc_t *cc, uint32_t from);
+bool mx_jit_in_range(const mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k);
+void mx_jit_want_reach(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k);
+void mx_jit_sharpen(mx_jit_cc_t *cc, mx_x64_reg_t g, uint32_t limit);
+void mx_jit_drop_typed(mx_jit_cc_t *cc);
 void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits);
 
 #endif

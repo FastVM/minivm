@@ -13,6 +13,7 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
         }
     }
     mx_jit_unlend(cc, callee_abs);
+    mx_jit_drop_limits_from(cc, callee_abs - 2);
     mx_kind_t kind;
     uint8_t g;
     uint8_t x;

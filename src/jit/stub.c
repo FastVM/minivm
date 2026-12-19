@@ -242,14 +242,14 @@ void mx_jit_copy_bytes(mx_x64_t *a) {
     mx_x64_patch(done_wide, a->p);
 }
 
-_Static_assert(offsetof(mx_str_t, len) % 8 == 0 && offsetof(mx_str_t, buf) == offsetof(mx_str_t, len) + 8 && offsetof(mx_str_t, hash) == offsetof(mx_str_t, buf) + 8, "string header words");
+_Static_assert(offsetof(mx_str_t, buf) % 8 == 0 && offsetof(mx_str_t, buf) == offsetof(mx_str_t, len) + 4 && offsetof(mx_str_t, hash) == offsetof(mx_str_t, buf) + 8, "string header words");
 _Static_assert(((MX_STR_TAIL_HEADER + 1 + 7) & ~(size_t)7) >= ((MX_STR_TAIL_HEADER + 7) & ~(size_t)7), "string image fits the smallest tail string");
 _Static_assert(sizeof(mx_rep_cache_t) == 3 * sizeof(uint64_t), "rep cache entry is three words");
 
 void mx_jit_str_image(mx_x64_t *a, const mx_str_t *image) {
     const uint8_t *bytes = (const uint8_t *)image;
     for (size_t at = 0; at < MX_STR_TAIL_HEADER; at += 8) {
-        bool is_stored = at >= offsetof(mx_str_t, len) && at < offsetof(mx_str_t, hash);
+        bool is_stored = at == offsetof(mx_str_t, buf);
         uint64_t word = 0;
         for (size_t b = 0; b < 8; b++) {
             word |= (uint64_t)bytes[at + b] << (8 * b);
@@ -282,6 +282,9 @@ void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R8, MX_X64_RCX);
     mx_x64_lea(a, MX_X64_R11, MX_X64_R8, head + 1 + 7);
     mx_x64_alu_ri(a, MX_X64_ALU_AND, MX_X64_R11, -8);
+    mx_x64_mov_ri(a, MX_X64_RCX, offsetof(mx_str_t, small));
+    mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R11, MX_X64_RCX);
+    mx_x64_cmov(a, MX_X64_CC_B, MX_X64_R11, MX_X64_RCX);
     mx_x64_alu_ri(a, MX_X64_ALU_CMP, MX_X64_R11, MX_GC_LINE_SIZE);
     uint8_t *too_long = mx_jit_label(a, MX_X64_CC_A);
     mx_x64_load(a, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, gc));
@@ -309,8 +312,6 @@ void mx_jit_stub_strcat(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_shift_i(a, MX_X64_SHIFT_SHR, MX_X64_RAX, 3);
     mx_x64_bts_mr(a, MX_X64_RCX, (int32_t)offsetof(mx_gc_block_t, starts), MX_X64_RAX);
     mx_jit_str_image(a, &tail);
-    mx_x64_lea32(a, MX_X64_RCX, MX_X64_R8, 1);
-    mx_x64_store32(a, MX_X64_RDX, (int32_t)offsetof(mx_str_t, cap), MX_X64_RCX);
     mx_x64_store32(a, MX_X64_RDX, len_at, MX_X64_R8);
     mx_x64_lea(a, MX_X64_R10, MX_X64_RDX, head);
     mx_x64_store(a, MX_X64_RDX, buf_at, MX_X64_R10);
@@ -548,10 +549,13 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_mov_ri(a, MX_X64_R8, 0);
     mx_x64_load32(a, MX_X64_R9, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, array_len));
     mx_x64_patch(scan_mid, a->p);
-    mx_x64_load(a, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, array));
+    mx_x64_load(a, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, slots));
+    mx_x64_movzx16(a, MX_X64_R11, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, akind));
     uint8_t *array_loop = a->p;
     mx_x64_alu_rr(a, MX_X64_ALU_CMP, MX_X64_R8, MX_X64_R9);
     uint8_t *array_done = mx_jit_label(a, MX_X64_CC_AE);
+    mx_x64_cmp32_ri(a, MX_X64_R11, MX_TABLE_TRACK);
+    uint8_t *typed = mx_jit_label(a, MX_X64_CC_B);
     mx_x64_mov_rr(a, MX_X64_R10, MX_X64_R8);
     mx_x64_shift_i(a, MX_X64_SHIFT_SHL, MX_X64_R10, 4);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_R10, MX_X64_RCX);
@@ -559,10 +563,17 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_movzx16(a, MX_X64_RDX, MX_X64_R10, kind_at);
     mx_x64_test_rr(a, MX_X64_RDX, MX_X64_RDX);
     mx_x64_jcc(a, MX_X64_CC_E, array_loop);
+    mx_x64_lea(a, MX_X64_R10, MX_X64_R10, val_at);
+    uint8_t *found = mx_jit_label_jmp(a);
+    mx_x64_patch(typed, a->p);
+    mx_x64_lea_x(a, MX_X64_R10, MX_X64_RCX, MX_X64_R8, 0);
+    mx_x64_lea(a, MX_X64_R8, MX_X64_R8, 1);
+    mx_x64_mov_rr(a, MX_X64_RDX, MX_X64_R11);
+    mx_x64_patch(found, a->p);
     mx_x64_store16_i(a, MX_X64_RSI, kind_at, MX_KIND_INT);
     mx_x64_store(a, MX_X64_RSI, val_at, MX_X64_R8);
     mx_x64_store(a, MX_X64_RSI, (int32_t)sizeof(mx_obj_t) + kind_at, MX_X64_RDX);
-    mx_x64_load(a, MX_X64_RDX, MX_X64_R10, val_at);
+    mx_x64_load(a, MX_X64_RDX, MX_X64_R10, 0);
     mx_x64_store(a, MX_X64_RSI, (int32_t)sizeof(mx_obj_t) + val_at, MX_X64_RDX);
     uint8_t *done_array = mx_jit_label_jmp(a);
     mx_x64_patch(array_done, a->p);
@@ -570,7 +581,7 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     uint8_t *scan_hash = mx_jit_label_jmp(a);
     mx_x64_patch(hint_int, a->p);
     mx_x64_patch(not_int, a->p);
-    mx_x64_load(a, MX_X64_R8, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, hidden));
+    mx_x64_load32(a, MX_X64_R8, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, hint));
     mx_x64_test_rr(a, MX_X64_R8, MX_X64_R8);
     uint8_t *no_hint = mx_jit_label(a, MX_X64_CC_E);
     mx_x64_load(a, MX_X64_R10, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
@@ -615,7 +626,7 @@ void mx_jit_stub_next(mx_jit_t *jit, mx_x64_t *a) {
     mx_x64_jcc(a, MX_X64_CC_E, hash_loop);
     mx_x64_cmp16_mi(a, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind) - entry_size, MX_KIND_NIL);
     mx_x64_jcc(a, MX_X64_CC_E, hash_loop);
-    mx_x64_store(a, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, hidden), MX_X64_R8);
+    mx_x64_store32(a, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, hint), MX_X64_R8);
     mx_x64_store(a, MX_X64_RSI, kind_at, MX_X64_RDX);
     mx_x64_load(a, MX_X64_RDX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, key) - entry_size);
     mx_x64_store(a, MX_X64_RSI, val_at, MX_X64_RDX);
@@ -747,6 +758,7 @@ void mx_jit_stubs(mx_t *vm) {
     jit->slots[MX_JIT_SLOT_RETURN_VALS] = (void *)mx_jit_rt_return_vals;
     jit->slots[MX_JIT_SLOT_MISS] = (void *)mx_jit_rt_miss;
     jit->slots[MX_JIT_SLOT_CORO] = (void *)mx_jit_rt_coro;
+    jit->slots[MX_JIT_SLOT_RETUNE] = (void *)mx_jit_rt_retune;
     mx_x64_t a = { .p = jit->mem + sizeof(void *) * MX_JIT_SLOT_COUNT };
     uint8_t *enter = a.p;
     mx_x64_push(&a, MX_X64_RBX);

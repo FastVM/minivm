@@ -1279,7 +1279,6 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
         mx_gen_to_spread(d, &pending);
         mx_ir_arg_t pargs[3] = {table, mx_gen_int((int64_t)npos), pending.arg};
         mx_gen_call_prim(d, mx_prim_table_append, pargs, 3, open_at);
-        npos -= 1;
     } else if (pending.kind != MX_PARSE_EXP_VOID) {
         target.key = mx_gen_int((int64_t)npos);
         mx_gen_store(d, &target, &pending);

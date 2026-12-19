@@ -29,7 +29,7 @@ bool mx_mem_refill(void) {
     return is_full;
 }
 
-static void mx_mem_release(void) {
+void mx_mem_release(void) {
     for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
         free(mx_mem_state.reserve[i]);
         mx_mem_state.reserve[i] = NULL;
@@ -56,7 +56,7 @@ void mx_mem_detach(mx_t *vm) {
     }
 }
 
-static void mx_mem_flag_low(void) {
+void mx_mem_flag_low(void) {
     for (mx_t *vm = mx_mem_state.vms; vm != NULL; vm = vm->mem_next) {
         vm->is_mem_low = true;
         vm->interrupt |= 1;
@@ -69,23 +69,24 @@ void mx_mem_exhausted(void) {
 }
 
 void *mx_mem_recover(void *ptr, size_t size, bool is_zeroed) {
-    void *out = NULL;
-    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS && out == NULL; i++) {
+    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
         if (mx_mem_state.reserve[i] != NULL) {
             free(mx_mem_state.reserve[i]);
             mx_mem_state.reserve[i] = NULL;
             mx_mem_flag_low();
+            void *out;
             if (is_zeroed) {
                 out = calloc(1, size);
             } else {
                 out = realloc(ptr, size);
             }
+            if (out != NULL) {
+                return out;
+            }
         }
     }
-    if (out == NULL) {
-        mx_mem_exhausted();
-    }
-    return out;
+    mx_mem_exhausted();
+    return NULL;
 }
 
 void *mx_mem_alloc(size_t size) {
@@ -175,14 +176,13 @@ void *mx_arena_take(mx_arena_t *arena, size_t size, size_t align) {
         chunk = cur;
         at = aligned;
     }
-    void *ret = (uint8_t *)chunk + at;
     if (arena->is_tracking) {
         arena->total += (uint32_t)(at + size - chunk->used);
         arena->pad += (uint32_t)(at - chunk->used);
         arena->allocs += 1;
     }
     chunk->used = at + size;
-    return ret;
+    return (uint8_t *)chunk + at;
 }
 
 void *mx_arena_alloc(mx_arena_t *arena, size_t size) {
@@ -235,7 +235,7 @@ bool mx_gc_verify_failed(const mx_t *vm) {
     return vm->gc->stats.verify_failures != 0;
 }
 
-mx_t *mx_vm_new(void) {
+mx_t *mx_vm_new(mx_vm_opts_t opts) {
     mx_t *vm = mx_mem_calloc(sizeof(mx_t));
     mx_mem_attach(vm);
     vm->arenas.ir = mx_arena_new(true);
@@ -246,7 +246,7 @@ mx_t *mx_vm_new(void) {
     vm->gc->vm = vm;
     mx_kind_init(vm);
     mx_run_body(vm, &(mx_run_entry_t) { .start = MX_RUN_START_INIT });
-    mx_jit_init(vm);
+    mx_jit_init(vm, opts);
     vm->main = mx_thread_new(vm, mx_obj_of_raw(MX_KIND_NIL, (mx_val_t) {}));
     vm->main->status = MX_THREAD_RUNNING;
     vm->thread = vm->main;
@@ -258,8 +258,11 @@ mx_t *mx_vm_new(void) {
 void mx_vm_free(mx_t *vm) {
     mx_kind_free(vm);
     mx_gc_free(vm, vm->gc);
+    for (size_t i = 0; i < MX_VM_INT_STRS; i++) {
+        mx_mem_free(vm->int_strs[i]);
+    }
     mx_version_caches_free(vm);
-    for (size_t i = 0; i < sizeof(vm->chunk_cache) / sizeof(vm->chunk_cache[0]); i++) {
+    for (size_t i = 0; i < MX_VM_CHUNK_CACHE; i++) {
         mx_mem_free(vm->chunk_cache[i].src);
     }
     mx_mem_free(vm->interns.slots);

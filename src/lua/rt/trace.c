@@ -115,7 +115,7 @@ void mx_trace_line(mx_t *vm, mx_str_t *out, const mx_frame_t *f) {
 void mx_trace_append(mx_t *vm, mx_str_t *out, mx_thread_t *th, uint32_t level) {
     uint32_t total = mx_frame_count(th);
     mx_frame_t last = mx_frame_at_level(th, total - 1);
-    bool has_host = total > 0 && last.tag == MX_LINK_ENTRY && mx_link_caller(th->slots[last.p].bits) == MX_THREAD_NONE;
+    bool has_host = total > 0 && (last.tag == MX_LINK_ENTRY || (last.tag == MX_LINK_C && th == vm->main)) && mx_link_caller(th->slots[last.p].bits) == MX_THREAD_NONE;
     uint32_t count;
     if (has_host) {
         count = total + 1;

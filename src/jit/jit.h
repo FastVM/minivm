@@ -11,7 +11,7 @@
 #define MX_JIT_KEY_REST UINT64_C(0xffff)
 #define MX_JIT_COLD_OFFSET ((size_t)1 << 27)
 
-void mx_jit_init(mx_t *vm);
+void mx_jit_init(mx_t *vm, mx_vm_opts_t opts);
 mx_hop_t mx_jit_hop_of(const mx_t *vm, uintptr_t word);
 void mx_jit_free(mx_t *vm);
 bool mx_jit_compile(mx_t *vm, mx_version_t *rb);
@@ -49,6 +49,7 @@ uint8_t *mx_jit_rt_meta_cmp(mx_t *vm, mx_val_t *base, uint8_t *ip);
 uint8_t *mx_jit_rt_cell(mx_t *vm, mx_val_t *base, uint8_t *ip);
 bool mx_jit_rt_unpack(mx_t *vm, mx_val_t *base, uint8_t *ip);
 void mx_jit_rt_head_miss(mx_t *vm, mx_version_t *rb);
+void mx_jit_rt_retune(mx_t *vm, mx_version_t *rb, mx_code_hot_t *hot, mx_kind_t kind, const mx_resume_t *rec);
 uint8_t *mx_jit_rt_link(mx_t *vm, mx_code_edge_t *edge, uint32_t site, uint32_t info, mx_version_t *rb, mx_version_t *first);
 
 #endif

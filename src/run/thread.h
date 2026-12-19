@@ -7,7 +7,7 @@
 #include "../value/obj.h"
 #include "../vm/vm.h"
 
-#define MX_THREAD_MIN_WORDS 1024
+#define MX_THREAD_MIN_WORDS 128
 #define MX_THREAD_MAX_WORDS (UINT32_C(1) << 22)
 #define MX_THREAD_NONE UINT32_MAX
 
@@ -54,7 +54,6 @@ struct mx_thread_t {
     bool is_closing: 1;
     bool has_hook: 1;
     mx_val_t *slots;
-    void *gc_next;
     uint32_t cap;
     uint32_t top;
     uint32_t frame;

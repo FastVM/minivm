@@ -17,6 +17,7 @@
 #define MX_RUN_C_DEPTH 200
 #define MX_RUN_KEY_HOOKED (UINT64_C(1) << 63)
 #define MX_RUN_KEY_RESUMED (UINT64_C(1) << 62)
+#define MX_RUN_SLOT_APPENDED (UINT32_MAX - 1)
 
 typedef uint8_t mx_run_status_t;
 enum {

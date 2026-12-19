@@ -198,23 +198,21 @@ mx_obj_t mx_prim_tbc_unwind(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t e
             memmove(&vm->tbcs.ptr[i], &vm->tbcs.ptr[i + 1], sizeof(mx_tbc_t) * (vm->tbcs.len - i - 1));
             vm->tbcs.len -= 1;
             mx_obj_t handler = mx_prim_close_handler(vm, tbc.value);
-            if (!mx_obj_is_nil(handler)) {
-                mx_obj_t second;
-                uint32_t n;
-                if (mx_obj_is_error(err)) {
-                    second = mx_error_payload(err);
-                    n = 2;
-                } else {
-                    second = mx_obj_of_nil();
-                    n = 1;
-                }
-                mx_obj_t *pair = (mx_obj_t[2]) {tbc.value, second};
-                mx_vm_hold(vm, err);
-                mx_obj_t got = mx_call(vm, handler, n, pair);
-                mx_vm_release(vm);
-                if (mx_obj_is_error(got)) {
-                    err = got;
-                }
+            mx_obj_t second;
+            uint32_t n;
+            if (mx_obj_is_error(err)) {
+                second = mx_error_payload(err);
+                n = 2;
+            } else {
+                second = mx_obj_of_nil();
+                n = 1;
+            }
+            mx_obj_t *pair = (mx_obj_t[2]) {tbc.value, second};
+            mx_vm_hold(vm, err);
+            mx_obj_t got = mx_call(vm, handler, n, pair);
+            mx_vm_release(vm);
+            if (mx_obj_is_error(got)) {
+                err = got;
             }
             i = vm->tbcs.len;
         }

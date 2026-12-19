@@ -171,6 +171,16 @@ bool mx_jit_rt_cmp(mx_t *vm, mx_val_t *base, const uint8_t *ip, mx_hop_t hop) {
     }
 }
 
+void mx_jit_rt_retune(mx_t *vm, mx_version_t *rb, mx_code_hot_t *hot, mx_kind_t kind, const mx_resume_t *rec) {
+    uint8_t *code = mx_run_cache_find(&rec->cache, (UINT64_C(2) << 48) | kind);
+    if (code != NULL && rb->recompiles < MX_JIT_RECOMPILE_MAX) {
+        hot->code = code;
+        hot->kind = kind;
+        rb->has_head_miss = false;
+        mx_jit_recompile(vm, rb);
+    }
+}
+
 bool mx_jit_rt_set(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_hop_t hop) {
     mx_obj_t t;
     mx_obj_t k;

@@ -16,10 +16,6 @@
 #include "../value/table.h"
 #include "../vm/gc.h"
 
-#if !defined(MX_JIT_THRESHOLD_DEFAULT)
-#define MX_JIT_THRESHOLD_DEFAULT 10
-#endif
-
 #define MX_JIT_REGION_BYTES ((size_t)1 << 28)
 #define MX_JIT_MARGIN 65536
 #define MX_JIT_HOP_ROOM 8192
@@ -36,6 +32,8 @@
 #define MX_JIT_INLINE_BLOCKS 16
 #define MX_JIT_MISS_RECOMPILE 256
 #define MX_JIT_WANT_MAX 6
+#define MX_JIT_HEAD_ALIGN 64
+#define MX_JIT_RETUNE_AFTER 64
 #define MX_JIT_FACT (UINT32_C(1) << 31)
 #define MX_JIT_FACT_UPVAL (UINT32_C(1) << 30)
 #define MX_JIT_FACT_SLOT (UINT32_C(1) << 29)
@@ -104,6 +102,7 @@ enum {
     MX_JIT_SLOT_MISS,
     MX_JIT_SLOT_CORO,
     MX_JIT_SLOT_T_CORO,
+    MX_JIT_SLOT_RETUNE,
     MX_JIT_SLOT_COUNT,
 };
 
@@ -111,6 +110,12 @@ typedef uint8_t mx_jit_isa_t;
 enum {
     MX_JIT_ISA_SSE2,
     MX_JIT_ISA_AVX,
+};
+
+typedef uint8_t mx_jit_fpu_t;
+enum {
+    MX_JIT_FPU_UNIFIED,
+    MX_JIT_FPU_SPLIT,
 };
 
 typedef uint8_t mx_jit_form_t;
@@ -131,6 +136,22 @@ enum {
     MX_JIT_LEND_NONE,
     MX_JIT_LEND_CLEAN,
     MX_JIT_LEND_DIRTY,
+};
+
+typedef uint8_t mx_jit_range_t;
+enum {
+    MX_JIT_RANGE_NONE,
+    MX_JIT_RANGE_SOFT_LE,
+    MX_JIT_RANGE_SOFT_LT,
+    MX_JIT_RANGE_LE,
+    MX_JIT_RANGE_LT,
+    MX_JIT_RANGE_COVER,
+};
+
+typedef uint8_t mx_jit_match_t;
+enum {
+    MX_JIT_MATCH_EXACT,
+    MX_JIT_MATCH_GUARDED,
 };
 
 typedef uint8_t mx_jit_plan_t;
@@ -154,6 +175,41 @@ typedef struct mx_jit_ways_t mx_jit_ways_t;
 typedef struct mx_jit_sink_t mx_jit_sink_t;
 typedef struct mx_jit_pure_t mx_jit_pure_t;
 typedef struct mx_jit_fold_t mx_jit_fold_t;
+typedef struct mx_jit_want_t mx_jit_want_t;
+typedef struct mx_jit_reach_t mx_jit_reach_t;
+typedef struct mx_jit_mul_t mx_jit_mul_t;
+typedef struct mx_jit_inner_t mx_jit_inner_t;
+typedef struct mx_jit_held_t mx_jit_held_t;
+
+struct mx_jit_want_t {
+    uint32_t abs;
+    mx_kind_t kind;
+};
+
+struct mx_jit_reach_t {
+    uint32_t table;
+    uint32_t index;
+};
+
+struct mx_jit_inner_t {
+    const uint8_t *code;
+    uint32_t index;
+    uint32_t limit;
+};
+
+struct mx_jit_mul_t {
+    uint32_t fp;
+    uint32_t run;
+    uint32_t a;
+    uint32_t b;
+};
+
+struct mx_jit_held_t {
+    uint64_t key;
+    uint32_t table;
+    uint32_t value;
+    mx_kind_t kind;
+};
 
 struct mx_jit_way_t {
     uint8_t *code;
@@ -183,8 +239,11 @@ struct mx_jit_cache_t {
     uint32_t reg;
     uint32_t age;
     uint32_t lent;
+    uint32_t limit;
+    mx_kind_t kind;
     mx_jit_proof_t proof;
     mx_jit_lend_t lend;
+    mx_jit_range_t range;
     bool is_used: 1;
     bool is_dirty: 1;
     bool is_pinned: 1;
@@ -195,9 +254,12 @@ struct mx_jit_home_t {
     uint64_t bits;
     uint32_t reg;
     uint32_t lent;
+    uint32_t limit;
+    mx_kind_t kind;
     uint8_t phys;
     mx_jit_proof_t proof;
     mx_jit_lend_t lend;
+    mx_jit_range_t range;
     bool is_dirty: 1;
     bool is_const: 1;
 };
@@ -232,6 +294,7 @@ struct mx_jit_sink_t {
     const uint8_t *ip;
     uint32_t abs;
     uint32_t len;
+    uint32_t cap;
     mx_kind_t kinds[MX_TABLE_INLINE_ARRAY];
 };
 
@@ -322,10 +385,25 @@ struct mx_jit_cc_t {
     uint32_t lazy;
     uint32_t fresh;
     uint32_t fresh_len;
+    uint32_t fresh_cap;
     uint32_t upalias;
     uint32_t upalias_index;
     uint32_t calm;
+    uint32_t nwants;
+    uint32_t nreaches;
+    uint32_t ninner;
+    mx_jit_inner_t inner[MX_JIT_NGPR];
+    uint8_t sharp;
     mx_jit_isa_t isa;
+    mx_jit_fpu_t fpu;
+    uint32_t head_fp;
+    uint32_t head_run;
+    uint64_t redef;
+    mx_jit_mul_t last_mul;
+    mx_jit_mul_t head_mul;
+    mx_jit_held_t held;
+    mx_jit_want_t wants[MX_JIT_NGPR];
+    mx_jit_reach_t reaches[MX_JIT_NGPR];
     mx_jit_sink_t sink;
     mx_jit_fold_t fold;
     mx_kind_t fresh_kinds[MX_TABLE_INLINE_ARRAY];

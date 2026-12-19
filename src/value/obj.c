@@ -99,7 +99,9 @@ mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len) {
         slot = i;
     }
     mx_str_t *buf = mx_str_new_gc_sized(vm, len);
-    mx_str_append(buf, bytes, len);
+    memcpy(buf->buf, bytes, len);
+    buf->buf[len] = '\0';
+    buf->len = len;
     buf->hash = hash;
     buf->is_interned = true;
     if (vm->interns.young.len == vm->interns.young.cap) {

@@ -54,6 +54,14 @@ mx_jit_isa_t mx_jit_isa(void) {
     }
 }
 
+mx_jit_fpu_t mx_jit_fpu(void) {
+    if (__builtin_cpu_is("amd")) {
+        return MX_JIT_FPU_SPLIT;
+    } else {
+        return MX_JIT_FPU_UNIFIED;
+    }
+}
+
 static uint32_t mx_jit_hop_home(uintptr_t word) {
     return (uint32_t)((word >> 4) * MX_VM_HASH_MULT >> 40) & 511;
 }
@@ -80,19 +88,13 @@ mx_hop_t mx_jit_hop_of(const mx_t *vm, uintptr_t word) {
     return jit->hop_vals[at];
 }
 
-void mx_jit_init(mx_t *vm) {
+void mx_jit_init(mx_t *vm, mx_vm_opts_t opts) {
 #if MX_JIT_SUPPORTED
-    const char *mode = getenv("MX_JIT");
-    if (mode == NULL || strcmp(mode, "0") != 0) {
+    if (!opts.is_jit_off) {
         void *mem = mmap(NULL, MX_JIT_REGION_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (mem != MAP_FAILED) {
             vm->jit.mem = mem;
-            const char *threshold = getenv("MX_JIT_THRESHOLD");
-            if (threshold != NULL) {
-                vm->jit.threshold = (uint32_t)strtoul(threshold, NULL, 10);
-            } else {
-                vm->jit.threshold = MX_JIT_THRESHOLD_DEFAULT;
-            }
+            vm->jit.threshold = opts.jit_threshold;
             vm->jit.layout = mx_jit_layout(vm);
             vm->jit.labels = mx_mem_alloc(sizeof(mx_jit_label_t) * (MX_JIT_STITCH_MAX + 2));
             vm->jit.pend = mx_mem_alloc(sizeof(mx_jit_pend_t) * (MX_JIT_STITCH_MAX + 2));
@@ -110,6 +112,7 @@ void mx_jit_init(mx_t *vm) {
     }
 #else
     (void)vm;
+    (void)opts;
 #endif
 }
 

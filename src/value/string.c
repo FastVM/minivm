@@ -34,7 +34,7 @@ void mx_str_payload_free(char *payload) {
 }
 
 void mx_str_reserve(mx_str_t *buf, uint32_t need) {
-    bool have = need <= buf->cap && buf->buf != NULL;
+    bool have = need <= mx_str_cap(buf) && buf->buf != NULL;
     if (!have && need <= MX_STR_SSO_CAP && !buf->is_rope && (buf->buf == NULL || buf->is_sso)) {
         buf->buf = buf->small;
         buf->cap = MX_STR_SSO_CAP;
@@ -227,7 +227,7 @@ bool mx_str_append(mx_str_t *buf, const char *data, uint32_t len) {
     uint64_t need = (uint64_t)buf->len + (uint64_t)len + 1;
     bool fits = need <= UINT32_MAX;
     if (fits) {
-        if (need > buf->cap || buf->buf == NULL) {
+        if (need > mx_str_cap(buf) || buf->buf == NULL) {
             mx_str_reserve(buf, (uint32_t)need);
         }
         memcpy(&buf->buf[buf->len], data, len);
@@ -362,10 +362,10 @@ void mx_str_print_lit(mx_str_t *out, mx_obj_t value) {
 void mx_str_obj_debug_table(mx_str_t *out, size_t indent, mx_obj_table_t *tbl, mx_str_debug_t *next) {
     mx_str_format(out, "table(%p) {\n", tbl);
     for (size_t i = 0; i < tbl->array_len; i++) {
-        if (!mx_obj_is_nil(tbl->array[i])) {
+        if (!mx_obj_is_nil(mx_table_at(tbl, i))) {
             char key[MX_STR_DEBUG_KEY_CAP];
             snprintf(key, sizeof(key), "[[" "%.14g" "]] = ", (double)(i + 1));
-            mx_str_obj_debug(out, indent + 1, key, tbl->array[i], next);
+            mx_str_obj_debug(out, indent + 1, key, mx_table_at(tbl, i), next);
         }
     }
     size_t len;
@@ -507,11 +507,10 @@ mx_str_t *mx_str_from_cstr_gc(mx_t *vm, const char *str) {
 }
 
 mx_str_t *mx_str_new_gc_sized(mx_t *vm, uint32_t len) {
-    if (MX_STR_TAIL_HEADER + (size_t)len + 1 <= MX_GC_MEDIUM_MAX) {
-        mx_str_t *ret = mx_gc_alloc(vm, MX_STR_TAIL_HEADER + (size_t)len + 1);
+    if (mx_str_tail_bytes(len) <= MX_GC_MEDIUM_MAX) {
+        mx_str_t *ret = mx_gc_alloc(vm, mx_str_tail_bytes(len));
         memset(ret, 0, MX_STR_TAIL_HEADER);
         ret->head.kind = MX_KIND_STRING;
-        ret->cap = len + 1;
         ret->buf = (char *)ret + MX_STR_TAIL_HEADER;
         ret->is_gc = true;
         ret->is_tail = true;
@@ -587,7 +586,16 @@ mx_str_t *mx_str_of_int(mx_t *vm, int64_t v) {
     if (v < 0 || (uint64_t)v >= sizeof(vm->int_strs) / sizeof(vm->int_strs[0])) {
         return mx_str_int_new(vm, v);
     } else if (vm->int_strs[v] == NULL) {
-        vm->int_strs[v] = mx_str_int_new(vm, v);
+        char tmp[MX_STR_INT_DIGITS];
+        uint32_t at = mx_str_int_digits(tmp, v);
+        uint32_t n = MX_STR_INT_DIGITS - at;
+        mx_str_t *kept = mx_mem_calloc(mx_str_tail_bytes(n));
+        kept->head.kind = MX_KIND_STRING;
+        kept->is_tail = true;
+        kept->len = n;
+        kept->buf = (char *)kept + MX_STR_TAIL_HEADER;
+        mx_str_copy(kept->buf, &tmp[at], n);
+        vm->int_strs[v] = kept;
     }
     return vm->int_strs[v];
 }

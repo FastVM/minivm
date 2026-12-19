@@ -408,8 +408,9 @@ int64_t mx_std_len_meta(mx_std_state_t *ls, mx_std_slot_t slot) {
         mx_std_raise(ls);
         return 0;
     }
-    mx_obj_int_t n = mx_obj_to_int(got);
-    if (!n.is_int) {
+    mx_obj_num_t num = mx_meta_coerce_num(ls->vm, got);
+    mx_obj_int_t n = mx_obj_to_int(num.value);
+    if (!num.is_num || !n.is_int) {
         mx_std_error(ls, "object length is not an integer");
         return 0;
     }
@@ -437,7 +438,9 @@ void mx_std_pushlstring(mx_std_state_t *ls, const char *str, size_t len) {
         mx_std_push(ls, mx_obj_of_string(mx_str_cache_get(ls->vm, str, (uint32_t)len)));
     } else {
         mx_str_t *buf = mx_str_new_gc_sized(ls->vm, (uint32_t)len);
-        mx_str_append(buf, str, (uint32_t)len);
+        memcpy(buf->buf, str, len);
+        buf->buf[len] = '\0';
+        buf->len = (uint32_t)len;
         mx_std_push(ls, mx_obj_of_string(buf));
     }
 }
