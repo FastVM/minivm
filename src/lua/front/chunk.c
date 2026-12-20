@@ -3,6 +3,8 @@
 #include "parse.h"
 #include "../../ir/ir.h"
 #include "../../ir/scratch.h"
+#include "../../run/unit.h"
+#include "../../vm/gc.h"
 
 uint32_t mx_chunk_hash(const char *src, uint32_t len) {
     uint32_t h = (MX_VM_FNV_OFFSET ^ len) * MX_VM_FNV_PRIME;
@@ -22,17 +24,22 @@ mx_chunk_compiled_t mx_chunk_compile(mx_t *vm, const char *src, uint32_t len, co
         char *text = mx_mem_alloc((size_t)len + 1);
         memcpy(text, src, len);
         text[len] = '\0';
+        mx_unit_t *outer = vm->unit;
+        vm->unit = mx_unit_new(vm);
         const char *file_copy = mx_ir_strdup(vm, file);
         mx_scratch_push(vm, &vm->arenas.scratch);
         mx_parse_compiled_t got = mx_parse_chunk(vm, text, len, file_copy);
         mx_scratch_pop(vm);
-        mx_arena_free(&vm->arenas.scratch);
+        mx_arena_reset(&vm->arenas.scratch);
+        mx_gc_note_bytes(vm, mx_unit_bytes(vm->unit));
+        vm->unit = outer;
         if (got.entry != NULL && len <= MX_CHUNK_CACHE_MAX_LEN) {
             mx_mem_free(slot->src);
             *slot = (mx_chunk_cache_t) {
                 .src = text,
                 .file = file_copy,
                 .entry = got.entry,
+                .unit = got.entry->func->unit,
                 .len = len,
                 .hash = hash,
             };

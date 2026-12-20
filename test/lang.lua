@@ -1,6 +1,12 @@
 assert(1 + 2 == 3)
 assert(7 // 2 == 3 and -7 // 2 == -4)
 assert(7 % 3 == 1 and -7 % 3 == 2 and 7 % -3 == -2)
+local dv = {2, 3, 7, 64, 1000, 2147483647}
+for _, x in ipairs({0, 1, 63, 64, 65, 4294967295, 4294967296, math.maxinteger, -1, -7, -64, math.mininteger}) do
+    assert(x % 2 == x % dv[1] and x // 2 == x // dv[1] and x % 3 == x % dv[2] and x // 3 == x // dv[2])
+    assert(x % 7 == x % dv[3] and x // 7 == x // dv[3] and x % 64 == x % dv[4] and x // 64 == x // dv[4])
+    assert(x % 1000 == x % dv[5] and x // 1000 == x // dv[5] and x % 2147483647 == x % dv[6] and x // 2147483647 == x // dv[6])
+end
 assert(7 / 2 == 3.5)
 assert(math.type(1) == "integer" and math.type(1.0) == "float")
 assert(1 == 1.0 and math.type(2 ^ 2) == "float")
@@ -14,6 +20,16 @@ local t = {1, 2, 3, x = "a", [10] = "b"}
 assert(#t == 3 and t.x == "a" and t[10] == "b")
 t[#t + 1] = 4
 assert(#t == 4)
+local holes = {}
+holes[5] = 5
+holes[4] = 4
+holes[4] = nil
+holes[1], holes[2], holes[3] = 1, 2, 3
+holes[4] = 4
+holes[9] = 9
+holes[9] = nil
+holes[9] = -9
+assert(#holes == 5 and holes[9] == -9)
 
 local function counter()
     local n = 0
@@ -66,6 +82,28 @@ local b = setmetatable({v = 3}, mt)
 assert(a + b == 5 and a.foo == "foo!" and a(5) == 10 and #a == 42)
 assert(a ~= b and a < b and a <= b and not (b < a))
 assert(a .. "x" == "cat" and tostring(a) == "obj2")
+local twice = setmetatable({}, {__unm = function(x, y) return rawequal(x, y) end, __len = function(x, y) return rawequal(x, y) end})
+assert(-twice == true and #twice == true)
+assert(select(2, pcall(function() return #setmetatable({}, {__len = 3}) end)):find("attempt to call a number value (metamethod 'len')", 1, true))
+local leaf = setmetatable({}, {__index = function(self, key) return key, "extra" end})
+local mid = setmetatable({m = 1}, {__index = leaf})
+local top = setmetatable({}, {__index = mid})
+assert(top.m == 1 and top.q == "q" and select("#", top.q) == 1 and top[3] == 3)
+local class = {a = 1, b = 2, c = 3, d = 4}
+class.__index = class
+local inst = setmetatable({}, class)
+local nkeys = 0
+for _ in pairs(class) do
+    nkeys = nkeys + inst.a + inst.d - 4
+end
+assert(nkeys == 5 and inst.b == 2 and inst.zz == nil)
+local seen = {}
+local store = setmetatable({}, {__newindex = function(self, key, value) seen[#seen + 1] = key rawset(self, key, value * 2) end})
+store.x = 1
+store.x = 5
+local relay = setmetatable({}, {__newindex = setmetatable({}, {__newindex = function(self, key) seen[#seen + 1] = key end})})
+relay.y = 1
+assert(store.x == 5 and rawget(relay, "y") == nil and #seen == 2 and seen[2] == "y")
 
 local ok, err = pcall(function() error({code = 7}) end)
 assert(not ok and err.code == 7)
@@ -75,6 +113,10 @@ ok, err = pcall(function() local x = nil; return x.y end)
 assert(not ok and type(err) == "string")
 local handled = select(2, xpcall(function() error("e", 0) end, function(m) return "h:" .. m end))
 assert(handled == "h:e")
+local for_tb = select(2, xpcall(function(n) for _ = 1, n do end end, debug.traceback, nil))
+assert(for_tb:find("bad 'for' limit", 1, true) and not for_tb:find("traceback:\n\t[C]: in ?", 1, true))
+assert(select(2, load("print(1 \\ 2)")) == "[string \"print(1 \\ 2)\"]:1: ')' expected near '\\'")
+assert(select(2, load("return 'a\\'b\\q'")) == "[string \"return 'a\\'b\\q'\"]:1: invalid escape sequence near ''a'b\\q'")
 
 do
     local log = {}
@@ -92,5 +134,20 @@ local weak = setmetatable({}, {__mode = "k"})
 weak[{}] = 1
 collectgarbage()
 assert(next(weak) == nil)
+
+local function locals(prefix, n)
+    local parts = {}
+    for i = 1, n do
+        parts[i] = "local " .. prefix .. i .. " = " .. i
+    end
+    return table.concat(parts, "\n") .. "\n"
+end
+assert(load(locals("a", 200)))
+assert(select(2, load(locals("a", 201))):find("too many local variables", 1, true))
+assert(load("do " .. locals("a", 150) .. "end " .. locals("b", 150)))
+assert(load(locals("a", 150) .. "local function f() " .. locals("b", 200) .. "end " .. locals("c", 49)))
+assert(select(2, load(locals("a", 150) .. "local function f() " .. locals("b", 200) .. "end " .. locals("c", 50))):find("too many local variables", 1, true))
+assert(load("local function f(...) " .. locals("b", 199) .. "end"))
+assert(select(2, load("local function f(...) " .. locals("b", 200) .. "end")):find("too many local variables", 1, true))
 
 print("ok")

@@ -10,7 +10,7 @@ bool mx_trace_is_close_call(const mx_resume_t *site) {
     if (site->site_at < site->site->code_len) {
         return false;
     }
-    mx_ir_branch_t br = mx_ir_block_branch(site->site);
+    mx_ir_term_t br = mx_ir_block_branch(site->site);
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }

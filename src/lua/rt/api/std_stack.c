@@ -105,6 +105,13 @@ mx_varname_t mx_std_site_name(mx_std_state_t *ls) {
 }
 
 void mx_std_where(mx_std_state_t *ls, uint32_t level, mx_str_t *out) {
+    mx_error_where_t where = mx_std_where_of(ls, level);
+    if (where.len != 0) {
+        mx_str_append(out, where.text, where.len);
+    }
+}
+
+mx_error_where_t mx_std_where_of(mx_std_state_t *ls, uint32_t level) {
     const mx_resume_t *site;
     if (level == 1) {
         site = mx_std_site(ls);
@@ -119,8 +126,15 @@ void mx_std_where(mx_std_state_t *ls, uint32_t level, mx_str_t *out) {
         site = NULL;
     }
     if (site != NULL) {
-        mx_location_range_t range = mx_resume_range(site);
-        mx_error_where(out, &range);
+        mx_where_cache_t *slot = &ls->vm->where_cache[mx_vm_hash_slot((uintptr_t)site, MX_VM_WHERE_CACHE)];
+        if (slot->site != site) {
+            mx_location_range_t range = mx_resume_range(site);
+            slot->where = mx_error_where_of(&range);
+            slot->site = site;
+        }
+        return slot->where;
+    } else {
+        return (mx_error_where_t) { .len = 0 };
     }
 }
 

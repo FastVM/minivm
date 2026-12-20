@@ -130,8 +130,12 @@ int32_t mx_std_base_tostring(mx_std_state_t *ls) {
     return 1;
 }
 
+bool mx_std_is_space(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
 const char *mx_std_skip_space(const char *s) {
-    while (isspace((uint8_t)*s) != 0) {
+    while (mx_std_is_space(*s)) {
         s += 1;
     }
     return s;
@@ -389,12 +393,18 @@ int32_t mx_std_base_error(mx_std_state_t *ls) {
     if (mx_obj_is_nil(raw)) {
         val = mx_obj_new_string(ls->vm, "<no error object>");
     } else if (mx_obj_is_string(raw) && level > 0) {
-        mx_str_t *msg = mx_str_new_gc(ls->vm);
+        mx_error_where_t where;
         if (level <= UINT32_MAX) {
-            mx_std_where(ls, (uint32_t)level, msg);
+            where = mx_std_where_of(ls, (uint32_t)level);
+        } else {
+            where = (mx_error_where_t) { .len = 0 };
         }
-        mx_str_t *src = mx_obj_get_string(raw);
-        mx_str_append(msg, src->buf, src->len);
+        mx_str_t *src = mx_str_flat(mx_obj_get_string(raw));
+        mx_str_t *msg = mx_str_new_gc_sized(ls->vm, where.len + src->len);
+        memcpy(msg->buf, where.text, where.len);
+        memcpy(msg->buf + where.len, src->buf, src->len);
+        msg->buf[where.len + src->len] = '\0';
+        msg->len = where.len + src->len;
         val = mx_obj_of_string(msg);
     } else {
         val = raw;
@@ -629,7 +639,22 @@ void mx_ffi_base_rawlen(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 void mx_ffi_base_rawset(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_base_rawset, "rawset", args, (int32_t)nargs);
+    if (!mx_ffi_base_rawset_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_base_rawset, "rawset", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_base_rawset_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs < 3 || args[0].kind != vm->kinds.table || mx_obj_is_nil(args[1]) || (mx_obj_is_float(args[1]) && mx_obj_get_float(args[1]) != mx_obj_get_float(args[1]))) {
+        return false;
+    }
+    mx_obj_table_t *t = mx_obj_get_table(args[0]);
+    if (args[2].kind != MX_KIND_NIL && !mx_run_set_fits(t, args[1])) {
+        return false;
+    }
+    mx_table_set(vm, t, args[1], args[2]);
+    vm->rets.len = 1;
+    return true;
 }
 
 void mx_ffi_base_select(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -767,13 +792,30 @@ bool mx_ffi_base_next_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (nargs == 0 || args[0].kind != vm->kinds.table) {
         return false;
     }
+    mx_obj_table_t *tbl = mx_obj_get_table(args[0]);
     mx_obj_t key;
     if (nargs >= 2) {
         key = args[1];
     } else {
         key = mx_obj_of_nil();
     }
-    mx_table_next_t next = mx_table_next(vm, mx_obj_get_table(args[0]), key);
+    if (mx_table_hint_is_at(tbl, key)) {
+        size_t cap = mx_table_hash_cap(tbl);
+        for (size_t i = tbl->hint; i < cap; i++) {
+            const mx_table_entry_t *e = &tbl->entries[i];
+            if (e->key_kind != MX_KIND_NIL && e->val_kind != MX_KIND_NIL) {
+                tbl->hint = (uint32_t)i + 1;
+                args[0] = mx_table_entry_key(e);
+                args[1] = mx_table_entry_val(e);
+                vm->rets.len = 2;
+                return true;
+            }
+        }
+        args[0] = mx_obj_of_nil();
+        vm->rets.len = 1;
+        return true;
+    }
+    mx_table_next_t next = mx_table_next(vm, tbl, key);
     if (next.step == MX_TABLE_STEP_PAIR) {
         args[0] = next.key;
         args[1] = next.val;

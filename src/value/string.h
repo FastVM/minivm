@@ -15,6 +15,8 @@
 #define MX_STR_FORMAT_STAGE 256
 #define MX_STR_DEBUG_KEY_CAP 64
 #define MX_STR_EXACT_FLOAT_MAX 9007199254740992.0
+#define MX_STR_SHORT_MIN 1e-4
+#define MX_STR_SHORT_MAX 1e15
 #define MX_STR_FLAT_CONCAT_MAX 256
 
 typedef struct mx_str_rope_t mx_str_rope_t;
@@ -117,6 +119,8 @@ static inline uint32_t mx_str_content_hash(mx_str_t *buf) {
     return buf->hash;
 }
 
+extern const char mx_str_digit_pairs[200];
+
 mx_str_t *mx_str_new(void);
 mx_str_t *mx_str_from_cstr(const char *str);
 void mx_str_free(mx_str_t *buf);
@@ -150,6 +154,8 @@ void mx_str_append_int(mx_str_t *buf, int64_t v);
 void mx_str_obj_debug(mx_str_t *out, size_t indent, const char *prefix, mx_obj_t value, mx_str_debug_t *link);
 void mx_str_obj_debug_table(mx_str_t *out, size_t indent, mx_obj_table_t *tbl, mx_str_debug_t *next);
 void mx_str_object_tostring(mx_t *vm, mx_str_t *buf, mx_obj_t value);
+int32_t mx_str_float_short(char *tmp, double n);
+int32_t mx_str_float_fixed(char *tmp, bool is_neg, int64_t s, uint32_t k);
 int32_t mx_str_float_digits(char *tmp, double n);
 void mx_str_number(mx_str_t *out, double n);
 void mx_str_float(mx_str_t *out, double n);

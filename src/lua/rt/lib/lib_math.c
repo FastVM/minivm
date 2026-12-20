@@ -250,8 +250,7 @@ void mx_std_rand_seed(mx_t *vm, uint64_t n1, uint64_t n2) {
 
 uint64_t mx_std_rand_entropy(mx_t *vm) {
     uint64_t t = (uint64_t)time(NULL);
-    uint64_t c = (uint64_t)clock();
-    return t ^ (c << 32) ^ (uint64_t)(uintptr_t)vm;
+    return t ^ (mx_lua_of(vm)->rand.s[0] << 32) ^ (uint64_t)(uintptr_t)vm;
 }
 
 uint64_t mx_std_rand_project(mx_t *vm, uint64_t ran, uint64_t n) {
@@ -314,6 +313,9 @@ int32_t mx_std_math_randomseed(mx_std_state_t *ls) {
         n1 = (uint64_t)mx_std_checkinteger(ls, 1);
         n2 = (uint64_t)mx_std_optinteger(ls, 2, 0);
     }
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    }
     mx_std_rand_seed(ls->vm, n1, n2);
     mx_std_pushinteger(ls, (int64_t)n1);
     mx_std_pushinteger(ls, (int64_t)n2);
@@ -332,12 +334,38 @@ void mx_ffi_math_ult(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_std_dispatch(vm, mx_std_math_ult, "ult", args, (int32_t)nargs);
 }
 
+bool mx_ffi_math_unary_fast(mx_t *vm, size_t nargs, mx_obj_t *args, double (*fn)(double)) {
+    if (nargs >= 1 && mx_obj_is_number(args[0])) {
+        args[0] = mx_obj_of_number(fn(mx_obj_get_number(args[0])));
+        vm->rets.len = 1;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+bool mx_ffi_math_log_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 1) {
+        return mx_ffi_math_unary_fast(vm, nargs, args, log);
+    } else {
+        return false;
+    }
+}
+
 void mx_ffi_math_log(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_log, "log", args, (int32_t)nargs);
+    if (!mx_ffi_math_log_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_log, "log", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_exp_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, exp);
 }
 
 void mx_ffi_math_exp(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_exp, "exp", args, (int32_t)nargs);
+    if (!mx_ffi_math_exp_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_exp, "exp", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_math_deg(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -348,12 +376,24 @@ void mx_ffi_math_rad(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_std_dispatch(vm, mx_std_math_rad, "rad", args, (int32_t)nargs);
 }
 
+bool mx_ffi_math_sin_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, sin);
+}
+
 void mx_ffi_math_sin(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_sin, "sin", args, (int32_t)nargs);
+    if (!mx_ffi_math_sin_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_sin, "sin", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_cos_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, cos);
 }
 
 void mx_ffi_math_cos(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_cos, "cos", args, (int32_t)nargs);
+    if (!mx_ffi_math_cos_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_cos, "cos", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_math_tan(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -380,16 +420,78 @@ void mx_ffi_math_ldexp(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_std_dispatch(vm, mx_std_math_ldexp, "ldexp", args, (int32_t)nargs);
 }
 
+bool mx_ffi_math_tointeger_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs >= 1 && mx_obj_is_number(args[0])) {
+        mx_obj_int_t got = mx_obj_to_int(args[0]);
+        if (got.is_int) {
+            args[0] = mx_obj_of_int(got.value);
+        } else {
+            args[0] = mx_obj_of_nil();
+        }
+        vm->rets.len = 1;
+        return true;
+    } else {
+        return false;
+    }
+}
+
 void mx_ffi_math_tointeger(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_tointeger, "tointeger", args, (int32_t)nargs);
+    if (!mx_ffi_math_tointeger_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_tointeger, "tointeger", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_math_type(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_type, "type", args, (int32_t)nargs);
+    if (!mx_ffi_math_type_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_type, "type", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_type_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 0) {
+        return false;
+    } else if (mx_obj_is_int(args[0])) {
+        args[0] = mx_lua_of(vm)->integer_name;
+    } else if (mx_obj_is_float(args[0])) {
+        args[0] = mx_lua_of(vm)->float_name;
+    } else {
+        args[0] = mx_obj_of_nil();
+    }
+    vm->rets.len = 1;
+    return true;
+}
+
+bool mx_ffi_math_random_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 0) {
+        args[0] = mx_obj_of_number((double)(mx_std_rand_next(vm) >> 11) * 0x1.0p-53);
+        vm->rets.len = 1;
+        return true;
+    } else if (nargs > 2 || !mx_obj_is_int(args[0]) || (nargs == 2 && !mx_obj_is_int(args[1]))) {
+        return false;
+    }
+    int64_t lo;
+    int64_t hi;
+    if (nargs == 1) {
+        lo = 1;
+        hi = mx_obj_get_int(args[0]);
+    } else {
+        lo = mx_obj_get_int(args[0]);
+        hi = mx_obj_get_int(args[1]);
+    }
+    if (lo > hi || (nargs == 1 && hi == 0)) {
+        return false;
+    } else {
+        uint64_t off = mx_std_rand_project(vm, mx_std_rand_next(vm), (uint64_t)hi - (uint64_t)lo);
+        args[0] = mx_obj_of_int((int64_t)((uint64_t)lo + off));
+        vm->rets.len = 1;
+        return true;
+    }
 }
 
 void mx_ffi_math_random(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_random, "random", args, (int32_t)nargs);
+    if (!mx_ffi_math_random_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_random, "random", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_math_randomseed(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -480,10 +582,21 @@ void mx_ffi_math_abs(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
 }
 
+bool mx_ffi_math_all_numbers(size_t nargs, const mx_obj_t *args) {
+    for (size_t i = 0; i < nargs; i++) {
+        if (!mx_obj_is_number(args[i])) {
+            return false;
+        }
+    }
+    return nargs != 0;
+}
+
 bool mx_ffi_math_max_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    if (nargs == 2 && mx_obj_is_number(args[0]) && mx_obj_is_number(args[1])) {
-        if (mx_obj_num_lt(args[0], args[1])) {
-            args[0] = args[1];
+    if (mx_ffi_math_all_numbers(nargs, args)) {
+        for (size_t i = 1; i < nargs; i++) {
+            if (mx_obj_num_lt(args[0], args[i])) {
+                args[0] = args[i];
+            }
         }
         vm->rets.len = 1;
         return true;
@@ -499,9 +612,11 @@ void mx_ffi_math_max(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 bool mx_ffi_math_min_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    if (nargs == 2 && mx_obj_is_number(args[0]) && mx_obj_is_number(args[1])) {
-        if (mx_obj_num_lt(args[1], args[0])) {
-            args[0] = args[1];
+    if (mx_ffi_math_all_numbers(nargs, args)) {
+        for (size_t i = 1; i < nargs; i++) {
+            if (mx_obj_num_lt(args[i], args[0])) {
+                args[0] = args[i];
+            }
         }
         vm->rets.len = 1;
         return true;

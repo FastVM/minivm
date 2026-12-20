@@ -368,19 +368,14 @@ uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc) {
     uint8_t *yes = mx_run_cache_find(&rec->cache, 2);
     uint8_t *no = mx_run_cache_find(&rec->cache, 1);
     if (code->op != MX_OP_EQ || !is_std || !is_tables || (yes == NULL && no == NULL)) {
-        mx_jit_code_call(cc, MX_JIT_SLOT_META_CMP, MX_HOP_META_CMP);
+        mx_jit_call_frame(cc, MX_JIT_SLOT_META);
         return 0;
     } else {
         mx_x64_reg_t ra = mx_jit_use_g(cc, (uint32_t)a->value);
         mx_x64_reg_t rb = mx_jit_use_g(cc, (uint32_t)b->value);
         uint8_t *helper = cc->cold.p;
         mx_jit_spill(cc, &cc->cold);
-        mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_META_CMP, MX_HOP_META_CMP);
-        mx_x64_test_rr(&cc->cold, MX_X64_RAX, MX_X64_RAX);
-        uint8_t *leave = mx_jit_label(&cc->cold, MX_X64_CC_E);
-        mx_x64_jmp_m(&cc->cold, MX_X64_RAX, (int32_t)offsetof(mx_code_entry_t, entry));
-        mx_x64_patch(leave, cc->cold.p);
-        mx_jit_exit_to(cc, &cc->cold);
+        mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_META);
         int32_t ops_at = mx_jit_op_at(vm, MX_OP_EQ);
         mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
         mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op.val.bits);

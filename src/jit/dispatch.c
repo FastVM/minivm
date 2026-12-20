@@ -58,13 +58,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return sizeof(mx_code_rrr_t);
         }
         case MX_HOP_ADD_I64_RI:
-        case MX_HOP_ADD_I64_IR:
-        case MX_HOP_ADD_I64_RI_BR_LT_RR:
-        case MX_HOP_ADD_I64_RI_BR_LT_RI:
-        case MX_HOP_ADD_I64_RI_BR_LE_RR:
-        case MX_HOP_ADD_I64_RI_BR_LE_RI:
-        case MX_HOP_ADD_I64_RI_BR_EQ_RR:
-        case MX_HOP_ADD_I64_RI_BR_EQ_RI: {
+        case MX_HOP_ADD_I64_IR: {
             uint8_t before = mx_jit_find_g(cc, a);
             mx_jit_range_t range = MX_JIT_RANGE_NONE;
             uint32_t limit = 0;
@@ -452,6 +446,9 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
         }
         case MX_HOP_META_CMP: {
             return mx_jit_meta_eq(cc);
+        }
+        case MX_HOP_META_OP: {
+            return mx_jit_meta_op(cc);
         }
         case MX_HOP_CELL: {
             mx_jit_code_call(cc, MX_JIT_SLOT_CELL, hop);

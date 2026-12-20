@@ -37,6 +37,7 @@ typedef struct mx_run_entry_t mx_run_entry_t;
 typedef struct mx_run_result_t mx_run_result_t;
 typedef struct mx_run_found_t mx_run_found_t;
 typedef struct mx_run_eq_t mx_run_eq_t;
+typedef struct mx_run_meta_call_t mx_run_meta_call_t;
 
 struct mx_run_entry_t {
     mx_thread_t *thread;
@@ -60,6 +61,12 @@ struct mx_run_found_t {
 struct mx_run_eq_t {
     bool is_eq: 1;
     bool is_known: 1;
+};
+
+struct mx_run_meta_call_t {
+    mx_obj_t fn;
+    mx_obj_t self;
+    bool is_call: 1;
 };
 
 static inline mx_obj_t mx_run_arg(const mx_code_arg_t *arg, const mx_val_t *base) {
@@ -98,6 +105,22 @@ static inline uint8_t *mx_run_cache_find(const mx_resume_cache_t *cache, uint64_
     return NULL;
 }
 
+static inline uint8_t *mx_run_cache_take(const mx_resume_cache_t *cache, uint64_t key) {
+    if (cache->more != NULL) {
+        for (uint32_t i = 0; i < MX_RESUME_WAYS - 1; i++) {
+            if (cache->more[i].code != NULL && cache->more[i].key == key) {
+                mx_resume_way_t way = cache->more[i];
+                mx_resume_cache_t *own = (mx_resume_cache_t *)cache;
+                own->more[i] = (mx_resume_way_t) { .key = own->key, .code = own->code };
+                own->key = way.key;
+                own->code = way.code;
+                return way.code;
+            }
+        }
+    }
+    return NULL;
+}
+
 static inline bool mx_run_rest_fits(const uint8_t *code, uint32_t n, const mx_rets_t *rets) {
     const mx_version_t *crb = mx_code_version(code);
     for (uint32_t p = n; p < crb->nparams; p++) {
@@ -120,10 +143,12 @@ static inline bool mx_run_rest_fits(const uint8_t *code, uint32_t n, const mx_re
     return true;
 }
 
-void mx_run_cache_put(mx_t *vm, mx_resume_cache_t *cache, uint64_t key, uint8_t *code);
+void mx_run_cache_put(mx_t *vm, mx_unit_t *owner, mx_resume_cache_t *cache, uint64_t key, uint8_t *code);
+void mx_run_rec_put(mx_t *vm, const mx_resume_t *rec, uint64_t key, uint8_t *code);
 mx_ffi_fast_t *mx_run_fast_of(const mx_t *vm, mx_ffi_t *fn);
 bool mx_run_cells_stale(const mx_resume_t *rec, const mx_val_t *base);
 void mx_run_cells_write(const mx_resume_t *rec, mx_val_t *base, const mx_kind_t *kinds, uint32_t n);
+mx_obj_t mx_run_meta_index_of(mx_t *vm, mx_obj_table_t *meta);
 mx_run_found_t mx_run_index_chain(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 mx_run_found_t mx_run_get(mx_t *vm, mx_obj_t t, mx_obj_t key);
 mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn);
@@ -134,9 +159,23 @@ bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key);
 mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uint32_t *slot);
 const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, mx_code_void_t *desc, uint8_t *next_ip);
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b);
+mx_run_meta_call_t mx_run_meta_closure(mx_t *vm, mx_op_t op, const mx_obj_t *args);
+mx_ffi_t *mx_run_std_arith(mx_op_t op);
+bool mx_run_is_plain_operands(mx_t *vm, mx_op_t op, const mx_obj_t *args);
+mx_obj_t mx_run_op_key(mx_t *vm, mx_op_t op);
+mx_run_meta_call_t mx_run_arith_closure(mx_t *vm, mx_op_t op, const mx_obj_t *args);
 mx_version_t *mx_run_push(mx_t *vm, mx_thread_t *th, uint32_t p, uintptr_t link, const mx_resume_t *rec, mx_obj_t fn, const mx_obj_t *args, uint32_t n);
+void mx_run_meta_way_note(mx_t *vm, const mx_version_t *rb, mx_code_meta_op_t *op, mx_obj_t a, mx_obj_t fn, uint8_t *code);
 void mx_run_spill(mx_val_t *base, uint32_t frame, const mx_obj_t *extra, uint32_t n);
 bool mx_run_site_is_prim(const mx_resume_t *rec) __attribute__((noinline));
+uint8_t *mx_run_call_code(mx_t *vm, const mx_version_t *rb, mx_code_call_lua_t *op, mx_ir_block_t *block, uint64_t key, uint32_t total) __attribute__((noinline));
+bool mx_run_is_std_index(const mx_t *vm, mx_op_t op, mx_obj_t handler);
+bool mx_run_is_next_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);
+bool mx_run_is_inext_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);
+bool mx_run_is_type_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);
+bool mx_run_is_yield_site(const mx_code_call_t *op, mx_ffi_t *ffi);
+bool mx_run_is_resume_site(const mx_code_call_t *op, mx_ffi_t *ffi);
+bool mx_run_is_resumable(const mx_thread_t *co);
 mx_obj_t mx_run_msgh(mx_t *vm, mx_obj_t handler, mx_obj_t err);
 mx_obj_t mx_run_wrap_error(mx_t *vm, const mx_resume_t *rec, mx_obj_t err);
 bool mx_run_collect(mx_t *vm);

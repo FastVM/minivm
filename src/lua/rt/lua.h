@@ -45,10 +45,22 @@ enum {
     MX_LUA_TYPE_COUNT,
 };
 
+typedef uint8_t mx_lua_coro_state_t;
+enum {
+    MX_LUA_CORO_STATE_SUSPENDED,
+    MX_LUA_CORO_STATE_NORMAL,
+    MX_LUA_CORO_STATE_RUNNING,
+    MX_LUA_CORO_STATE_DEAD,
+    MX_LUA_CORO_STATE_COUNT,
+};
+
+extern const char *const mx_lua_coro_state_names[MX_LUA_CORO_STATE_COUNT];
+
 #define MX_LUA_HOOK_CALL 1
 #define MX_LUA_HOOK_RETURN 2
 #define MX_LUA_HOOK_LINE 4
 #define MX_LUA_HOOK_COUNT 8
+#define MX_LUA_CASE_CAP 256
 
 typedef struct mx_lua_hook_t mx_lua_hook_t;
 typedef struct mx_rand_t mx_rand_t;
@@ -96,11 +108,15 @@ struct mx_lua_t {
     mx_obj_t meta_keys[MX_LUA_META_KEY_COUNT];
     mx_obj_t type_names[MX_LUA_TYPE_COUNT];
     mx_obj_t type_metas[MX_LUA_TYPE_COUNT];
+    mx_obj_t integer_name;
+    mx_obj_t float_name;
+    mx_obj_t coro_state_names[MX_LUA_CORO_STATE_COUNT];
     mx_obj_t file_meta;
     mx_obj_t io_in;
     mx_obj_t io_out;
     mx_obj_t light_cfns;
     mx_obj_t libs;
+    mx_obj_t sorter;
     mx_std_fn_t *panic;
     mx_lua_allocf_t *allocf;
     void *alloc_ud;
@@ -111,6 +127,8 @@ struct mx_lua_t {
     mx_kind_t file_kind;
     mx_kind_t cont_kind;
     mx_rand_t rand;
+    uint8_t upper[MX_LUA_CASE_CAP];
+    uint8_t lower[MX_LUA_CASE_CAP];
     bool is_ext: 1;
 };
 
@@ -120,6 +138,7 @@ static inline mx_lua_t *mx_lua_of(mx_t *vm) {
 
 mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv);
 void mx_lua_close(mx_t *vm);
+void mx_lua_case_refresh(mx_lua_t *lua);
 void mx_lua_set_arg(mx_t *vm, int32_t argc, char **argv, int32_t script);
 void mx_lua_drop_global(mx_t *vm, mx_obj_table_t *g, mx_obj_table_t *base, const char *name);
 void mx_lua_drop_extensions(mx_t *vm);

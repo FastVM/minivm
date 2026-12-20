@@ -143,6 +143,10 @@ mx_obj_t mx_meta_handler_of(mx_t *vm, mx_obj_t v, mx_obj_t key) {
     }
 }
 
+bool mx_meta_is_callable(mx_t *vm, mx_obj_t fn) {
+    return mx_meta_lua_type(vm, fn) == MX_LUA_TYPE_FUNCTION || !mx_obj_is_nil(mx_meta_handler_of(vm, fn, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_CALL]));
+}
+
 mx_obj_t mx_meta_handler_either(mx_t *vm, mx_obj_t a, mx_obj_t b, mx_obj_t key) {
     mx_obj_t first = mx_meta_handler_of(vm, a, key);
     if (mx_obj_is_nil(first)) {
@@ -439,7 +443,9 @@ mx_obj_t mx_meta_len(mx_t *vm, mx_obj_t v) {
         return mx_obj_of_int((int64_t)mx_obj_get_string(v)->len);
     }
     mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_LEN]);
-    if (!mx_obj_is_nil(handler)) {
+    if (!mx_obj_is_nil(handler) && !mx_meta_is_callable(vm, handler)) {
+        return mx_error_raw(vm, "attempt to call a %s value (metamethod 'len')", mx_meta_typename(vm, handler));
+    } else if (!mx_obj_is_nil(handler)) {
         mx_obj_t *pair = (mx_obj_t[2]) {v, v};
         return mx_call_meta(vm, handler, 2, pair);
     } else if (v.kind == vm->kinds.table) {
@@ -531,6 +537,8 @@ void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
             mx_meta_result(vm, mx_error_raw(vm, "attempt to %s a '%s' with a '%s'", mx_op_names[MX_OP_UNM], mx_meta_typename(vm, v), mx_meta_typename(vm, v)));
         } else if (is_default) {
             mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
+        } else if (!mx_meta_is_callable(vm, handler)) {
+            mx_meta_result(vm, mx_error_raw(vm, "attempt to call a %s value (metamethod 'unm')", mx_meta_typename(vm, handler)));
         } else {
             mx_obj_t *pair = (mx_obj_t[2]) {v, v};
             mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
@@ -640,6 +648,16 @@ void mx_meta_call_with(mx_t *vm, mx_obj_t handler, uint32_t cn, mx_obj_t *cargs)
     }
 }
 
+void mx_meta_warn_gc(mx_t *vm, mx_obj_t payload) {
+    mx_lua_warning(vm, "error in __gc (", true);
+    if (mx_obj_is_string(payload)) {
+        mx_lua_warning(vm, mx_obj_get_string(payload)->buf, true);
+    } else {
+        mx_lua_warning(vm, "error object is not a string", true);
+    }
+    mx_lua_warning(vm, ")", false);
+}
+
 bool mx_meta_run_finalizers(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
     mx_lua_t *lua = mx_lua_of(vm);
@@ -649,7 +667,10 @@ bool mx_meta_run_finalizers(mx_t *vm) {
         mx_obj_t obj = gc->tobefnz.ptr[gc->tobefnz.len];
         mx_obj_t handler = mx_meta_handler_of(vm, obj, lua->meta_keys[MX_LUA_META_KEY_GC]);
         if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
-            mx_call(vm, handler, 1, &obj);
+            mx_obj_t got = mx_call(vm, handler, 1, &obj);
+            if (mx_obj_is_error(got)) {
+                mx_meta_warn_gc(vm, mx_error_payload(got));
+            }
             ran = true;
         }
     }

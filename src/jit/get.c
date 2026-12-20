@@ -341,7 +341,7 @@ bool mx_jit_slot_reused(const mx_ir_block_t *block, uint32_t t, uint32_t k) {
     mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
     mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur);
     while (step.is_valid) {
-        const mx_ir_instr_t *in = &step.instr;
+        const mx_ir_op_t *in = &step.instr;
         if (in->op == MX_IR_INSTR_OPCODE_TABLE_SET && mx_jit_arg_is(in->args[0], t) && mx_jit_arg_is(in->args[1], k)) {
             return true;
         } else if (mx_jit_arg_is(in->out, t) || mx_jit_arg_is(in->out, k)) {
@@ -350,7 +350,7 @@ bool mx_jit_slot_reused(const mx_ir_block_t *block, uint32_t t, uint32_t k) {
         step = mx_ir_block_next(block, block->code_len, &cur);
     }
     if (block->branch_op == MX_IR_BRANCH_OPCODE_TABLE_GET) {
-        mx_ir_branch_t br = mx_ir_block_branch(block);
+        mx_ir_term_t br = mx_ir_block_branch(block);
         mx_ir_arg_read_t a0 = mx_ir_arg_read(br.args_enc);
         mx_ir_arg_read_t a1 = mx_ir_arg_read(a0.next);
         return mx_jit_arg_is(a0.arg, t) && mx_jit_arg_is(a1.arg, k);
@@ -381,8 +381,8 @@ uint8_t *mx_jit_elem_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out,
     if (!mx_jit_has_other_way(rec, kind)) {
         return stub;
     }
-    const uint8_t *count = cc->cold.p;
-    mx_x64_u32(&cc->cold, MX_JIT_RETUNE_AFTER);
+    uint32_t *count = mx_arena_alloc(&cc->vm->arenas.code, sizeof(uint32_t));
+    *count = MX_JIT_RETUNE_AFTER;
     uint8_t *retune = cc->cold.p;
     mx_jit_spill(cc, &cc->cold);
     mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);

@@ -10,6 +10,9 @@
 void mx_prim_table_append(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
     int64_t start = mx_obj_get_int(args[1]);
+    if (nargs > 2 && start - 1 == (int64_t)t->array_len && !t->has_int_hash) {
+        mx_table_array_reserve(vm, t, t->array_len + (uint32_t)(nargs - 2));
+    }
     for (size_t i = 2; i < nargs; i++) {
         mx_table_set(vm, t, mx_obj_of_int(start + (int64_t)i - 2), args[i]);
     }

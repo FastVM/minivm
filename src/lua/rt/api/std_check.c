@@ -55,7 +55,7 @@ mx_std_qualname_t mx_std_qualname(mx_std_state_t *ls) {
     bool is_site = site.kind != MX_VARHINT_NONE && site.name != NULL;
     mx_std_qualname_t out = (mx_std_qualname_t) { .name = {'\0'}, .is_method = is_site && site.kind == MX_VARHINT_METHOD };
     const char *lib;
-    if (ls->fn != NULL) {
+    if (!is_site && ls->fn != NULL) {
         lib = mx_std_libname(ls->fn);
     } else {
         lib = NULL;
@@ -103,11 +103,18 @@ int32_t mx_std_typeerror(mx_std_state_t *ls, mx_std_slot_t arg, const char *expe
     } else {
         got = mx_std_typename(ls, mx_std_type(ls, arg));
     }
-    mx_str_t *msg = mx_str_new();
-    mx_str_format(msg, "%s expected, got %s", expected, got);
-    int32_t ret = mx_std_argerror(ls, arg, msg->buf);
-    mx_str_free(msg);
-    return ret;
+    mx_std_qualname_t qual = mx_std_qualname(ls);
+    int32_t shown;
+    if (qual.is_method) {
+        shown = (int32_t)arg - 1;
+    } else {
+        shown = (int32_t)arg;
+    }
+    if (qual.is_method && shown == 0) {
+        return mx_std_error(ls, "calling '%s' on bad self (%s expected, got %s)", qual.name, expected, got);
+    } else {
+        return mx_std_error(ls, "bad argument #%d to '%s' (%s expected, got %s)", shown, qual.name, expected, got);
+    }
 }
 
 int64_t mx_std_checkinteger(mx_std_state_t *ls, mx_std_slot_t arg) {
@@ -255,14 +262,14 @@ mx_obj_num_t mx_std_str2int(const char *str) {
     bool is_overflow = false;
     const char *s;
     if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X')) {
-        for (s = digits + 2; isxdigit((uint8_t)*s) != 0; s++) {
+        for (s = digits + 2; mx_std_base_digit(*s) < 16; s++) {
             acc = acc * 16 + (uint64_t)mx_std_base_digit(*s);
             any = true;
         }
     } else {
         uint64_t maxby10 = (uint64_t)INT64_MAX / 10;
         uint64_t maxlast = (uint64_t)INT64_MAX % 10;
-        for (s = digits; isdigit((uint8_t)*s) != 0; s++) {
+        for (s = digits; *s >= '0' && *s <= '9'; s++) {
             uint64_t d = (uint64_t)(*s - '0');
             if (acc > maxby10 || (acc == maxby10 && d > maxlast + (uint64_t)neg)) {
                 is_overflow = true;

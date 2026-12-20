@@ -62,6 +62,7 @@ struct mx_obj_cfn_t {
     mx_obj_t values[];
 };
 
+mx_obj_closure_t *mx_obj_closure_alloc(mx_t *vm, mx_ir_block_t *block, uint32_t len);
 mx_obj_closure_t *mx_obj_closure_new(mx_t *vm, mx_ir_block_t *block, uint32_t len);
 mx_obj_upval_t *mx_obj_upval_new_closed(mx_t *vm, mx_obj_t value);
 

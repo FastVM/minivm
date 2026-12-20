@@ -10,9 +10,6 @@
 #include "../vm/vm.h"
 
 #define MX_TABLE_INLINE_ARRAY 3
-#define MX_TABLE_HASH_FOLD 32
-#define MX_TABLE_HASH_INT_MULT 31
-#define MX_TABLE_HASH_FLOAT_MULT 37
 #define MX_TABLE_HASH_PTR_SHIFT 4
 #define MX_TABLE_HASH_MIN_CAP ((size_t)2)
 #define MX_TABLE_LOAD_NUM 7
@@ -132,6 +129,10 @@ static inline mx_kind_t mx_table_kind_at(const mx_obj_table_t *tbl, size_t i) {
     }
 }
 
+static inline uint32_t mx_table_hash_bits(uint64_t bits) {
+    return (uint32_t)((bits * MX_VM_HASH_MULT) >> 32);
+}
+
 static inline size_t mx_table_hash_cap_of(uint8_t size) {
     return MX_TABLE_HASH_MIN_CAP << size;
 }
@@ -162,6 +163,55 @@ static inline void mx_table_entry_set_key(mx_table_entry_t *e, mx_obj_t k, uint3
 static inline void mx_table_entry_set_val(mx_table_entry_t *e, mx_obj_t v) {
     e->val_kind = v.kind;
     e->val = v.val;
+}
+
+static inline bool mx_table_hint_is_at(const mx_obj_table_t *tbl, mx_obj_t key) {
+    if (key.kind == MX_KIND_NIL || tbl->entries == NULL || tbl->hint == 0 || tbl->hint > mx_table_hash_cap(tbl)) {
+        return false;
+    } else if (key.kind == MX_KIND_INT && (uint64_t)key.val.i64 - 1 < (uint64_t)tbl->array_len) {
+        return false;
+    } else {
+        const mx_table_entry_t *e = &tbl->entries[tbl->hint - 1];
+        return e->key_kind == key.kind && e->key.bits == key.val.bits;
+    }
+}
+
+static inline mx_table_entry_t *mx_table_find_int(const mx_obj_table_t *tbl, int64_t k) {
+    if (tbl->entries == NULL) {
+        return NULL;
+    } else {
+        size_t mask = mx_table_hash_cap(tbl) - 1;
+        size_t look = mx_table_hash_bits((uint64_t)k) & mask;
+        for (size_t probe = 0; probe <= mask; probe++) {
+            mx_table_entry_t *e = &tbl->entries[look];
+            if (e->key_kind == MX_KIND_NIL) {
+                return NULL;
+            } else if (e->key_kind == MX_KIND_INT && e->key.i64 == k) {
+                return e;
+            }
+            look = (look + 1) & mask;
+        }
+        return NULL;
+    }
+}
+
+static inline mx_table_entry_t *mx_table_find_float(const mx_obj_table_t *tbl, uint64_t bits) {
+    if (tbl->entries == NULL) {
+        return NULL;
+    } else {
+        size_t mask = mx_table_hash_cap(tbl) - 1;
+        size_t look = mx_table_hash_bits(bits ^ (bits >> 32)) & mask;
+        for (size_t probe = 0; probe <= mask; probe++) {
+            mx_table_entry_t *e = &tbl->entries[look];
+            if (e->key_kind == MX_KIND_NIL) {
+                return NULL;
+            } else if (e->key_kind == MX_KIND_FLOAT && e->key.bits == bits) {
+                return e;
+            }
+            look = (look + 1) & mask;
+        }
+        return NULL;
+    }
 }
 
 static inline mx_obj_table_t *mx_table_init(mx_t *vm, uint32_t icap) {
@@ -200,11 +250,20 @@ uint32_t mx_table_key_hash(mx_obj_t key);
 bool mx_table_key_eq(mx_obj_t a, mx_obj_t b);
 mx_obj_t mx_table_get(mx_obj_table_t *tbl, mx_obj_t key);
 mx_table_slot_t mx_table_get_string_slot(mx_obj_table_t *tbl, mx_obj_t key);
+mx_table_slot_t mx_table_get_string_slot_slow(mx_obj_table_t *tbl, mx_obj_t key);
 mx_obj_t mx_table_get_slow(mx_obj_table_t *tbl, mx_obj_t key);
 int32_t mx_table_hash_slot(mx_obj_table_t *tbl, mx_obj_t key);
 void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl);
 void mx_table_extend_len(mx_obj_table_t *restrict tbl, uint32_t from);
 mx_table_steal_t mx_table_hash_steal(mx_obj_table_t *restrict tbl, uint32_t key);
+
+static inline void mx_table_put_inline(mx_t *vm, mx_obj_table_t *restrict tbl, size_t i, mx_obj_t value) {
+    if (tbl->akind == value.kind) {
+        mx_table_vals(tbl)[i] = value.val;
+    } else {
+        mx_table_put(vm, tbl, i, value);
+    }
+}
 
 static inline mx_obj_t mx_table_get_inline(mx_obj_table_t *tbl, mx_obj_t key) {
     if (key.kind == MX_KIND_INT) {

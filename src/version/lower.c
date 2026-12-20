@@ -4,36 +4,22 @@
 #include "../value/string.h"
 
 void mx_lower_reserve(mx_lower_t *l, size_t n) {
-    if (l->w + n > l->end) {
-        size_t used = (size_t)(l->w - l->start);
-        size_t last;
-        if (l->last_at != NULL) {
-            last = (size_t)(l->last_at - l->start);
-        } else {
-            last = 0;
-        }
-        size_t cap = (size_t)(l->end - l->start) * 2 + n + 256;
-        l->start = mx_mem_realloc(l->start, cap);
-        l->w = l->start + used;
-        l->end = l->start + cap;
-        if (l->last_at != NULL) {
-            l->last_at = l->start + last;
-        }
-        l->vm->code_scratch.ptr = l->start;
-        l->vm->code_scratch.cap = cap;
+    size_t used = (size_t)(l->w - l->start);
+    size_t last;
+    if (l->last_at != NULL) {
+        last = (size_t)(l->last_at - l->start);
+    } else {
+        last = 0;
     }
-}
-
-void mx_lower_put(mx_lower_t *l, const void *bytes, size_t n) {
-    mx_lower_reserve(l, n);
-    memcpy(l->w, bytes, n);
-    l->w += n;
-}
-
-void mx_lower_op(mx_lower_t *l, const void *op, size_t n) {
-    mx_lower_reserve(l, n);
-    l->last_at = l->w;
-    mx_lower_put(l, op, n);
+    size_t cap = (size_t)(l->end - l->start) * 2 + n + 256;
+    l->start = mx_mem_realloc(l->start, cap);
+    l->w = l->start + used;
+    l->end = l->start + cap;
+    if (l->last_at != NULL) {
+        l->last_at = l->start + last;
+    }
+    l->vm->code_scratch.ptr = l->start;
+    l->vm->code_scratch.cap = cap;
 }
 
 void *mx_lower_label(mx_lower_t *l, mx_hop_t hop) {
@@ -85,7 +71,7 @@ mx_lower_snap_t mx_lower_snapshot(mx_lower_t *l) {
         len -= 1;
     }
     if (l->snap == NULL || len != l->nsnap || memcmp(l->snap, l->types, sizeof(mx_kind_t) * len) != 0) {
-        l->snap = mx_version_kinds_intern(l->vm, l->types, len);
+        l->snap = mx_version_kinds_intern(l->vm, l->types, len, mx_version_kinds_hash(l->types, len));
         l->nsnap = len;
     }
     return (mx_lower_snap_t) { .kinds = l->snap, .nkinds = len };
@@ -249,7 +235,7 @@ mx_op_t mx_lower_op_of(mx_ir_instr_opcode_t op) {
     }
 }
 
-void mx_lower_meta_op(mx_lower_t *l, mx_op_t op, mx_ir_instr_t *in, uint32_t nargs) {
+void mx_lower_meta_op(mx_lower_t *l, mx_op_t op, mx_ir_op_t *in, uint32_t nargs) {
     mx_resume_t *rec = mx_lower_rec(l, (mx_resume_t) {
         .out = (uint16_t)in->out.reg,
         .kind = MX_RESUME_AT,
@@ -266,6 +252,8 @@ void mx_lower_meta_op(mx_lower_t *l, mx_op_t op, mx_ir_instr_t *in, uint32_t nar
         mx_code_arg_t arg = mx_lower_arg(l, in->args[i]);
         mx_lower_put(l, &arg, sizeof(arg));
     }
+    mx_code_way_t ways[2] = {};
+    mx_lower_put(l, ways, sizeof(ways));
 }
 
 mx_kind_t mx_lower_arith_kind(mx_ir_instr_opcode_t op, mx_kind_t a, mx_kind_t b) {
@@ -371,7 +359,7 @@ mx_ir_arg_t mx_lower_as_float(mx_lower_t *l, mx_ir_arg_t arg, uint32_t scratch) 
     }
 }
 
-void mx_lower_arith(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want) {
+void mx_lower_arith(mx_lower_t *l, mx_ir_op_t *in, mx_kind_t want) {
     mx_ir_arg_t a = in->args[0];
     mx_ir_arg_t b = in->args[1];
     uint32_t out = (uint32_t)in->out.reg;
@@ -388,17 +376,26 @@ void mx_lower_arith(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want) {
         mx_code_rrr_t op = { .hop = mx_lower_label(l, hop), .out = out, .a = (uint32_t)a.reg, .b = (uint32_t)b.reg };
         mx_lower_op(l, &op, sizeof(op));
         mx_lower_write(l, out, want);
+    } else if (in->op == MX_IR_INSTR_OPCODE_MOD && want == MX_KIND_INT && a.type == MX_IR_ARG_TYPE_REG && mx_lower_is_pow2(b)) {
+        mx_code_rri_t op = { .hop = mx_lower_label(l, MX_HOP_BAND_I64_RI), .out = out, .a = (uint32_t)a.reg, .imm = (uint64_t)mx_obj_get_int(b.lit) - 1 };
+        mx_lower_op(l, &op, sizeof(op));
+        mx_lower_write(l, out, want);
     } else {
         mx_lower_arith_mixed(l, in, want);
     }
 }
 
-void mx_lower_arith_mixed(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want) {
+bool mx_lower_is_pow2(mx_ir_arg_t arg) {
+    return arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_int(arg.lit) && mx_obj_get_int(arg.lit) > 0 && (mx_obj_get_int(arg.lit) & (mx_obj_get_int(arg.lit) - 1)) == 0;
+}
+
+void mx_lower_arith_mixed(mx_lower_t *l, mx_ir_op_t *in, mx_kind_t want) {
     mx_ir_arg_t a = in->args[0];
     mx_ir_arg_t b = in->args[1];
     uint32_t out = (uint32_t)in->out.reg;
     mx_ir_arg_t fa;
     mx_ir_arg_t fb;
+    size_t conv_at = (size_t)(l->w - l->start);
     if (want == MX_KIND_FLOAT) {
         fa = mx_lower_as_float(l, a, l->frame);
         fb = mx_lower_as_float(l, b, l->frame + 1);
@@ -406,6 +403,7 @@ void mx_lower_arith_mixed(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want) {
         fa = a;
         fb = b;
     }
+    size_t op_at = (size_t)(l->w - l->start);
     mx_ir_arg_t ra;
     if (fa.type == MX_IR_ARG_TYPE_LIT && fb.type == MX_IR_ARG_TYPE_LIT) {
         mx_lower_move_i(l, l->frame, fa.lit);
@@ -454,7 +452,21 @@ void mx_lower_arith_mixed(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t want) {
             mx_lower_op(l, &op, sizeof(op));
         }
     }
+    if (op_at - conv_at == sizeof(mx_code_rr_t) && hop >= MX_HOP_ADD_F64_RR && hop <= MX_HOP_DIV_F64_RR) {
+        mx_lower_fuse_to_f64(l, conv_at, op_at);
+    }
     mx_lower_write(l, out, want);
+}
+
+void mx_lower_fuse_to_f64(mx_lower_t *l, size_t conv_at, size_t op_at) {
+    void *const *hops = l->vm->hops;
+    mx_code_t *conv = (mx_code_t *)(void *)(l->start + conv_at);
+    void *next = mx_code_hop(l->start + op_at);
+    for (mx_hop_t h = MX_HOP_ADD_F64_RR; h <= MX_HOP_DIV_F64_IR; h++) {
+        if (next == hops[h] && conv->hop == hops[MX_HOP_TO_F64]) {
+            conv->hop = hops[MX_HOP_TO_F64_ADD_F64_RR + (h - MX_HOP_ADD_F64_RR)];
+        }
+    }
 }
 
 mx_obj_t mx_lower_lit_string(mx_lower_t *l, mx_obj_t v) {
@@ -499,7 +511,7 @@ bool mx_lower_is_int_reg(mx_lower_t *l, mx_ir_arg_t arg) {
     return arg.type == MX_IR_ARG_TYPE_REG && mx_lower_kind(l, arg) == MX_KIND_INT;
 }
 
-void mx_lower_concat(mx_lower_t *l, mx_ir_instr_t *in) {
+void mx_lower_concat(mx_lower_t *l, mx_ir_op_t *in) {
     bool is_si = !mx_lower_is_int_reg(l, in->args[0]) && mx_lower_is_int_reg(l, in->args[1]);
     bool is_is = mx_lower_is_int_reg(l, in->args[0]) && !mx_lower_is_int_reg(l, in->args[1]);
     mx_ir_arg_t a;
@@ -527,7 +539,7 @@ void mx_lower_concat(mx_lower_t *l, mx_ir_instr_t *in) {
     mx_lower_write(l, (uint32_t)in->out.reg, MX_KIND_STRING);
 }
 
-bool mx_lower_needs_meta(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t a, mx_kind_t b) {
+bool mx_lower_needs_meta(mx_lower_t *l, mx_ir_op_t *in, mx_kind_t a, mx_kind_t b) {
     switch (in->op) {
         case MX_IR_INSTR_OPCODE_TABLE_LEN: {
             return a != MX_KIND_STRING && a != l->vm->kinds.table;
@@ -561,7 +573,7 @@ bool mx_lower_needs_meta(mx_lower_t *l, mx_ir_instr_t *in, mx_kind_t a, mx_kind_
     }
 }
 
-void mx_lower_closure(mx_lower_t *l, mx_ir_instr_t *in) {
+void mx_lower_closure(mx_lower_t *l, mx_ir_op_t *in) {
     mx_ir_block_t *child = mx_obj_get_block(in->args[0].lit);
     const mx_ir_func_t *func = child->func;
     mx_code_closure_t op = { .hop = mx_lower_label(l, MX_HOP_CLOSURE), .out = (uint32_t)in->out.reg, .child = child, .kslot = l->kslot };
@@ -585,7 +597,7 @@ void mx_lower_closure(mx_lower_t *l, mx_ir_instr_t *in) {
     mx_lower_write(l, (uint32_t)in->out.reg, MX_KIND_CLOSURE);
 }
 
-void mx_lower_instr(mx_lower_t *l, mx_ir_instr_t *in) {
+void mx_lower_instr(mx_lower_t *l, mx_ir_op_t *in) {
     if (in->out.type == MX_IR_ARG_TYPE_REG && in->out.reg < l->nregs) {
         l->fresh[in->out.reg] = false;
     }
@@ -763,7 +775,7 @@ void mx_lower_goto(mx_lower_t *l, mx_ir_block_t *target) {
     mx_lower_op(l, &op, sizeof(op));
 }
 
-void mx_lower_cmp_rr(mx_lower_t *l, mx_hop_t hop, mx_ir_branch_t *br, uint32_t a, uint32_t b) {
+void mx_lower_cmp_rr(mx_lower_t *l, mx_hop_t hop, mx_ir_term_t *br, uint32_t a, uint32_t b) {
     mx_code_br_rr_t op = {
         .hop = mx_lower_label(l, hop),
         .edges = { { .block = br->targets[0] }, { .block = br->targets[1] } },
@@ -773,7 +785,7 @@ void mx_lower_cmp_rr(mx_lower_t *l, mx_hop_t hop, mx_ir_branch_t *br, uint32_t a
     mx_lower_op(l, &op, sizeof(op));
 }
 
-void mx_lower_cmp_ri(mx_lower_t *l, mx_hop_t hop, mx_ir_branch_t *br, uint32_t a, uint64_t imm) {
+void mx_lower_cmp_ri(mx_lower_t *l, mx_hop_t hop, mx_ir_term_t *br, uint32_t a, uint64_t imm) {
     mx_code_br_ri_t op = {
         .hop = mx_lower_label(l, hop),
         .edges = { { .block = br->targets[0] }, { .block = br->targets[1] } },
@@ -792,7 +804,7 @@ mx_ir_arg_t mx_lower_lit_reg(mx_lower_t *l, mx_ir_arg_t arg, uint32_t scratch) {
     }
 }
 
-void mx_lower_cmp_form(mx_lower_t *l, mx_hop_t rr, mx_ir_branch_t *br, mx_ir_arg_t a, mx_ir_arg_t b) {
+void mx_lower_cmp_form(mx_lower_t *l, mx_hop_t rr, mx_ir_term_t *br, mx_ir_arg_t a, mx_ir_arg_t b) {
     if (a.type == MX_IR_ARG_TYPE_REG && b.type == MX_IR_ARG_TYPE_REG) {
         mx_lower_cmp_rr(l, rr, br, (uint32_t)a.reg, (uint32_t)b.reg);
     } else if (a.type == MX_IR_ARG_TYPE_REG) {
@@ -805,7 +817,7 @@ void mx_lower_cmp_form(mx_lower_t *l, mx_hop_t rr, mx_ir_branch_t *br, mx_ir_arg
     }
 }
 
-void mx_lower_meta_cmp(mx_lower_t *l, mx_ir_branch_t *br, mx_op_t op, mx_ir_arg_t a, mx_ir_arg_t b) {
+void mx_lower_meta_cmp(mx_lower_t *l, mx_ir_term_t *br, mx_op_t op, mx_ir_arg_t a, mx_ir_arg_t b) {
     mx_resume_t *rec = mx_lower_rec(l, (mx_resume_t) {
         .kind = MX_RESUME_BRANCH,
         .meta = op,
@@ -827,7 +839,7 @@ mx_ir_arg_t mx_lower_exact_float(mx_ir_arg_t arg) {
     }
 }
 
-void mx_lower_compare(mx_lower_t *l, mx_ir_branch_t *br, mx_ir_arg_t a, mx_ir_arg_t b) {
+void mx_lower_compare(mx_lower_t *l, mx_ir_term_t *br, mx_ir_arg_t a, mx_ir_arg_t b) {
     mx_kind_t ka = mx_lower_kind(l, a);
     mx_kind_t kb = mx_lower_kind(l, b);
     uint32_t rel;
@@ -901,7 +913,7 @@ void mx_lower_close_all(mx_lower_t *l) {
     }
 }
 
-void mx_lower_call(mx_lower_t *l, mx_ir_branch_t *br, mx_ir_arg_t *args, uint32_t nargs) {
+void mx_lower_call(mx_lower_t *l, mx_ir_term_t *br, mx_ir_arg_t *args, uint32_t nargs) {
     bool is_spread = nargs > 1 && args[nargs - 1].type == MX_IR_ARG_TYPE_SPREAD;
     uint32_t n;
     if (is_spread) {
@@ -995,7 +1007,7 @@ void mx_lower_return(mx_lower_t *l, mx_ir_arg_t *args, uint32_t nargs) {
     }
 }
 
-void mx_lower_table_get(mx_lower_t *l, mx_ir_branch_t *br, mx_ir_arg_t *args) {
+void mx_lower_table_get(mx_lower_t *l, mx_ir_term_t *br, mx_ir_arg_t *args) {
     mx_resume_t *rec = mx_lower_rec(l, (mx_resume_t) {
         .want = 1,
         .out = (uint16_t)br->out.reg,
@@ -1033,11 +1045,9 @@ void mx_lower_table_get(mx_lower_t *l, mx_ir_branch_t *br, mx_ir_arg_t *args) {
     }
 }
 
-void mx_lower_branch(mx_lower_t *l, mx_ir_branch_t *br) {
-    mx_ir_branch_args_t decoded;
-    mx_ir_branch_args(br, &decoded);
-    mx_ir_arg_t *args = decoded.args;
-    uint32_t nargs = decoded.n;
+void mx_lower_branch(mx_lower_t *l, mx_ir_term_t *br, mx_ir_branch_args_t *decoded) {
+    mx_ir_arg_t *args = decoded->args;
+    uint32_t nargs = decoded->n;
     switch (br->op) {
         case MX_IR_BRANCH_OPCODE_BOOL: {
             mx_kind_t kind = mx_lower_kind(l, args[0]);
@@ -1123,11 +1133,9 @@ bool mx_lower_chain(mx_lower_t *l, mx_ir_block_t *target) {
     return true;
 }
 
-bool mx_lower_guard(mx_lower_t *l, mx_ir_branch_t *br) {
+bool mx_lower_guard(mx_lower_t *l, mx_ir_term_t *br, const mx_ir_branch_args_t *decoded) {
     const mx_ir_func_t *func = l->block->func;
-    mx_ir_branch_args_t decoded;
-    mx_ir_branch_args(br, &decoded);
-    uint32_t index = (uint32_t)mx_obj_get_int(decoded.args[0].lit);
+    uint32_t index = (uint32_t)mx_obj_get_int(decoded->args[0].lit);
     mx_kind_t seen = func->upval_seen[index];
     mx_ir_block_t *target = br->targets[0];
     bool is_chainable = target != NULL && !target->is_func && l->nvisited < MX_LOWER_CHAIN_MAX;
@@ -1155,11 +1163,43 @@ bool mx_lower_guard(mx_lower_t *l, mx_ir_branch_t *br) {
     return true;
 }
 
-void mx_lower_try_fuse(mx_lower_t *l, uint8_t *br_at) {
-    uint8_t *last = l->last_at;
+mx_ir_block_t *mx_lower_fixed_target(mx_lower_t *l, mx_ir_term_t *br, const mx_ir_branch_args_t *decoded) {
+    if (br->op != MX_IR_BRANCH_OPCODE_BOOL && br->op != MX_IR_BRANCH_OPCODE_IF_EQ) {
+        return NULL;
+    }
+    mx_kind_t ka = mx_lower_kind(l, decoded->args[0]);
+    if (br->op == MX_IR_BRANCH_OPCODE_BOOL && ka == MX_KIND_NIL) {
+        return br->targets[1];
+    } else if (br->op == MX_IR_BRANCH_OPCODE_BOOL && ka != MX_KIND_BOOLEAN) {
+        return br->targets[0];
+    } else if (br->op == MX_IR_BRANCH_OPCODE_BOOL) {
+        return NULL;
+    }
+    mx_kind_t kb = mx_lower_kind(l, decoded->args[1]);
+    if ((mx_kind_is_number(ka) && mx_kind_is_number(kb)) || (ka == MX_KIND_STRING && kb == MX_KIND_STRING)) {
+        return NULL;
+    } else if (ka != kb && (ka < MX_KIND_FIRST_DATA || kb < MX_KIND_FIRST_DATA)) {
+        return br->targets[1];
+    } else if (ka == MX_KIND_NIL) {
+        return br->targets[0];
+    } else {
+        return NULL;
+    }
+}
+
+size_t mx_lower_last_off(const mx_lower_t *l) {
+    if (l->last_at == NULL) {
+        return (size_t)(l->w - l->start);
+    } else {
+        return (size_t)(l->last_at - l->start);
+    }
+}
+
+void mx_lower_try_fuse(mx_lower_t *l, size_t prev_at, size_t br_at) {
+    uint8_t *last = l->start + prev_at;
     void *const *hops = l->vm->hops;
-    if (last != NULL && br_at - last == sizeof(mx_code_rri_t) && mx_code_hop(last) == hops[MX_HOP_ADD_I64_RI]) {
-        void *br = mx_code_hop(br_at);
+    if (br_at - prev_at == sizeof(mx_code_rri_t) && mx_code_hop(last) == hops[MX_HOP_ADD_I64_RI]) {
+        void *br = mx_code_hop(l->start + br_at);
         mx_hop_t fused;
         if (br == hops[MX_HOP_BR_LT_I64_RR]) {
             fused = MX_HOP_ADD_I64_RI_BR_LT_RR;
@@ -1173,6 +1213,8 @@ void mx_lower_try_fuse(mx_lower_t *l, uint8_t *br_at) {
             fused = MX_HOP_ADD_I64_RI_BR_EQ_RR;
         } else if (br == hops[MX_HOP_BR_EQ_I64_RI]) {
             fused = MX_HOP_ADD_I64_RI_BR_EQ_RI;
+        } else if (br == hops[MX_HOP_GOTO]) {
+            fused = MX_HOP_ADD_I64_RI_GOTO;
         } else {
             fused = MX_HOP_ADD_I64_RI;
         }
@@ -1188,7 +1230,7 @@ void mx_lower_finish(mx_lower_t *l) {
     rb->nout = snap.nkinds;
     size_t used = (size_t)(l->w - l->start);
     size_t recs_at = (used + _Alignof(mx_resume_t) - 1) & ~(_Alignof(mx_resume_t) - 1);
-    uint8_t *stream = mx_arena_alloc(&vm->arenas.code, recs_at + sizeof(mx_resume_t) * l->recs.len);
+    uint8_t *stream = mx_arena_alloc(&rb->block->func->unit->code, recs_at + sizeof(mx_resume_t) * l->recs.len);
     memcpy(stream, l->start, used);
     vm->arenas.code.hops += (uint32_t)used;
     memcpy(stream, &rb, sizeof(rb));
@@ -1209,10 +1251,11 @@ void mx_lower_finish(mx_lower_t *l) {
 
 mx_lower_step_t mx_lower_block(mx_lower_t *l) {
     mx_ir_block_t *block = l->block;
-    mx_ir_cursor_t cur = (mx_ir_cursor_t) { .off = l->at };
+    mx_ir_cursor_t cur;
+    cur.off = l->at;
     mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur);
     while (step.is_valid) {
-        mx_ir_instr_t *in = &step.instr;
+        mx_ir_op_t *in = &step.instr;
         l->site = l->at;
         l->next_at = cur.off;
         uint32_t nargs = mx_ir_args_count(in->args);
@@ -1258,15 +1301,20 @@ mx_lower_step_t mx_lower_block(mx_lower_t *l) {
     }
     l->at = block->code_len;
     l->site = block->code_len;
-    mx_ir_branch_t br = mx_ir_block_branch(block);
+    mx_ir_term_t br = mx_ir_block_branch(block);
     bool is_flow = br.op == MX_IR_BRANCH_OPCODE_FALL || br.op == MX_IR_BRANCH_OPCODE_JUMP;
     if (is_flow && mx_lower_chain(l, br.targets[0])) {
         return MX_LOWER_STEP_CHAIN;
-    } else if (is_flow) {
-        if (l->is_hooked) {
-            mx_lower_hook(l, 0);
-        }
+    } else if (is_flow && l->is_hooked) {
+        mx_lower_hook(l, 0);
         mx_lower_goto(l, br.targets[0]);
+        mx_lower_finish(l);
+        return MX_LOWER_STEP_FINISH;
+    } else if (is_flow) {
+        size_t prev_at = mx_lower_last_off(l);
+        size_t goto_at = (size_t)(l->w - l->start);
+        mx_lower_goto(l, br.targets[0]);
+        mx_lower_try_fuse(l, prev_at, goto_at);
         mx_lower_finish(l);
         return MX_LOWER_STEP_FINISH;
     } else {
@@ -1286,13 +1334,17 @@ mx_lower_step_t mx_lower_block(mx_lower_t *l) {
             if (l->is_hooked && br.op != MX_IR_BRANCH_OPCODE_RETURN && !is_tail) {
                 mx_lower_hook(l, 0);
             }
-            if (br.op == MX_IR_BRANCH_OPCODE_UPVAL_GET && mx_lower_guard(l, &br)) {
+            mx_ir_block_t *fixed = mx_lower_fixed_target(l, &br, &bdecoded);
+            if (br.op == MX_IR_BRANCH_OPCODE_UPVAL_GET && mx_lower_guard(l, &br, &bdecoded)) {
+                return MX_LOWER_STEP_CHAIN;
+            } else if (fixed != NULL && mx_lower_chain(l, fixed)) {
                 return MX_LOWER_STEP_CHAIN;
             } else {
-                uint8_t *br_at = l->w;
-                mx_lower_branch(l, &br);
+                size_t prev_at = mx_lower_last_off(l);
+                size_t br_at = (size_t)(l->w - l->start);
+                mx_lower_branch(l, &br, &bdecoded);
                 if (!l->is_hooked) {
-                    mx_lower_try_fuse(l, br_at);
+                    mx_lower_try_fuse(l, prev_at, br_at);
                 }
                 mx_lower_finish(l);
                 return MX_LOWER_STEP_FINISH;
@@ -1315,27 +1367,31 @@ void mx_lower_version(mx_t *vm, mx_version_t *rb) {
         vm->code_scratch.cap = 8192;
         vm->code_scratch.ptr = mx_mem_alloc(vm->code_scratch.cap);
     }
-    mx_lower_t l = (mx_lower_t) {
-        .vm = vm,
-        .rb = rb,
-        .types = vm->lower_scratch.types,
-        .fresh = vm->lower_scratch.fresh,
-        .block = rb->block,
-        .start = vm->code_scratch.ptr,
-        .w = vm->code_scratch.ptr + sizeof(mx_version_t *),
-        .end = vm->code_scratch.ptr + vm->code_scratch.cap,
-        .mark = mx_arena_mark(&vm->arenas.scratch),
-        .recs = (mx_lower_recs_t) { .ptr = vm->lower_scratch.recs.ptr, .cap = vm->lower_scratch.recs.cap },
-        .refs = (mx_lower_fixups_t) { .ptr = vm->lower_scratch.refs.ptr, .cap = vm->lower_scratch.refs.cap },
-        .nvisited = 1,
-        .nregs = nregs,
-        .kslot = nregs,
-        .frame = rb->frame,
-        .at = rb->start_at,
-        .is_hooked = rb->is_hooked,
-        .needs_call_hook = rb->is_hooked && rb->start_at == 0 && rb->block->is_func,
-    };
+    mx_lower_t l;
+    l.vm = vm;
+    l.rb = rb;
+    l.types = vm->lower_scratch.types;
+    l.fresh = vm->lower_scratch.fresh;
+    l.block = rb->block;
     l.visited[0] = rb->block;
+    l.start = vm->code_scratch.ptr;
+    l.w = vm->code_scratch.ptr + sizeof(mx_version_t *);
+    l.end = vm->code_scratch.ptr + vm->code_scratch.cap;
+    l.last_at = NULL;
+    l.snap = NULL;
+    l.mark = mx_arena_mark(&vm->arenas.scratch);
+    l.recs = (mx_lower_recs_t) { .ptr = vm->lower_scratch.recs.ptr, .cap = vm->lower_scratch.recs.cap };
+    l.refs = (mx_lower_fixups_t) { .ptr = vm->lower_scratch.refs.ptr, .cap = vm->lower_scratch.refs.cap };
+    l.nvisited = 1;
+    l.nsnap = 0;
+    l.nregs = nregs;
+    l.kslot = nregs;
+    l.frame = rb->frame;
+    l.at = rb->start_at;
+    l.next_at = 0;
+    l.site = 0;
+    l.is_hooked = rb->is_hooked;
+    l.needs_call_hook = rb->is_hooked && rb->start_at == 0 && rb->block->is_func;
     for (uint32_t i = 0; i < nregs; i++) {
         if (i < rb->nkinds) {
             l.types[i] = rb->kinds[i];

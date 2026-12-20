@@ -12,10 +12,12 @@ void mx_jit_kind_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_
 void mx_jit_reg_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, uint8_t *stub);
 bool mx_jit_cold_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, mx_kind_t hot, mx_kind_t skip);
 void mx_jit_meta_frame(mx_jit_cc_t *cc, mx_x64_reg_t fn, const mx_code_way_t *way, uint8_t *exit);
-void mx_jit_meta_guard(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t fn, const mx_code_way_t *way, uint8_t *fail);
+void mx_jit_meta_guard(mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t fn, const mx_code_way_t *way, uint64_t key_bits, uint8_t *fail);
 uint32_t mx_jit_meta_enter(mx_jit_cc_t *cc, const mx_code_way_t *way, uint8_t *stub);
 uint32_t mx_jit_meta_resume(mx_jit_cc_t *cc, uint32_t index);
 uint32_t mx_jit_call_meta(mx_jit_cc_t *cc);
+bool mx_jit_meta_kinds_match(const mx_code_meta_op_t *op, const uint8_t *code);
+uint32_t mx_jit_meta_op(mx_jit_cc_t *cc);
 bool mx_jit_can_inline(const mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code);
 uint32_t mx_jit_call_inline(mx_jit_cc_t *cc, mx_x64_reg_t fn, uint64_t key, uint8_t *code, uint8_t *stub);
 uint32_t mx_jit_inline_enter(mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code, uint32_t fn_reg, uint64_t fn_bits, const mx_code_arg_t *args, uint32_t n, uint32_t extra, bool is_spread, mx_kind_t skind, uint8_t *stub);
@@ -39,6 +41,7 @@ uint32_t mx_jit_call_ffi_result(mx_jit_cc_t *cc, const mx_resume_t *rec, int32_t
 uint32_t mx_jit_append_spread(mx_jit_cc_t *cc);
 void mx_jit_switch(mx_jit_cc_t *cc, mx_x64_t *a, mx_run_pending_kind_t kind, uint8_t *slow);
 uint32_t mx_jit_call_ffi(mx_jit_cc_t *cc);
+void mx_jit_copy_objs(mx_x64_t *a);
 void mx_jit_call_fast_rt(mx_jit_cc_t *cc);
 uint32_t mx_jit_call_fast(mx_jit_cc_t *cc);
 uint32_t mx_jit_call_fast_direct(mx_jit_cc_t *cc);

@@ -49,14 +49,14 @@ uint32_t mx_source_scan(const char *src, uint32_t len, uint32_t *lines) {
 
 const mx_source_t *mx_source_new(mx_t *vm, const char *file, const char *src, uint32_t len) {
     uint32_t nlines = mx_source_scan(src, len, NULL);
-    uint32_t *lines = mx_arena_alloc(&vm->arenas.ir, sizeof(uint32_t) * nlines);
+    uint32_t *lines = mx_arena_alloc(&vm->unit->ir, sizeof(uint32_t) * nlines);
     lines[0] = 0;
     mx_source_scan(src, len, lines);
     return mx_source_of_lines(vm, file, lines, nlines, len);
 }
 
 const mx_source_t *mx_source_of_lines(mx_t *vm, const char *file, const uint32_t *lines, uint32_t nlines, uint32_t len) {
-    mx_source_t *source = mx_arena_alloc(&vm->arenas.ir, sizeof(mx_source_t));
+    mx_source_t *source = mx_arena_alloc(&vm->unit->ir, sizeof(mx_source_t));
     *source = (mx_source_t) {
         .file = file,
         .lines = lines,
@@ -165,13 +165,29 @@ mx_obj_t mx_error_value(mx_t *vm, mx_obj_t payload) {
     return mx_obj_of_error(mx_error_new(vm, payload));
 }
 
-void mx_error_where(mx_str_t *out, const mx_location_range_t *range) {
+_Static_assert(MX_ERROR_WHERE_CAP >= sizeof(mx_error_chunkid_t) + MX_STR_INT_DIGITS + 3, "chunk id, line and separators fit");
+
+mx_error_where_t mx_error_where_of(const mx_location_range_t *range) {
+    mx_error_where_t where = { .len = 0 };
     if (range != NULL && range->source != NULL) {
         mx_error_chunkid_t id = mx_error_chunkid(range->source->file);
-        mx_str_append(out, id.id, (uint32_t)strlen(id.id));
-        mx_str_append_byte(out, ':');
-        mx_str_append_int(out, mx_source_line(range->source, range->start));
-        mx_str_append(out, ": ", 2);
+        uint32_t idlen = (uint32_t)strlen(id.id);
+        char digits[MX_STR_INT_DIGITS];
+        uint32_t at = mx_str_int_digits(digits, mx_source_line(range->source, range->start));
+        uint32_t numlen = MX_STR_INT_DIGITS - at;
+        memcpy(where.text, id.id, idlen);
+        where.text[idlen] = ':';
+        memcpy(where.text + idlen + 1, digits + at, numlen);
+        memcpy(where.text + idlen + 1 + numlen, ": ", 2);
+        where.len = idlen + numlen + 3;
+    }
+    return where;
+}
+
+void mx_error_where(mx_str_t *out, const mx_location_range_t *range) {
+    mx_error_where_t where = mx_error_where_of(range);
+    if (where.len != 0) {
+        mx_str_append(out, where.text, where.len);
     }
 }
 
@@ -194,8 +210,6 @@ void mx_error_locate(mx_t *vm, mx_error_t *err, const mx_location_range_t *range
         } else {
             name = (mx_varname_t) { .name = NULL, .kind = MX_VARHINT_NONE };
         }
-        mx_str_t *msg = mx_str_new_gc(vm);
-        mx_error_where(msg, range);
         const char *space = memchr(raw->buf, ' ', raw->len);
         uint32_t split;
         if (err->is_hint_inline && space != NULL) {
@@ -203,16 +217,60 @@ void mx_error_locate(mx_t *vm, mx_error_t *err, const mx_location_range_t *range
         } else {
             split = raw->len;
         }
-        mx_str_append(msg, raw->buf, split);
-        if (name.kind != MX_VARHINT_NONE) {
-            const char *hint = mx_varhint_names[name.kind];
-            mx_str_append(msg, " (", 2);
-            mx_str_append(msg, hint, (uint32_t)strlen(hint));
-            mx_str_append(msg, " '", 2);
-            mx_str_append(msg, name.name, (uint32_t)strlen(name.name));
-            mx_str_append(msg, "')", 2);
+        mx_error_chunkid_t id;
+        char digits[MX_STR_INT_DIGITS];
+        uint32_t idlen = 0;
+        uint32_t at = MX_STR_INT_DIGITS;
+        if (range != NULL && range->source != NULL) {
+            id = mx_error_chunkid(range->source->file);
+            idlen = (uint32_t)strlen(id.id);
+            at = mx_str_int_digits(digits, mx_source_line(range->source, range->start));
         }
-        mx_str_append(msg, raw->buf + split, raw->len - split);
+        uint32_t numlen = MX_STR_INT_DIGITS - at;
+        const char *hint = mx_varhint_names[name.kind];
+        uint32_t hintlen = 0;
+        uint32_t namelen = 0;
+        if (name.kind != MX_VARHINT_NONE) {
+            hintlen = (uint32_t)strlen(hint);
+            namelen = (uint32_t)strlen(name.name);
+        }
+        uint32_t total = raw->len;
+        if (idlen != 0 || numlen != 0) {
+            total += idlen + numlen + 3;
+        }
+        if (name.kind != MX_VARHINT_NONE) {
+            total += hintlen + namelen + 6;
+        }
+        mx_str_t *msg = mx_str_new_gc_sized(vm, total);
+        char *w = msg->buf;
+        if (idlen != 0 || numlen != 0) {
+            mx_str_copy(w, id.id, idlen);
+            w += idlen;
+            *w = ':';
+            w += 1;
+            mx_str_copy(w, &digits[at], numlen);
+            w += numlen;
+            mx_str_copy(w, ": ", 2);
+            w += 2;
+        }
+        mx_str_copy(w, raw->buf, split);
+        w += split;
+        if (name.kind != MX_VARHINT_NONE) {
+            mx_str_copy(w, " (", 2);
+            w += 2;
+            mx_str_copy(w, hint, hintlen);
+            w += hintlen;
+            mx_str_copy(w, " '", 2);
+            w += 2;
+            mx_str_copy(w, name.name, namelen);
+            w += namelen;
+            mx_str_copy(w, "')", 2);
+            w += 2;
+        }
+        mx_str_copy(w, raw->buf + split, raw->len - split);
+        w += raw->len - split;
+        *w = '\0';
+        msg->len = total;
         mx_gc_write_barrier(vm, err, mx_obj_of_string(msg));
         err->payload_kind = MX_KIND_STRING;
         err->payload = mx_obj_of_string(msg).val;

@@ -119,7 +119,8 @@ static inline mx_obj_t mx_obj_of_thread(mx_thread_t *th) {
 
 mx_thread_t *mx_thread_new(mx_t *vm, mx_obj_t entry_fn);
 bool mx_thread_grow(mx_t *vm, mx_thread_t *th, uint32_t need);
-void mx_thread_finalize(mx_thread_t *th);
+void mx_thread_finalize(mx_t *vm, mx_thread_t *th);
+void mx_thread_pool_free(mx_t *vm);
 mx_obj_upval_t *mx_thread_upval_find(mx_t *vm, mx_thread_t *th, uint32_t at, uint32_t kind_at);
 void mx_thread_close_upvals(mx_t *vm, mx_thread_t *th, uint32_t from);
 void mx_upval_set(mx_t *vm, mx_obj_upval_t *uv, mx_obj_t v);

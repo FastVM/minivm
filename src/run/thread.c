@@ -38,7 +38,13 @@ bool mx_thread_grow(mx_t *vm, mx_thread_t *th, uint32_t need) {
         } else {
             cap = want;
         }
-        th->slots = mx_mem_realloc(th->slots, sizeof(mx_val_t) * cap);
+        if (th->slots == NULL && cap == MX_THREAD_MIN_WORDS && vm->stack_pool.free != NULL) {
+            th->slots = vm->stack_pool.free;
+            vm->stack_pool.free = (mx_val_t *)(uintptr_t)th->slots[0].bits;
+            vm->stack_pool.len -= 1;
+        } else {
+            th->slots = mx_mem_realloc(th->slots, sizeof(mx_val_t) * cap);
+        }
         memset(th->slots + th->cap, 0, sizeof(mx_val_t) * (cap - th->cap));
         mx_gc_note_bytes(vm, sizeof(mx_val_t) * (cap - th->cap));
         th->cap = (uint32_t)cap;
@@ -47,10 +53,16 @@ bool mx_thread_grow(mx_t *vm, mx_thread_t *th, uint32_t need) {
     }
 }
 
-void mx_thread_finalize(mx_thread_t *th) {
+void mx_thread_finalize(mx_t *vm, mx_thread_t *th) {
     mx_mem_free(th->api);
     th->api = NULL;
-    mx_mem_free(th->slots);
+    if (th->cap == MX_THREAD_MIN_WORDS && vm->stack_pool.len < MX_STACK_POOL_MAX) {
+        th->slots[0].bits = (uint64_t)(uintptr_t)vm->stack_pool.free;
+        vm->stack_pool.free = th->slots;
+        vm->stack_pool.len += 1;
+    } else {
+        mx_mem_free(th->slots);
+    }
     th->slots = NULL;
     th->cap = 0;
     th->top = 0;
@@ -89,6 +101,16 @@ void mx_thread_close_upvals(mx_t *vm, mx_thread_t *th, uint32_t from) {
         uv->thread = NULL;
         uv->next = NULL;
     }
+}
+
+void mx_thread_pool_free(mx_t *vm) {
+    mx_val_t *stack = vm->stack_pool.free;
+    while (stack != NULL) {
+        mx_val_t *next = (mx_val_t *)(uintptr_t)stack[0].bits;
+        mx_mem_free(stack);
+        stack = next;
+    }
+    vm->stack_pool = (mx_stack_pool_t) {};
 }
 
 void mx_upval_set(mx_t *vm, mx_obj_upval_t *uv, mx_obj_t v) {

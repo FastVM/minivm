@@ -97,6 +97,7 @@ struct mx_pattern_item_t {
     uint8_t b;
     mx_pattern_op_t op;
     mx_pattern_rep_t rep;
+    bool is_possessive: 1;
 };
 
 struct mx_pattern_prog_t {
@@ -106,6 +107,7 @@ struct mx_pattern_prog_t {
     int32_t first_byte;
     int32_t lead;
     mx_pattern_item_t inline_items[MX_PATTERN_ITEMS_INLINE];
+    bool has_backref: 1;
 };
 
 struct mx_pattern_cached_t {
@@ -118,6 +120,7 @@ struct mx_pattern_cached_t {
 struct mx_pattern_cache_t {
     uint64_t sets[26][4];
     uint32_t ready;
+    uint32_t next;
     mx_pattern_cached_t progs[MX_PATTERN_CACHE_WAYS];
 };
 
@@ -209,7 +212,10 @@ static inline bool mx_pattern_class_test(int32_t lower, int32_t c) {
     }
 }
 
-bool mx_pattern_set_has(const uint64_t *set, uint8_t c);
+static inline bool mx_pattern_set_has(const uint64_t *set, uint8_t c) {
+    return ((set[c >> 6] >> (c & 63)) & 1) != 0;
+}
+
 void mx_pattern_set_add(uint64_t *set, uint8_t c);
 void mx_pattern_set_escape(mx_pattern_cache_t *cache, uint64_t *set, uint8_t cl);
 mx_pattern_set_end_t mx_pattern_set_parse(mx_pattern_cache_t *cache, uint64_t *set, const char *pat, size_t plen, size_t at);
@@ -217,14 +223,18 @@ mx_pattern_item_t *mx_pattern_emit(mx_pattern_prog_t *prog, mx_pattern_op_t op);
 void mx_pattern_push(mx_pattern_prog_t *prog, mx_pattern_item_t item);
 void mx_pattern_emit_fail(mx_pattern_prog_t *prog, const char *error, uint8_t arg);
 mx_pattern_rep_t mx_pattern_rep_of(char c);
+bool mx_pattern_sets_meet(const uint64_t *a, const uint64_t *b);
+bool mx_pattern_is_possessive(const mx_pattern_prog_t *prog, uint32_t at);
 void mx_pattern_compile(mx_pattern_cache_t *cache, mx_pattern_prog_t *prog, const char *pat, size_t plen);
 const mx_pattern_prog_t *mx_pattern_prog(mx_pattern_cache_t *cache, mx_pattern_prog_t *own, const char *pat, size_t plen);
+void mx_pattern_cache_reset(mx_pattern_cache_t *cache);
 const mx_pattern_prog_t *mx_pattern_prog_hold(mx_pattern_cache_t *cache, mx_pattern_prog_t *own, const char *pat, size_t plen);
 void mx_pattern_prog_release(mx_pattern_cache_t *cache, const mx_pattern_prog_t *prog);
 mx_pattern_cached_t *mx_pattern_cached_of(mx_pattern_cache_t *cache, const mx_pattern_prog_t *prog);
 void mx_pattern_prog_free(mx_pattern_prog_t *prog);
 uint32_t mx_pattern_save(mx_pattern_run_t *r, uint32_t nundo, uint32_t idx);
 int64_t mx_pattern_exec(mx_pattern_run_t *r, size_t start);
+bool mx_pattern_can_skip_run(const mx_pattern_prog_t *prog, bool anchored);
 mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_pattern_prog_t *prog, const char *src, size_t src_len, size_t init, bool anchored);
 mx_pattern_result_t mx_pattern_match_from(mx_pattern_cache_t *cache, mx_pattern_captures_t *scratch, const char *src, size_t src_len, const char *pat, size_t pat_len, size_t init, bool anchored);
 mx_pattern_result_t mx_pattern_match_unanchored(mx_pattern_cache_t *cache, mx_pattern_captures_t *scratch, const char *src, size_t src_len, const char *pat, size_t pat_len, size_t init);

@@ -65,6 +65,18 @@ enum {
     MX_HOP_POW_F64_RI,
     MX_HOP_POW_F64_IR,
     MX_HOP_TO_F64,
+    MX_HOP_TO_F64_ADD_F64_RR,
+    MX_HOP_TO_F64_ADD_F64_RI,
+    MX_HOP_TO_F64_ADD_F64_IR,
+    MX_HOP_TO_F64_SUB_F64_RR,
+    MX_HOP_TO_F64_SUB_F64_RI,
+    MX_HOP_TO_F64_SUB_F64_IR,
+    MX_HOP_TO_F64_MUL_F64_RR,
+    MX_HOP_TO_F64_MUL_F64_RI,
+    MX_HOP_TO_F64_MUL_F64_IR,
+    MX_HOP_TO_F64_DIV_F64_RR,
+    MX_HOP_TO_F64_DIV_F64_RI,
+    MX_HOP_TO_F64_DIV_F64_IR,
     MX_HOP_DIV_INT_INT,
     MX_HOP_POW_INT_INT,
     MX_HOP_NEG_I64,
@@ -128,6 +140,7 @@ enum {
     MX_HOP_ADD_I64_RI_BR_LE_RI,
     MX_HOP_ADD_I64_RI_BR_EQ_RR,
     MX_HOP_ADD_I64_RI_BR_EQ_RI,
+    MX_HOP_ADD_I64_RI_GOTO,
     MX_HOP_TABLE_GET,
     MX_HOP_TABLE_GET_SK,
     MX_HOP_TABLE_GET_IR,
@@ -140,6 +153,11 @@ enum {
     MX_HOP_CALL_LUA,
     MX_HOP_CALL,
     MX_HOP_CALL_FAST,
+    MX_HOP_CALL_NEXT,
+    MX_HOP_CALL_INEXT,
+    MX_HOP_CALL_YIELD,
+    MX_HOP_CALL_RESUME,
+    MX_HOP_CALL_TYPE,
     MX_HOP_CALL_META,
     MX_HOP_TAILCALL_LUA,
     MX_HOP_RETURN0,
@@ -148,6 +166,8 @@ enum {
     MX_HOP_ENTRY,
     MX_HOP_COUNT,
 };
+
+_Static_assert(MX_HOP_COUNT <= MX_STATS_HOPS, "jit exit stats are indexed by hop");
 
 typedef struct mx_code_t mx_code_t;
 typedef struct mx_code_arg_t mx_code_arg_t;
@@ -563,6 +583,10 @@ static inline mx_code_entry_t *mx_code_entry(uint8_t *code) {
 
 static inline mx_code_way_t *mx_code_call_ways(mx_code_call_t *op) {
     return (mx_code_way_t *)(void *)(op->args + op->n);
+}
+
+static inline mx_code_way_t *mx_code_meta_ways(mx_code_meta_op_t *op) {
+    return (mx_code_way_t *)(void *)(op->args + op->nargs);
 }
 
 #endif

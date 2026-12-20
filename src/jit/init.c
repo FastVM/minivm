@@ -16,7 +16,7 @@ mx_jit_bit_t mx_jit_probe_hooked(mx_t *vm) {
     const uint8_t *bytes = (const uint8_t *)vm;
     bool was = vm->is_hooked;
     mx_jit_bit_t bit = {};
-    for (size_t i = 0; i < sizeof(mx_t); i++) {
+    for (size_t i = offsetof(mx_t, interrupt); i < sizeof(mx_t); i++) {
         vm->is_hooked = false;
         uint8_t off = bytes[i];
         vm->is_hooked = true;
@@ -62,7 +62,7 @@ mx_jit_fpu_t mx_jit_fpu(void) {
     }
 }
 
-static uint32_t mx_jit_hop_home(uintptr_t word) {
+uint32_t mx_jit_hop_home(uintptr_t word) {
     return (uint32_t)((word >> 4) * MX_VM_HASH_MULT >> 40) & 511;
 }
 
@@ -75,7 +75,17 @@ void mx_jit_hop_map(mx_t *vm) {
             at = (at + 1) & 511;
         }
         jit->hop_keys[at] = word;
-        jit->hop_vals[at] = (uint8_t)hop;
+        if (hop >= MX_HOP_ADD_I64_RI_BR_LT_RR && hop <= MX_HOP_ADD_I64_RI_GOTO) {
+            jit->hop_vals[at] = MX_HOP_ADD_I64_RI;
+        } else if (hop >= MX_HOP_TO_F64_ADD_F64_RR && hop <= MX_HOP_TO_F64_DIV_F64_IR) {
+            jit->hop_vals[at] = MX_HOP_TO_F64;
+        } else if (hop == MX_HOP_CALL_NEXT || hop == MX_HOP_CALL_INEXT || hop == MX_HOP_CALL_TYPE) {
+            jit->hop_vals[at] = MX_HOP_CALL_FAST;
+        } else if (hop == MX_HOP_CALL_YIELD || hop == MX_HOP_CALL_RESUME) {
+            jit->hop_vals[at] = MX_HOP_CALL;
+        } else {
+            jit->hop_vals[at] = (uint8_t)hop;
+        }
     }
 }
 
@@ -131,9 +141,75 @@ void mx_jit_free(mx_t *vm) {
     if (vm->jit.mem != NULL) {
         mx_mem_free(vm->jit.labels);
         mx_mem_free(vm->jit.pend);
+        mx_mem_free(vm->jit.refs.ptr);
+        mx_mem_free(vm->jit.chunks);
         munmap(vm->jit.mem, MX_JIT_REGION_BYTES);
     }
 #else
     (void)vm;
 #endif
+}
+
+void mx_jit_chunk_enter(mx_jit_t *jit, uint32_t at) {
+    jit->cur = at;
+    jit->hot = jit->hot_base + at * MX_JIT_CHUNK_BYTES;
+    jit->cold = jit->cold_base + at * MX_JIT_CHUNK_BYTES;
+    jit->hot_end = jit->hot + MX_JIT_CHUNK_BYTES;
+    jit->cold_end = jit->cold + MX_JIT_CHUNK_BYTES;
+}
+
+bool mx_jit_room(mx_t *vm) {
+    mx_jit_t *jit = &vm->jit;
+    if (jit->hot + MX_JIT_MARGIN <= jit->hot_end && jit->cold + MX_JIT_MARGIN <= jit->cold_end) {
+        return true;
+    } else if (jit->free != MX_JIT_CHUNK_NONE) {
+        uint32_t at = jit->free;
+        jit->free = jit->chunks[at].next;
+        mx_jit_chunk_enter(jit, at);
+        return true;
+    } else if (jit->nfresh < jit->nchunks) {
+        mx_jit_chunk_enter(jit, jit->nfresh);
+        jit->nfresh += 1;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+void mx_jit_chunk_own(mx_t *vm, mx_unit_t *unit) {
+    mx_unit_chunks_t *list = &unit->jit_chunks;
+    if (list->len == 0 || list->ptr[list->len - 1] != vm->jit.cur) {
+        if (list->len == list->cap) {
+            list->cap = list->cap * 2 + 4;
+            list->ptr = mx_mem_realloc(list->ptr, sizeof(uint32_t) * list->cap);
+        }
+        list->ptr[list->len] = vm->jit.cur;
+        list->len += 1;
+        vm->jit.chunks[vm->jit.cur].owners += 1;
+    }
+}
+
+void mx_jit_chunk_drop(mx_jit_t *jit, uint32_t at) {
+    uint8_t *hot = jit->hot_base + at * MX_JIT_CHUNK_BYTES;
+    uint8_t *cold = jit->cold_base + at * MX_JIT_CHUNK_BYTES;
+    if (at == jit->cur) {
+        jit->hot = hot;
+        jit->cold = cold;
+    } else {
+        madvise(hot, MX_JIT_CHUNK_BYTES, MADV_DONTNEED);
+        madvise(cold, MX_JIT_CHUNK_BYTES, MADV_DONTNEED);
+        jit->chunks[at].next = jit->free;
+        jit->free = at;
+    }
+}
+
+void mx_jit_release(mx_t *vm, mx_unit_t *unit) {
+    for (size_t i = 0; i < unit->jit_chunks.len; i++) {
+        uint32_t at = unit->jit_chunks.ptr[i];
+        vm->jit.chunks[at].owners -= 1;
+        if (vm->jit.chunks[at].owners == 0) {
+            mx_jit_chunk_drop(&vm->jit, at);
+        }
+    }
+    unit->jit_chunks.len = 0;
 }

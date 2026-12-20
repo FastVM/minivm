@@ -45,6 +45,28 @@ end)
 coroutine.resume(closer)
 assert(coroutine.close(closer) and _G.closed_by_close)
 
+local closed = {}
+local function closing(tag)
+    return setmetatable({}, {__close = function(_, e) closed[#closed + 1] = tag .. ":" .. tostring(e) end})
+end
+local parked = coroutine.create(function() local a <close> = closing("parked") coroutine.yield() end)
+coroutine.resume(parked)
+local broken = coroutine.create(function() local b <close> = closing("broken") error("boom", 0) end)
+coroutine.resume(broken)
+local lost = coroutine.create(function() local c <close> = closing("lost") coroutine.yield() end)
+coroutine.resume(lost)
+lost = nil
+collectgarbage()
+collectgarbage()
+assert(coroutine.close(parked) and select(2, coroutine.close(broken)) == "boom")
+assert(#closed == 2 and closed[1] == "parked:nil" and closed[2] == "broken:boom")
+local before = collectgarbage("count")
+for _ = 1, 2000 do
+    coroutine.resume(coroutine.create(function() local d <close> = closing("dropped") error("e") end))
+end
+collectgarbage()
+assert(collectgarbage("count") < before + 100)
+
 local total = 0
 local pinger = coroutine.wrap(function()
     for i = 1, 1000 do

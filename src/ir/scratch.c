@@ -4,29 +4,30 @@
 
 void mx_scratch_init(mx_t *vm) {
     vm->scratch = mx_mem_calloc(sizeof(mx_scratch_t));
+    vm->scratch->temp = mx_arena_new(false, MX_ARENA_CHUNK_BYTES);
 }
 
 void mx_scratch_free(mx_t *vm) {
+    mx_arena_free(&vm->scratch->temp);
     mx_mem_free(vm->scratch);
     vm->scratch = NULL;
 }
 
 void mx_scratch_push(mx_t *vm, mx_arena_t *arena) {
-    const char **slots = mx_arena_alloc(arena, sizeof(const char *) * 1024);
-    for (uint32_t i = 0; i < 1024; i++) {
-        slots[i] = NULL;
-    }
+    const char **slots = mx_arena_alloc(arena, sizeof(const char *) * MX_SCRATCH_INTERN_FIRST);
+    memset(slots, 0, sizeof(const char *) * MX_SCRATCH_INTERN_FIRST);
     vm->scratch->arena = arena;
     vm->scratch->intern = (mx_scratch_intern_t) {
         .slots = slots,
-        .hashes = mx_arena_alloc(arena, sizeof(uint32_t) * 1024),
-        .cap = 1024,
+        .hashes = mx_arena_alloc(arena, sizeof(uint32_t) * MX_SCRATCH_INTERN_FIRST),
+        .cap = MX_SCRATCH_INTERN_FIRST,
     };
 }
 
 void mx_scratch_pop(mx_t *vm) {
-    mx_arena_free(&vm->scratch->temp);
-    *vm->scratch = (mx_scratch_t) {};
+    mx_arena_reset(&vm->scratch->temp);
+    vm->scratch->arena = NULL;
+    vm->scratch->intern = (mx_scratch_intern_t) {};
 }
 
 const char *mx_scratch_intern_range(mx_t *vm, const char *str, size_t len) {
@@ -78,6 +79,18 @@ const char *mx_scratch_intern(mx_t *vm, const char *str) {
 
 void *mx_scratch_alloc(mx_t *vm, size_t size) {
     return mx_arena_alloc(&vm->scratch->temp, size);
+}
+
+void *mx_scratch_take(mx_t *vm, size_t size) {
+    return mx_arena_alloc(vm->scratch->arena, size);
+}
+
+void *mx_scratch_resize(mx_t *vm, const void *ptr, size_t size, size_t grown) {
+    void *out = mx_arena_alloc(vm->scratch->arena, grown);
+    if (size != 0) {
+        memcpy(out, ptr, size);
+    }
+    return out;
 }
 
 mx_arena_mark_t mx_scratch_mark(mx_t *vm) {

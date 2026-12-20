@@ -3,13 +3,18 @@
 #include "string.h"
 #include "../vm/gc.h"
 
-mx_obj_closure_t *mx_obj_closure_new(mx_t *vm, mx_ir_block_t *block, uint32_t len) {
+mx_obj_closure_t *mx_obj_closure_alloc(mx_t *vm, mx_ir_block_t *block, uint32_t len) {
     mx_obj_closure_t *closure = mx_gc_alloc(vm, sizeof(mx_obj_closure_t) + sizeof(mx_obj_upval_t *) * len);
     *closure = (mx_obj_closure_t) {
         .head = (mx_obj_head_t) { .kind = MX_KIND_CLOSURE },
         .len = len,
         .block = block,
     };
+    return closure;
+}
+
+mx_obj_closure_t *mx_obj_closure_new(mx_t *vm, mx_ir_block_t *block, uint32_t len) {
+    mx_obj_closure_t *closure = mx_obj_closure_alloc(vm, block, len);
     for (uint32_t i = 0; i < len; i++) {
         closure->upvals[i] = NULL;
     }

@@ -1,10 +1,6 @@
 
 #include "pattern.h"
 
-bool mx_pattern_set_has(const uint64_t *set, uint8_t c) {
-    return ((set[c >> 6] >> (c & 63)) & 1) != 0;
-}
-
 void mx_pattern_set_add(uint64_t *set, uint8_t c) {
     set[c >> 6] |= UINT64_C(1) << (c & 63);
 }
@@ -113,6 +109,25 @@ mx_pattern_rep_t mx_pattern_rep_of(char c) {
         default: {
             return MX_PATTERN_REP_ONE;
         }
+    }
+}
+
+bool mx_pattern_sets_meet(const uint64_t *a, const uint64_t *b) {
+    return ((a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3])) != 0;
+}
+
+bool mx_pattern_is_possessive(const mx_pattern_prog_t *prog, uint32_t at) {
+    uint32_t next = at + 1;
+    while (next < prog->len && (prog->items[next].op == MX_PATTERN_OP_OPEN || prog->items[next].op == MX_PATTERN_OP_CLOSE || prog->items[next].op == MX_PATTERN_OP_POSITION)) {
+        next += 1;
+    }
+    if (next >= prog->len) {
+        return false;
+    } else if (prog->items[next].op == MX_PATTERN_OP_END) {
+        return true;
+    } else {
+        const mx_pattern_item_t *item = &prog->items[next];
+        return item->op == MX_PATTERN_OP_ONE && (item->rep == MX_PATTERN_REP_ONE || item->rep == MX_PATTERN_REP_PLUS) && !mx_pattern_sets_meet(prog->items[at].set, item->set);
     }
 }
 
@@ -240,6 +255,15 @@ void mx_pattern_compile(mx_pattern_cache_t *cache, mx_pattern_prog_t *prog, cons
     if (!is_failed) {
         mx_pattern_emit(prog, MX_PATTERN_OP_DONE);
     }
+    prog->has_backref = false;
+    for (uint32_t i = 0; i < prog->len; i++) {
+        mx_pattern_item_t *item = &prog->items[i];
+        if (item->op == MX_PATTERN_OP_ONE && (item->rep == MX_PATTERN_REP_STAR || item->rep == MX_PATTERN_REP_PLUS)) {
+            item->is_possessive = mx_pattern_is_possessive(prog, i);
+        } else if (item->op == MX_PATTERN_OP_BACKREF) {
+            prog->has_backref = true;
+        }
+    }
     uint32_t lead = 0;
     while (lead < prog->len && (prog->items[lead].op == MX_PATTERN_OP_OPEN || prog->items[lead].op == MX_PATTERN_OP_POSITION)) {
         lead += 1;
@@ -256,28 +280,35 @@ const mx_pattern_prog_t *mx_pattern_prog(mx_pattern_cache_t *cache, mx_pattern_p
         mx_pattern_compile(cache, own, pat, plen);
         return own;
     }
-    uint32_t at = (uint32_t)mx_vm_hash_slot((uintptr_t)pat ^ plen, MX_PATTERN_CACHE_WAYS);
-    mx_pattern_cached_t **pair = (mx_pattern_cached_t *[2]) {&cache->progs[at], &cache->progs[at ^ 1]};
-    for (uint32_t i = 0; i < 2; i++) {
-        mx_pattern_cached_t *e = pair[i];
-        if (e->prog.items != NULL && e->len == plen && memcmp(e->pat, pat, plen) == 0) {
+    for (uint32_t i = 0; i < MX_PATTERN_CACHE_WAYS; i++) {
+        mx_pattern_cached_t *e = &cache->progs[i];
+        if (e->len == plen && e->prog.items != NULL && memcmp(e->pat, pat, plen) == 0) {
             return &e->prog;
         }
     }
-    mx_pattern_cached_t *e;
-    if (pair[0]->busy != 0) {
-        e = pair[1];
-    } else {
-        e = pair[0];
+    mx_pattern_cached_t *e = NULL;
+    for (uint32_t i = 0; i < MX_PATTERN_CACHE_WAYS && e == NULL; i++) {
+        mx_pattern_cached_t *c = &cache->progs[(cache->next + i) % MX_PATTERN_CACHE_WAYS];
+        if (c->busy == 0) {
+            e = c;
+        }
     }
-    if (e->busy != 0) {
+    if (e == NULL) {
         mx_pattern_compile(cache, own, pat, plen);
         return own;
     }
+    cache->next = (uint32_t)(e - cache->progs + 1) % MX_PATTERN_CACHE_WAYS;
     memcpy(e->pat, pat, plen);
     e->len = plen;
     mx_pattern_compile(cache, &e->prog, pat, plen);
     return &e->prog;
+}
+
+void mx_pattern_cache_reset(mx_pattern_cache_t *cache) {
+    cache->ready = 0;
+    for (uint32_t i = 0; i < MX_PATTERN_CACHE_WAYS; i++) {
+        cache->progs[i].len = SIZE_MAX;
+    }
 }
 
 const mx_pattern_prog_t *mx_pattern_prog_hold(mx_pattern_cache_t *cache, mx_pattern_prog_t *own, const char *pat, size_t plen) {
@@ -352,7 +383,7 @@ int64_t mx_pattern_exec(mx_pattern_run_t *r, size_t start) {
                             s += 1;
                         }
                         ok = s >= lo;
-                        if (s > lo) {
+                        if (s > lo && !item->is_possessive) {
                             r->choices[nchoice] = (mx_pattern_choice_t) {
                                 .item = i,
                                 .lo = (uint32_t)lo,
@@ -501,6 +532,15 @@ int64_t mx_pattern_exec(mx_pattern_run_t *r, size_t start) {
     }
 }
 
+bool mx_pattern_can_skip_run(const mx_pattern_prog_t *prog, bool anchored) {
+    if (anchored || prog->lead < 0 || prog->has_backref) {
+        return false;
+    } else {
+        const mx_pattern_item_t *lead = &prog->items[prog->lead];
+        return lead->rep == MX_PATTERN_REP_PLUS && lead->is_possessive;
+    }
+}
+
 mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_pattern_prog_t *prog, const char *src, size_t src_len, size_t init, bool anchored) {
     mx_pattern_choice_t choices_buf[MX_PATTERN_ITEMS_INLINE];
     mx_pattern_undo_t undos_buf[MX_PATTERN_ITEMS_INLINE];
@@ -569,6 +609,11 @@ mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_p
                 },
             };
             is_searching = false;
+        } else if (mx_pattern_can_skip_run(prog, anchored) && s < src_len && mx_pattern_set_has(first_set, (uint8_t)src[s])) {
+            while (s < src_len && mx_pattern_set_has(first_set, (uint8_t)src[s])) {
+                s += 1;
+            }
+            is_searching = s < src_len;
         } else {
             is_searching = !anchored && s < src_len;
             s += 1;

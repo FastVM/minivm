@@ -88,13 +88,12 @@ void mx_std_debug_activelines(mx_std_state_t *ls, mx_ir_block_t *head) {
         for (mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur); step.is_valid; step = mx_ir_block_next(block, block->code_len, &cur)) {
             if (step.instr.op != MX_IR_INSTR_OPCODE_KEEP && step.instr.op != MX_IR_INSTR_OPCODE_VARARGS) {
                 mx_std_pushboolean(ls, true);
-                mx_std_rawseti(ls, -2, mx_source_line(block->func->source, step.instr.range.start));
+                mx_std_rawseti(ls, -2, mx_source_line(block->func->source, mx_ir_block_range(block, step.at).start));
             }
         }
         if (block->branch_op != MX_IR_BRANCH_OPCODE_FALL && block->branch_op != MX_IR_BRANCH_OPCODE_JUMP) {
-            mx_ir_branch_t br = mx_ir_block_branch(block);
             mx_std_pushboolean(ls, true);
-            mx_std_rawseti(ls, -2, mx_source_line(block->func->source, br.range.start));
+            mx_std_rawseti(ls, -2, mx_source_line(block->func->source, mx_ir_block_range(block, block->code_len).start));
         }
         for (uint32_t t = 0; t < 2; t++) {
             mx_ir_block_t *target = block->branch_targets[t];

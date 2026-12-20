@@ -396,6 +396,42 @@ for i = 1, 3000 do
 end
 assert(callsum == expect)
 
+local Vm = {}
+Vm.__index = Vm
+local function vm_new(v)
+    return setmetatable({v = v}, Vm)
+end
+Vm.__add = function(a, b) return vm_new(a.v + b.v) end
+Vm.__lt = function(a, b) return a.v < b.v end
+Vm.__le = function(a, b) if a.v <= b.v then return 1 end return nil end
+Vm.__eq = function(a, b) return a.v == b.v end
+Vm.__len = function(a) return a.v * 2 end
+Vm.__unm = function(a) return vm_new(-a.v) end
+local vx, vy = vm_new(1), vm_new(2)
+local vlazy = setmetatable({}, {__index = function(_, k) return k * 2 end})
+local vsum = 0
+for i = 1, 3000 do
+    vsum = vsum + vlazy[i % 5]
+    local vz = vx + vy
+    if vx < vy then vsum = vsum + 1 end
+    if vy <= vx then vsum = vsum + 100 end
+    if vx <= vy then vsum = vsum + 2 end
+    if vx == vm_new(1) then vsum = vsum + 3 end
+    if i == 2000 then vx = vm_new(5) end
+    vsum = vsum + #vz + (-vz).v
+end
+assert(vsum == 2000 * 9 + 1000 * 107 + 12000)
+
+local coerced = 0
+local coerced_errs = 0
+for i = 1, 3000 do
+    coerced = coerced + ("10" + i) - i + ("0x10" * 2) + ("1.5" + i) % 1
+    if not pcall(function() return "7" // (i % 2) end) then
+        coerced_errs = coerced_errs + 1
+    end
+end
+assert(coerced == 3000 * (10 + 32 + 0.5) and math.type("10" + 1) == "integer" and coerced_errs == 1500)
+
 local nan = 0.0 / 0.0
 local nanhits = 0
 for i = 1, 3000 do
@@ -779,5 +815,326 @@ assert(churn_n == 1666 and churn_sum == 4165833)
 for i = 1, 5000 do
     assert((churn["c" .. i] ~= nil) == (i % 3 == 0))
 end
+
+local function pick_sum(...)
+    local s = 0
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        if v == nil then
+            s = s + 1000
+        else
+            s = s + v
+        end
+    end
+    return s, select("#", 0, ...)
+end
+local picked = 0
+local counted = 0
+for i = 1, 4000 do
+    local s, c
+    if i <= 2000 then
+        s, c = pick_sum(i, 2, 3)
+    elseif i <= 3000 then
+        s, c = pick_sum(0.5, i, nil)
+    else
+        s, c = pick_sum()
+    end
+    picked = picked + s
+    counted = counted + c
+end
+assert(picked == 2000 * 5 + 2001000 + 1000 * 1000.5 + 2500500 and counted == 2000 * 4 + 1000 * 4 + 1000)
+assert(not pcall(function(...) return select(0, ...) end, 1))
+local function second_of(...)
+    local v = select(2, ...)
+    return v
+end
+local seconds = 0
+for i = 1, 3000 do
+    local v
+    if i <= 1000 then
+        v = second_of(i, i)
+    elseif i <= 2000 then
+        v = second_of(i, 0.5)
+    else
+        v = second_of(i)
+    end
+    if v ~= nil then
+        seconds = seconds + v
+    end
+end
+assert(seconds == 500500 + 500)
+local function mix_sum(...)
+    local s = 0
+    for i = 1, select("#", ...) do
+        local v = select(i, ...)
+        local t = math.type(v)
+        if t == "integer" then
+            s = s + v
+        elseif t == "float" then
+            s = s + v * 4
+        elseif type(v) == "string" then
+            s = s + #v * 100
+        elseif v == true then
+            s = s + 10000
+        end
+    end
+    return s
+end
+local mixed_sum = 0
+for i = 1, 4000 do
+    if i <= 2500 then
+        mixed_sum = mixed_sum + mix_sum(i, "ab", 0.25, "c")
+    else
+        mixed_sum = mixed_sum + mix_sum(true, i, 0.5, "xyz")
+    end
+end
+assert(mixed_sum == 3126250 + 2500 * 301 + 1500 * 10302 + 4875750)
+
+local sparse_t = {}
+for i = 1, 200 do
+    sparse_t[i * 1000] = i
+end
+collectgarbage()
+for _ = 1, 30 do
+    for i = 1, 200 do
+        sparse_t[i * 1000] = sparse_t[i * 1000] + 1
+    end
+end
+local sparse_sum = 0
+for i = 1, 200 do
+    sparse_sum = sparse_sum + sparse_t[i * 1000]
+end
+assert(sparse_sum == 20100 + 200 * 30)
+for i = 1, 200 do
+    sparse_t[i * 1000] = "s" .. i
+end
+collectgarbage()
+collectgarbage()
+for i = 1, 200 do
+    assert(sparse_t[i * 1000] == "s" .. i)
+end
+sparse_t[5000] = nil
+for i = 1, 200 do
+    sparse_t[i * 1000] = i
+end
+assert(sparse_t[5000] == 5 and sparse_t[200000] == 200)
+
+local MetaA = {}
+local MetaB = {}
+local function ma_new(v)
+    return setmetatable({v = v}, MetaA)
+end
+local function mb_new(v)
+    return setmetatable({v = v}, MetaB)
+end
+MetaA.__add = function(a, b) return ma_new(a.v + b) end
+MetaA.__sub = function(a, b) return a.v - b end
+MetaB.__add = function(a, b) return mb_new(a.v * b) end
+MetaB.__sub = function(a, b) return "s" .. b end
+local function meta_run(n)
+    local x = ma_new(0)
+    local total = 0
+    for i = 1, n do
+        if i == 1500 then
+            MetaA.__add = function(a, b) return ma_new(a.v + 2 * b) end
+        elseif i == 2000 then
+            collectgarbage()
+        elseif i == 2500 then
+            x = mb_new(1)
+        end
+        x = x + 1
+        local d = x - 1
+        if type(d) == "number" then
+            total = total + d
+        else
+            total = total + #d
+        end
+    end
+    return x.v, total
+end
+local MetaR = {}
+MetaR.__sub = function(a, b) return a.v - b end
+local function rep_same(n)
+    local t = setmetatable({v = 0}, MetaR)
+    local s = 0
+    for i = 1, n do
+        t.v = i
+        s = s + (t - 1)
+    end
+    return s
+end
+local function rep_fresh(n)
+    local s = 0
+    for i = 1, n do
+        local t = setmetatable({v = i}, MetaR)
+        s = s + (t - 1)
+    end
+    return s
+end
+local function rep_call(n)
+    local c = setmetatable({v = 0}, {__call = function(self, b) return self.v - b end})
+    local s = 0
+    for i = 1, n do
+        c.v = i
+        s = s + c(1)
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(rep_same(100) == 4950 and rep_fresh(100) == 4950 and rep_call(100) == 4950)
+end
+local mv, mt_total = meta_run(4000)
+local ref_v, ref_total, ref_step = 0, 0, 1
+for i = 1, 4000 do
+    if i == 1500 then
+        ref_step = 2
+    end
+    if i >= 2500 then
+        ref_total = ref_total + 2
+    else
+        ref_v = ref_v + ref_step
+        ref_total = ref_total + ref_v - 1
+    end
+end
+assert(mv == 1 and mt_total == ref_total)
+
+local MetaC = {}
+MetaC.__add = function(a, b)
+    if b == 777 then
+        error("boom")
+    end
+    return a.v + b
+end
+local function meta_err(n)
+    local c = setmetatable({v = 1}, MetaC)
+    local s = 0
+    for i = 1, n do
+        s = s + (c + i)
+    end
+    return s
+end
+assert(meta_err(700) == 700 + 245350)
+local err_line = ":" .. (debug.getinfo(MetaC.__add, "S").linedefined + 2) .. ": boom"
+for _ = 1, 3 do
+    local okm, msgm = pcall(meta_err, 1000)
+    assert(not okm and string.find(msgm, err_line, 1, true), msgm)
+end
+
+local function cell_run(n)
+    local count = 0
+    local scale = 1
+    local function bump(x)
+        count = count + x
+        return count
+    end
+    local function rescale(x)
+        local function inner()
+            scale = scale + 1
+        end
+        inner()
+        return x * scale
+    end
+    local seen = 0
+    for i = 1, n do
+        local c = bump(i)
+        seen = seen + c - count
+        local r = rescale(i)
+        seen = seen + r - i * scale
+        if i % 500 == 0 then
+            count = count - 1
+        end
+    end
+    return count, scale, seen
+end
+for _ = 1, 3 do
+    local cnt, sc, sn = cell_run(3000)
+    assert(cnt == 4501500 - 6 and sc == 3001 and sn == 0)
+end
+local function cell_kind(n)
+    local v = 0
+    local function poke(i)
+        if i == n // 2 then
+            v = v + 0.5
+        else
+            v = v + 1
+        end
+        return i
+    end
+    local s = 0
+    for i = 1, n do
+        v = v + 1
+        s = s + poke(i)
+        s = s + v
+    end
+    return v, s
+end
+for _ = 1, 3 do
+    local v, s = cell_kind(3000)
+    assert(v == 5999.5 and s == 13503749.5)
+end
+local function cell_read(n)
+    local v = 0
+    local function peek(i)
+        return i + v
+    end
+    local s = 0
+    for i = 1, n do
+        v = v + 1
+        s = s + peek(i)
+    end
+    return v, s
+end
+for _ = 1, 3 do
+    local v, s = cell_read(3000)
+    assert(v == 3000 and s == 9003000)
+end
+
+local function sparse_clear(n)
+    local t = {}
+    for i = 1, 64 do
+        t[i * 1000] = i
+    end
+    local removed = 0
+    for i = 1, n do
+        local k = (i % 64 + 1) * 1000
+        if t[k] ~= nil then
+            removed = removed + 1
+        end
+        t[k] = nil
+        if i % 3 == 0 then
+            t[k] = i
+        end
+    end
+    local count, sum = 0, 0
+    for k, v in pairs(t) do
+        count = count + 1
+        sum = sum + k + v
+    end
+    return removed, count, sum, t[2000], #t
+end
+for _ = 1, 3 do
+    local removed, count, sum, at, len = sparse_clear(3000)
+    assert(removed == 1042 and count == 22 and sum == 818307 and at == nil and len == 0)
+end
+
+local MetaY = {}
+MetaY.__add = function(a, b)
+    coroutine.yield(b)
+    return a.v + b
+end
+local yielder = coroutine.wrap(function(n)
+    local y = setmetatable({v = 10}, MetaY)
+    local s = 0
+    for i = 1, n do
+        s = s + (y + i)
+    end
+    return "sum", s
+end)
+local yielded = 0
+for i = 1, 3000 do
+    yielded = yielded + yielder(3000)
+end
+local tag, ysum = yielder()
+assert(yielded == 4501500 and tag == "sum" and ysum == 30000 + 4501500)
 
 print("ok")

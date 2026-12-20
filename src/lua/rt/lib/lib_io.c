@@ -70,6 +70,7 @@ void mx_std_io_new_handle(mx_std_state_t *ls, FILE *fp, bool is_pipe) {
     t->is_plain = false;
     t->hidden = (uint64_t)(uintptr_t)fp | (uint64_t)is_pipe;
     t->meta = mx_obj_get_table(lua->file_meta);
+    mx_gc_note_finalizer(ls->vm, t);
     mx_std_push(ls, mx_obj_of_table(t));
 }
 
@@ -437,7 +438,9 @@ int32_t mx_std_file_seek(mx_std_state_t *ls) {
     }
     int32_t op = mx_std_checkoption(ls, 2, "cur", modenames);
     int64_t offset = mx_std_optinteger(ls, 3, 0);
-    if (fseek(fp, (long)offset, mode[op]) != 0) {
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else if (fseek(fp, (long)offset, mode[op]) != 0) {
         return mx_std_io_fileresult(ls, false, NULL);
     } else {
         mx_std_pushinteger(ls, (int64_t)ftell(fp));
@@ -454,8 +457,11 @@ int32_t mx_std_file_setvbuf(mx_std_state_t *ls) {
     }
     int32_t op = mx_std_checkoption(ls, 2, NULL, modenames);
     int64_t sz = mx_std_optinteger(ls, 3, MX_STD_IO_VBUF_DEFAULT);
-    int32_t res = setvbuf(fp, NULL, mode[op], (size_t)sz);
-    return mx_std_io_fileresult(ls, res == 0, NULL);
+    if (ls->vm->std_error.is_set) {
+        return 0;
+    } else {
+        return mx_std_io_fileresult(ls, setvbuf(fp, NULL, mode[op], (size_t)sz) == 0, NULL);
+    }
 }
 
 int32_t mx_std_file_flush(mx_std_state_t *ls) {

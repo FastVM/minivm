@@ -3,6 +3,7 @@
 #include "../ir/ir.h"
 #include "../jit/jit.h"
 #include "../run/thread.h"
+#include "../run/unit.h"
 #include "../value/error.h"
 #include "../value/kind.h"
 #include "../value/obj.h"
@@ -21,9 +22,9 @@ mx_gc_t *mx_gc_new(void) {
             [MX_GC_PARAM_PAUSE] = 250,
             [MX_GC_PARAM_STEPMUL] = 200,
             [MX_GC_PARAM_STEPSIZE] = 9600,
-            [MX_GC_PARAM_MINORMUL] = 20,
+            [MX_GC_PARAM_MINORMUL] = 30,
             [MX_GC_PARAM_MAJORMINOR] = 50,
-            [MX_GC_PARAM_MINORMAJOR] = 60,
+            [MX_GC_PARAM_MINORMAJOR] = 50,
         },
         .mark_value = 1,
         .is_generational = MX_GC_INCREMENTAL == 0,
@@ -46,10 +47,7 @@ size_t mx_gc_stat_arena_bytes(const mx_arena_t *arena) {
 
 void mx_gc_stat_dump(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
-    size_t pool_slabs = 0;
-    for (void *s = gc->pool.slabs; s != NULL; s = *(void **)s) {
-        pool_slabs += 1;
-    }
+    size_t pool_slabs = gc->pool.nslabs;
     fprintf(
         stderr,
         "mem: arena_ir=%zu arena_code=%zu arena_scratch=%zu gc_slabs=%zu pool_slabs=%zu\n",
@@ -62,11 +60,18 @@ void mx_gc_stat_dump(mx_t *vm) {
     size_t ncaches = 0;
     size_t list_bytes = 0;
     size_t table_bytes = 0;
-    for (const mx_version_cache_t *c = vm->version_caches; c != NULL; c = c->next) {
-        ncaches += 1;
-        list_bytes += sizeof(mx_version_t *) * c->list.cap;
-        table_bytes += sizeof(mx_version_t *) * c->table.cap;
+    size_t nunits = 0;
+    size_t unit_bytes = 0;
+    for (const mx_unit_t *u = vm->units; u != NULL; u = u->next) {
+        nunits += 1;
+        unit_bytes += mx_gc_stat_arena_bytes(&u->ir) + mx_gc_stat_arena_bytes(&u->code);
+        for (const mx_version_cache_t *c = u->caches; c != NULL; c = c->next) {
+            ncaches += 1;
+            list_bytes += sizeof(mx_version_t *) * c->list.cap;
+            table_bytes += sizeof(mx_version_t *) * c->table.cap;
+        }
     }
+    fprintf(stderr, "units: count=%zu bytes=%zu\n", nunits, unit_bytes);
     size_t kind_bytes = 0;
     for (uint32_t i = 0; i < vm->kind_vecs.cap; i++) {
         kind_bytes += sizeof(mx_kind_t) * vm->kind_vecs.ptr[i].len;
@@ -156,7 +161,7 @@ void mx_gc_stat_dump(mx_t *vm) {
             (size_t)(vm->jit.cold - (vm->jit.mem + MX_JIT_COLD_OFFSET)),
             vm->stats.jit_enters
         );
-        for (uint32_t hop = 0; hop < 160; hop++) {
+        for (uint32_t hop = 0; hop < MX_STATS_HOPS; hop++) {
             if (vm->stats.jit_exits[hop] != 0) {
                 fprintf(stderr, " %u=%" PRIu64, hop, vm->stats.jit_exits[hop]);
             }
@@ -165,30 +170,32 @@ void mx_gc_stat_dump(mx_t *vm) {
     }
     size_t hist[6] = {vm->stats.versions};
     const mx_version_cache_t *top[8] = {NULL};
-    for (const mx_version_cache_t *c = vm->version_caches; c != NULL; c = c->next) {
-        uint32_t n = c->list.len;
-        hist[0] -= n;
-        size_t at;
-        if (n <= 2) {
-            at = n - 1;
-        } else if (n <= 4) {
-            at = 2;
-        } else if (n <= 8) {
-            at = 3;
-        } else if (n <= 16) {
-            at = 4;
-        } else {
-            at = 5;
-        }
-        if (n != 0) {
-            hist[at] += 1;
-        }
-        bool is_placed = n == 0;
-        for (size_t i = 0; i < 8 && !is_placed; i++) {
-            if (top[i] == NULL || top[i]->list.len < n) {
-                memmove(&top[i + 1], &top[i], sizeof(top[0]) * (7 - i));
-                top[i] = c;
-                is_placed = true;
+    for (const mx_unit_t *u = vm->units; u != NULL; u = u->next) {
+        for (const mx_version_cache_t *c = u->caches; c != NULL; c = c->next) {
+            uint32_t n = c->list.len;
+            hist[0] -= n;
+            size_t at;
+            if (n <= 2) {
+                at = n - 1;
+            } else if (n <= 4) {
+                at = 2;
+            } else if (n <= 8) {
+                at = 3;
+            } else if (n <= 16) {
+                at = 4;
+            } else {
+                at = 5;
+            }
+            if (n != 0) {
+                hist[at] += 1;
+            }
+            bool is_placed = n == 0;
+            for (size_t i = 0; i < 8 && !is_placed; i++) {
+                if (top[i] == NULL || top[i]->list.len < n) {
+                    memmove(&top[i + 1], &top[i], sizeof(top[0]) * (7 - i));
+                    top[i] = c;
+                    is_placed = true;
+                }
             }
         }
     }
@@ -226,6 +233,28 @@ void mx_gc_stat_dump(mx_t *vm) {
 
 #endif
 
+void mx_gc_release_exit(mx_t *vm, mx_obj_head_t *head) {
+    if (head->kind >= MX_KIND_FIRST_DATA && head->is_container) {
+        mx_obj_table_t *table = (mx_obj_table_t *)head;
+        if (head->kind == vm->kinds.udata && table->hidden != 0) {
+            mx_mem_free((void *)(uintptr_t)table->hidden);
+        }
+        if (table->entries != NULL && mx_gc_pool_class_of(sizeof(mx_table_entry_t) * mx_table_hash_cap(table)) >= MX_GC_POOL_SLAB_CLASSES) {
+            mx_mem_free(table->entries);
+        }
+        if (table->slots != NULL && table->slots != table->inline_array && mx_gc_pool_class_of(mx_table_width(table->akind) * table->array_cap) >= MX_GC_POOL_SLAB_CLASSES) {
+            mx_mem_free(table->slots);
+        }
+    } else {
+        if (head->kind == MX_KIND_STRING) {
+            mx_str_t *buf = (mx_str_t *)head;
+            buf->is_interned = false;
+            buf->is_pooled = false;
+        }
+        mx_gc_finalize(vm, head);
+    }
+}
+
 void mx_gc_finalize_all(mx_t *vm, mx_gc_t *gc) {
     for (mx_gc_block_t *b = gc->blocks.live; b != NULL; b = b->next) {
         for (size_t line = 0; line < MX_GC_LINES_PER_BLOCK; line++) {
@@ -234,12 +263,9 @@ void mx_gc_finalize_all(mx_t *vm, mx_gc_t *gc) {
                 uint32_t k = (uint32_t)__builtin_ctz(bits);
                 bits &= bits - 1;
                 mx_obj_head_t *h = (mx_obj_head_t *)((uint8_t *)b + line * MX_GC_LINE_SIZE + k * 8);
-                if (h->kind == MX_KIND_STRING) {
-                    mx_str_t *buf = (mx_str_t *)h;
-                    buf->is_interned = false;
-                    buf->is_pooled = false;
+                if (h->is_final && !h->is_forwarded) {
+                    mx_gc_release_exit(vm, h);
                 }
-                mx_gc_finalize(vm, h);
             }
         }
     }
@@ -260,6 +286,12 @@ void mx_gc_finalize_all(mx_t *vm, mx_gc_t *gc) {
         slab = next;
     }
     gc->pool.slabs = NULL;
+    for (size_t i = 0; i < gc->pool.chunks.len; i++) {
+        mx_gc_unmap_huge(gc->pool.chunks.ptr[i]);
+    }
+    mx_mem_free(gc->pool.chunks.ptr);
+    gc->pool.chunks = (mx_gc_slabs_t) {};
+    gc->pool.nslabs = 0;
     for (mx_gc_pool_class_t c = 0; c < MX_GC_POOL_SLAB_CLASSES; c++) {
         gc->pool.free[c] = NULL;
         gc->pool.bump[c] = NULL;
@@ -289,6 +321,7 @@ void mx_gc_free(mx_t *vm, mx_gc_t *gc) {
     mx_mem_free(gc->block_index.ptr);
     mx_mem_free(gc->larges.index.ptr);
     mx_mem_free(gc->gray.ptr);
+    mx_mem_free(gc->gray_again.ptr);
     mx_mem_free(gc->dirty.ptr);
     mx_mem_free(gc->dirty.scan);
     mx_mem_free(gc->finobjs.ptr);
@@ -555,6 +588,7 @@ void *mx_gc_alloc_large(mx_t *vm, size_t size) {
     };
     gc->larges.list = lg;
     gc->larges.index.is_dirty = true;
+    gc->larges.bytes += total;
     void *payload = (uint8_t *)lg + header;
     mx_gc_note_alloc(vm, total);
     return payload;
@@ -670,7 +704,7 @@ void mx_gc_write_barrier_slow(mx_t *vm, void *container) {
     if (ch->is_black) {
         ch->is_black = false;
         if (gc->is_marking && ch->mark == gc->mark_value) {
-            mx_gc_gray_push(gc, ch);
+            mx_gc_gray_put(&gc->gray_again, ch);
         }
     }
     if (ch->is_old) {
@@ -710,12 +744,36 @@ size_t mx_gc_pool_class_bytes(mx_gc_pool_class_t cls) {
     }
 }
 
+uint8_t *mx_gc_pool_slab_new(mx_gc_t *gc) {
+    mx_gc_pool_t *pool = &gc->pool;
+    uint8_t *slab;
+    if (pool->nslabs < MX_GC_POOL_HUGE_AFTER) {
+        slab = mx_mem_alloc(MX_GC_POOL_SLAB_BYTES);
+        *(void **)slab = pool->slabs;
+        pool->slabs = slab;
+    } else {
+        if (pool->chunks.cursor == NULL || pool->chunks.cursor + MX_GC_POOL_SLAB_BYTES > pool->chunks.end) {
+            uint8_t *raw = mx_gc_map_huge(MX_GC_SLAB_BYTES);
+            if (pool->chunks.len >= pool->chunks.cap) {
+                pool->chunks.cap = pool->chunks.cap * 2 + 8;
+                pool->chunks.ptr = mx_mem_realloc(pool->chunks.ptr, sizeof(void *) * pool->chunks.cap);
+            }
+            pool->chunks.ptr[pool->chunks.len] = raw;
+            pool->chunks.len += 1;
+            pool->chunks.cursor = raw;
+            pool->chunks.end = raw + MX_GC_SLAB_BYTES;
+        }
+        slab = pool->chunks.cursor;
+        pool->chunks.cursor += MX_GC_POOL_SLAB_BYTES;
+    }
+    pool->nslabs += 1;
+    return slab;
+}
+
 void *mx_gc_pool_slab_take(mx_gc_t *gc, mx_gc_pool_class_t cls) {
     size_t chunk = mx_gc_pool_class_bytes(cls);
     if (gc->pool.bump[cls] == NULL || gc->pool.bump[cls] + chunk > gc->pool.bump_end[cls]) {
-        uint8_t *slab = mx_mem_alloc(MX_GC_POOL_SLAB_BYTES);
-        *(void **)slab = gc->pool.slabs;
-        gc->pool.slabs = slab;
+        uint8_t *slab = mx_gc_pool_slab_new(gc);
         gc->pool.bump[cls] = slab + MX_GC_POOL_SLAB_HEADER;
         gc->pool.bump_end[cls] = slab + MX_GC_POOL_SLAB_BYTES;
     }
@@ -807,15 +865,21 @@ size_t mx_gc_budget(const mx_gc_t *gc, size_t live_bytes) {
             nursery = want;
         }
         budget = (live_bytes + nursery + gc->cycle.old_live_after_major / 16) / 20 * gc->params[MX_GC_PARAM_MINORMUL];
-    } else if (gc->params[MX_GC_PARAM_PAUSE] > 100) {
-        budget = live_bytes / 100 * (gc->params[MX_GC_PARAM_PAUSE] - 100);
     } else {
-        budget = 0;
+        budget = mx_gc_pause_budget(gc, live_bytes);
     }
     if (budget < MX_GC_NURSERY_MIN) {
         return MX_GC_NURSERY_MIN;
     } else {
         return budget;
+    }
+}
+
+size_t mx_gc_pause_budget(const mx_gc_t *gc, size_t live_bytes) {
+    if (gc->params[MX_GC_PARAM_PAUSE] > 100) {
+        return live_bytes / 100 * (gc->params[MX_GC_PARAM_PAUSE] - 100);
+    } else {
+        return 0;
     }
 }
 
@@ -1089,8 +1153,6 @@ void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block)
     if (head->is_old) {
         if (!gc->is_minor && block != NULL) {
             block->is_old = true;
-            mx_gc_card_set(block, head);
-            mx_gc_dirty_block(gc, block);
         }
     } else if (head->age < MX_GC_TENURE_AGE) {
         head->age += 1;
@@ -1098,6 +1160,8 @@ void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block)
         head->is_old = true;
         if (block != NULL) {
             block->is_old = true;
+        }
+        if (block != NULL && gc->is_minor) {
             mx_gc_card_set(block, head);
             mx_gc_dirty_block(gc, block);
         }
@@ -1106,12 +1170,16 @@ void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block)
 }
 
 void mx_gc_gray_push(mx_gc_t *gc, mx_obj_head_t *head) {
-    if (gc->gray.len >= gc->gray.cap) {
-        gc->gray.cap = (gc->gray.len + 1) * 2;
-        gc->gray.ptr = mx_mem_realloc(gc->gray.ptr, sizeof(mx_obj_head_t *) * gc->gray.cap);
+    mx_gc_gray_put(&gc->gray, head);
+}
+
+void mx_gc_gray_put(mx_gc_gray_t *gray, mx_obj_head_t *head) {
+    if (gray->len >= gray->cap) {
+        gray->cap = (gray->len + 1) * 2;
+        gray->ptr = mx_mem_realloc(gray->ptr, sizeof(mx_obj_head_t *) * gray->cap);
     }
-    gc->gray.ptr[gc->gray.len] = head;
-    gc->gray.len += 1;
+    gray->ptr[gray->len] = head;
+    gray->len += 1;
 }
 
 void mx_gc_pin(mx_gc_t *gc, mx_obj_head_t *head) {
@@ -1179,9 +1247,25 @@ void mx_gc_drain(mx_gc_t *gc) {
         gc->is_tracing = true;
         while (gc->gray.len > 0) {
             gc->gray.len -= 1;
-            mx_gc_scan_obj(gc, gc->gray.ptr[gc->gray.len], false);
+            mx_gc_scan_gray(gc, gc->gray.ptr[gc->gray.len]);
         }
         gc->is_tracing = false;
+    }
+}
+
+void mx_gc_scan_gray(mx_gc_t *gc, mx_obj_head_t *head) {
+    if (gc->is_minor || !head->is_old || !mx_gc_block_owned(gc, head)) {
+        mx_gc_scan_obj(gc, head, false);
+    } else {
+        gc->is_scanning_dirty = true;
+        gc->has_found_young = false;
+        mx_gc_scan_obj(gc, head, false);
+        gc->is_scanning_dirty = false;
+        if (gc->has_found_young) {
+            mx_gc_block_t *block = (mx_gc_block_t *)((uintptr_t)head & ~(uintptr_t)(MX_GC_BLOCK_SIZE - 1));
+            mx_gc_card_set(block, head);
+            mx_gc_dirty_block(gc, block);
+        }
     }
 }
 
@@ -1292,6 +1376,12 @@ void mx_gc_scan_obj(mx_gc_t *gc, mx_obj_head_t *head, bool is_old_scan) {
         }
     } else if (head->kind == MX_KIND_CLOSURE) {
         mx_obj_closure_t *c = (mx_obj_closure_t *)head;
+        mx_unit_t *unit = c->block->func->unit;
+        unit->mark = gc->mark_value;
+        if (head->is_old) {
+            unit->old_mark = gc->mark_value;
+            unit->has_old = true;
+        }
         for (uint32_t i = 0; i < c->len; i++) {
             c->upvals[i] = mx_gc_visit_obj(gc, vm->kinds.upval, c->upvals[i], is_old_scan);
         }
@@ -1422,8 +1512,9 @@ void mx_gc_mark_threads(mx_t *vm, mx_gc_t *gc) {
     if (gc->is_minor) {
         for (size_t t = 0; t < gc->threads.len; t++) {
             mx_thread_t *th = gc->threads.ptr[t];
-            mx_gc_mark_obj(gc, &th->head);
-            mx_gc_scan_obj(gc, &th->head, false);
+            if (th->head.is_old) {
+                mx_gc_scan_obj(gc, &th->head, false);
+            }
         }
     }
     mx_gc_mark_obj(gc, &vm->main->head);
@@ -1471,10 +1562,6 @@ void mx_gc_mark_precise_roots(mx_t *vm) {
     vm->meta_eq.key = mx_gc_mark_slot(gc, vm->meta_eq.key);
     vm->weak_mode_key = mx_gc_mark_slot(gc, vm->weak_mode_key);
     vm->std_error.value = mx_gc_mark_slot(gc, vm->std_error.value);
-    for (uint32_t i = 0; i < vm->tbcs.len; i++) {
-        vm->tbcs.ptr[i].value = mx_gc_mark_slot(gc, vm->tbcs.ptr[i].value);
-        vm->tbcs.ptr[i].thread = mx_gc_visit_obj(gc, vm->kinds.thread, vm->tbcs.ptr[i].thread, false);
-    }
     for (size_t i = 0; i < gc->tobefnz.len; i++) {
         gc->tobefnz.ptr[i] = mx_gc_mark_slot(gc, gc->tobefnz.ptr[i]);
     }
@@ -1752,6 +1839,34 @@ bool mx_gc_ephemeron_pass(mx_gc_t *gc) {
     return is_changed;
 }
 
+bool mx_gc_tbc_pass(mx_gc_t *gc) {
+    mx_t *vm = gc->vm;
+    bool is_changed = false;
+    for (uint32_t i = 0; i < vm->tbcs.len; i++) {
+        mx_tbc_t *tbc = &vm->tbcs.ptr[i];
+        if (mx_gc_thread_is_live(gc, tbc->thread)) {
+            mx_obj_head_t *h = mx_gc_heap_head(vm, tbc->value);
+            if (h != NULL && !h->is_forwarded && h->mark != gc->mark_value && !(gc->is_minor && h->is_old)) {
+                is_changed = true;
+            }
+            tbc->value = mx_gc_mark_slot(gc, tbc->value);
+        }
+    }
+    return is_changed;
+}
+
+void mx_gc_tbc_prune(mx_gc_t *gc) {
+    mx_t *vm = gc->vm;
+    uint32_t w = 0;
+    for (uint32_t i = 0; i < vm->tbcs.len; i++) {
+        if (mx_gc_thread_is_live(gc, vm->tbcs.ptr[i].thread)) {
+            vm->tbcs.ptr[w] = vm->tbcs.ptr[i];
+            w += 1;
+        }
+    }
+    vm->tbcs.len = w;
+}
+
 bool mx_gc_slot_collectable(mx_gc_t *gc, mx_obj_t slot) {
     mx_kind_t kind = slot.kind;
     if (kind != MX_KIND_CLOSURE && (kind < MX_KIND_FIRST_DATA || kind >= gc->vm->kinds.len)) {
@@ -1854,11 +1969,15 @@ void mx_gc_weak_clear(mx_gc_t *gc) {
     gc->weaks.len = w;
 }
 
+bool mx_gc_thread_is_live(const mx_gc_t *gc, const mx_thread_t *th) {
+    return (gc->is_minor && th->head.is_old) || th->head.mark == gc->mark_value;
+}
+
 void mx_gc_threads_sweep(mx_gc_t *gc) {
     size_t w = 0;
     for (size_t i = 0; i < gc->threads.len; i++) {
         mx_thread_t *th = gc->threads.ptr[i];
-        if ((gc->is_minor && th->head.is_old) || th->head.mark == gc->mark_value) {
+        if (mx_gc_thread_is_live(gc, th)) {
             gc->threads.ptr[w] = th;
             w += 1;
         }
@@ -1947,7 +2066,7 @@ void mx_gc_finalize(mx_t *vm, mx_obj_head_t *head) {
             table->slots = NULL;
         }
     } else if (head->kind == vm->kinds.thread) {
-        mx_thread_finalize((mx_thread_t *)head);
+        mx_thread_finalize(vm, (mx_thread_t *)head);
     }
 }
 
@@ -2110,10 +2229,25 @@ void mx_gc_sweep_large(mx_gc_t *gc) {
             if (!payload->is_forwarded) {
                 mx_gc_finalize(gc->vm, payload);
             }
+            gc->larges.bytes -= lg->size;
             mx_mem_free(lg);
             gc->larges.index.is_dirty = true;
         }
         lg = next;
+    }
+}
+
+void mx_gc_release_free(mx_gc_t *gc) {
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    size_t skip = (MX_GC_BLOCK_HEADER_LINES * MX_GC_LINE_SIZE + page - 1) / page * page;
+    size_t keep = gc->cycle.threshold / MX_GC_BLOCK_SIZE * 2 + 64;
+    size_t seen = 0;
+    for (mx_gc_block_t *b = gc->blocks.free; b != NULL && skip < MX_GC_BLOCK_SIZE; b = b->next) {
+        seen += 1;
+        if (seen > keep && !b->is_released) {
+            madvise((uint8_t *)b + skip, MX_GC_BLOCK_SIZE - skip, MADV_DONTNEED);
+            b->is_released = true;
+        }
     }
 }
 
@@ -2246,6 +2380,7 @@ void mx_gc_abort_marking(mx_gc_t *gc) {
     if (gc->is_marking) {
         gc->is_marking = false;
         gc->gray.len = 0;
+        gc->gray_again.len = 0;
         gc->is_major_forced = true;
     }
 }
@@ -2282,6 +2417,10 @@ bool mx_gc_mark_atomic(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
     gc->is_marking = false;
     mx_gc_caches_clear(vm);
+    for (size_t i = 0; i < gc->gray_again.len; i++) {
+        mx_gc_gray_push(gc, gc->gray_again.ptr[i]);
+    }
+    gc->gray_again.len = 0;
     mx_gc_drain(gc);
     for (size_t i = 0; i < gc->threads.len; i++) {
         mx_thread_t *th = gc->threads.ptr[i];
@@ -2382,7 +2521,8 @@ bool mx_gc_collect(mx_t *vm) {
         || gc->cycle.promoted_bytes > grow_limit
         || gc->cycle.minors_since_major >= MX_GC_MINORS_PER_MAJOR
         || gc->cycle.old_live_after_major == 0
-        || gc->blocks.count > gc->cycle.blocks_after_major * gc->cycle.major_growth_factor + 64;
+        || gc->blocks.count > gc->cycle.blocks_after_major * gc->cycle.major_growth_factor + 64
+        || vm->unit_pool.live > gc->cycle.code_after_major * 2 + MX_GC_INITIAL_THRESHOLD;
     gc->is_major_forced = false;
     gc->is_minor = !need_major;
     if (need_major) {
@@ -2398,11 +2538,12 @@ bool mx_gc_collect(mx_t *vm) {
 
 bool mx_gc_finish(mx_t *vm) {
     mx_gc_t *gc = vm->gc;
-    while (mx_gc_ephemeron_pass(gc)) {
+    while (mx_gc_ephemeron_pass(gc) || mx_gc_tbc_pass(gc)) {
     }
     mx_gc_finalizers_separate(gc);
-    while (mx_gc_ephemeron_pass(gc)) {
+    while (mx_gc_ephemeron_pass(gc) || mx_gc_tbc_pass(gc)) {
     }
+    mx_gc_tbc_prune(gc);
     gc->is_evacuating = false;
     mx_gc_weak_clear(gc);
     mx_gc_threads_sweep(gc);
@@ -2410,6 +2551,7 @@ bool mx_gc_finish(mx_t *vm) {
         mx_gc_interns_sweep(vm, gc);
         mx_gc_ident_keys_prune(gc);
     }
+    mx_unit_sweep(vm, gc->mark_value, gc->is_minor);
     mx_gc_sweep(gc);
     if (gc->cycle.live_line_bytes > gc->evac_bytes) {
         gc->cycle.live_line_bytes -= gc->evac_bytes;
@@ -2417,6 +2559,9 @@ bool mx_gc_finish(mx_t *vm) {
         gc->cycle.live_line_bytes = 0;
     }
     mx_gc_sweep_large(gc);
+    if (!gc->is_minor) {
+        mx_gc_release_free(gc);
+    }
     gc->small = (mx_gc_bump_t) {};
     gc->overflow = (mx_gc_bump_t) {};
     gc->cycle.bytes_since_major += gc->cycle.bytes_since_gc;
@@ -2439,6 +2584,7 @@ bool mx_gc_finish(mx_t *vm) {
         gc->cycle.old_live_after_major = gc->cycle.live_line_bytes;
         gc->cycle.promoted_bytes = 0;
         gc->cycle.minors_since_major = 0;
+        gc->cycle.code_after_major = vm->unit_pool.live;
         if (gc->blocks.count * 4 > gc->cycle.blocks_after_major * 3) {
             if (gc->cycle.major_growth_factor < MX_GC_MAJOR_GROWTH_MAX) {
                 gc->cycle.major_growth_factor *= 2;
@@ -2447,10 +2593,7 @@ bool mx_gc_finish(mx_t *vm) {
             gc->cycle.major_growth_factor = 2;
         }
     }
-    size_t large_bytes = 0;
-    for (mx_gc_large_t *l = gc->larges.list; l != NULL; l = l->next) {
-        large_bytes += l->size;
-    }
+    size_t large_bytes = gc->larges.bytes;
     size_t live_bytes = gc->cycle.live_line_bytes + large_bytes;
     if (live_bytes > gc->stats.peak_live_bytes) {
         gc->stats.peak_live_bytes = live_bytes;
@@ -2458,8 +2601,10 @@ bool mx_gc_finish(mx_t *vm) {
     gc->cycle.live_bytes = live_bytes;
     if (gc->is_minor) {
         gc->cycle.threshold = mx_gc_budget(gc, gc->cycle.young_line_bytes + large_bytes);
-    } else {
+    } else if (gc->is_generational) {
         gc->cycle.threshold = mx_gc_budget(gc, live_bytes / 8);
+    } else {
+        gc->cycle.threshold = mx_gc_budget(gc, live_bytes + gc->pool.bytes);
     }
 #if MX_GC_VERIFY
     if (gc->stats.verify_failures == 0) {

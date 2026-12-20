@@ -22,7 +22,9 @@ int32_t mx_str_pool_class(size_t bytes) {
 mx_str_payload_t mx_str_payload_alloc(size_t bytes) {
     int32_t cls = mx_str_pool_class(bytes);
     if (cls < 0) {
-        return (mx_str_payload_t) { .data = mx_mem_alloc(bytes), .cap = (uint32_t)bytes };
+        char *data = mx_mem_alloc(bytes);
+        mx_gc_advise_huge(data, bytes);
+        return (mx_str_payload_t) { .data = data, .cap = (uint32_t)bytes };
     } else {
         size_t sz = (size_t)1 << (cls + MX_STR_POOL_MIN_SHIFT);
         return (mx_str_payload_t) { .data = mx_mem_alloc(sz), .cap = (uint32_t)sz };
@@ -244,6 +246,18 @@ void mx_str_append_byte(mx_str_t *buf, char c) {
     buf->buf[buf->len] = '\0';
 }
 
+const char mx_str_digit_pairs[200] =
+    "00010203040506070809"
+    "10111213141516171819"
+    "20212223242526272829"
+    "30313233343536373839"
+    "40414243444546474849"
+    "50515253545556575859"
+    "60616263646566676869"
+    "70717273747576777879"
+    "80818283848586878889"
+    "90919293949596979899";
+
 uint32_t mx_str_int_digits(char *tmp, int64_t v) {
     uint32_t at = MX_STR_INT_DIGITS;
     uint64_t u;
@@ -256,14 +270,12 @@ uint32_t mx_str_int_digits(char *tmp, int64_t v) {
         uint64_t q = u / 100;
         uint32_t r = (uint32_t)(u - q * 100);
         at -= 2;
-        tmp[at] = (char)('0' + r / 10);
-        tmp[at + 1] = (char)('0' + r % 10);
+        memcpy(tmp + at, mx_str_digit_pairs + 2 * r, 2);
         u = q;
     }
     if (u >= 10) {
         at -= 2;
-        tmp[at] = (char)('0' + (uint32_t)u / 10);
-        tmp[at + 1] = (char)('0' + (uint32_t)u % 10);
+        memcpy(tmp + at, mx_str_digit_pairs + 2 * u, 2);
     } else {
         at -= 1;
         tmp[at] = (char)('0' + (uint32_t)u);
@@ -303,12 +315,73 @@ void mx_str_indent(mx_str_t *out, size_t indent, const char *prefix) {
     mx_str_format(out, "%s", prefix);
 }
 
-int32_t mx_str_float_digits(char *tmp, double n) {
-    int32_t written = snprintf(tmp, MX_STR_FLOAT_CAP, "%.15g", n);
-    if (n == n && strtod(tmp, NULL) != n) {
-        return snprintf(tmp, MX_STR_FLOAT_CAP, "%.17g", n);
+int32_t mx_str_float_short(char *tmp, double n) {
+    double a = fabs(n);
+    double scale = 1.0;
+    uint32_t k = 0;
+    double s = a;
+    while (a >= MX_STR_SHORT_MIN && s < MX_STR_SHORT_MAX && (s != floor(s) || s / scale != a)) {
+        k += 1;
+        scale *= 10.0;
+        s = a * scale;
+    }
+    if (a >= MX_STR_SHORT_MIN && s < MX_STR_SHORT_MAX) {
+        return mx_str_float_fixed(tmp, n < 0, (int64_t)s, k);
     } else {
-        return written;
+        return 0;
+    }
+}
+
+int32_t mx_str_float_fixed(char *tmp, bool is_neg, int64_t s, uint32_t k) {
+    while (k > 0 && s % 10 == 0) {
+        s /= 10;
+        k -= 1;
+    }
+    char digits[MX_STR_INT_DIGITS];
+    uint32_t at = mx_str_int_digits(digits, s);
+    uint32_t len = MX_STR_INT_DIGITS - at;
+    char point = localeconv()->decimal_point[0];
+    uint32_t w = 0;
+    if (is_neg) {
+        tmp[w] = '-';
+        w += 1;
+    }
+    if (k == 0) {
+        memcpy(tmp + w, digits + at, len);
+        w += len;
+    } else if (len > k) {
+        memcpy(tmp + w, digits + at, len - k);
+        w += len - k;
+        tmp[w] = point;
+        w += 1;
+        memcpy(tmp + w, digits + at + len - k, k);
+        w += k;
+    } else {
+        tmp[w] = '0';
+        tmp[w + 1] = point;
+        w += 2;
+        for (uint32_t i = len; i < k; i++) {
+            tmp[w] = '0';
+            w += 1;
+        }
+        memcpy(tmp + w, digits + at, len);
+        w += len;
+    }
+    tmp[w] = '\0';
+    return (int32_t)w;
+}
+
+int32_t mx_str_float_digits(char *tmp, double n) {
+    int32_t fast = mx_str_float_short(tmp, n);
+    if (fast > 0) {
+        return fast;
+    } else {
+        int32_t written = snprintf(tmp, MX_STR_FLOAT_CAP, "%.15g", n);
+        if (n == n && strtod(tmp, NULL) != n) {
+            return snprintf(tmp, MX_STR_FLOAT_CAP, "%.17g", n);
+        } else {
+            return written;
+        }
     }
 }
 

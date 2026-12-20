@@ -150,7 +150,7 @@ void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind
     } else {
         kinds[reg] = kind;
     }
-    mx_resume_t *over = mx_ir_alloc(vm, sizeof(mx_resume_t));
+    mx_resume_t *over = mx_arena_alloc(&mx_frame_func(f)->func->unit->ir, sizeof(mx_resume_t));
     *over = (mx_resume_t) {
         .cache = (mx_resume_cache_t) {},
         .want = at->want,
@@ -164,7 +164,7 @@ void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind
         .site_at = at->site_at,
         .resume_at = at->resume_at,
         .rb = at->rb,
-        .kinds = mx_version_kinds_intern(vm, kinds, n),
+        .kinds = mx_version_kinds_intern(vm, kinds, n, mx_version_kinds_hash(kinds, n)),
         .site = at->site,
         .target = at->target,
         .target2 = at->target2,

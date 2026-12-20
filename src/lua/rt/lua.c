@@ -9,10 +9,24 @@
 #include "../../value/obj.h"
 #include "../../value/table.h"
 
+const char *const mx_lua_coro_state_names[MX_LUA_CORO_STATE_COUNT] = {
+    [MX_LUA_CORO_STATE_SUSPENDED] = "suspended",
+    [MX_LUA_CORO_STATE_NORMAL] = "normal",
+    [MX_LUA_CORO_STATE_RUNNING] = "running",
+    [MX_LUA_CORO_STATE_DEAD] = "dead",
+};
+
 void mx_lua_close(mx_t *vm) {
     mx_gc_finalize_on_close(vm);
     mx_mem_free(vm->lua_state);
     vm->lua_state = NULL;
+}
+
+void mx_lua_case_refresh(mx_lua_t *lua) {
+    for (size_t c = 0; c < MX_LUA_CASE_CAP; c++) {
+        lua->upper[c] = (uint8_t)toupper((int32_t)c);
+        lua->lower[c] = (uint8_t)tolower((int32_t)c);
+    }
 }
 
 void mx_lua_set_arg(mx_t *vm, int32_t argc, char **argv, int32_t script) {
@@ -81,6 +95,7 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     mx_lua_t *lua = mx_mem_calloc(sizeof(mx_lua_t));
     lua->vm = vm;
     vm->lua_state = lua;
+    mx_lua_case_refresh(lua);
     mx_gc_add_root(vm, &lua->std);
     mx_gc_add_root(vm, &lua->registry);
     mx_gc_add_root(vm, &lua->stringlib);
@@ -91,6 +106,15 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     mx_gc_add_root(vm, &lua->io_out);
     mx_gc_add_root(vm, &lua->light_cfns);
     mx_gc_add_root(vm, &lua->libs);
+    mx_gc_add_root(vm, &lua->sorter);
+    mx_gc_add_root(vm, &lua->integer_name);
+    mx_gc_add_root(vm, &lua->float_name);
+    lua->integer_name = mx_obj_intern(vm, "integer");
+    lua->float_name = mx_obj_intern(vm, "float");
+    for (mx_lua_coro_state_t i = 0; i < MX_LUA_CORO_STATE_COUNT; i++) {
+        mx_gc_add_root(vm, &lua->coro_state_names[i]);
+        lua->coro_state_names[i] = mx_obj_intern(vm, mx_lua_coro_state_names[i]);
+    }
     for (mx_lua_type_t i = 0; i < MX_LUA_TYPE_COUNT; i++) {
         mx_gc_add_root(vm, &lua->type_metas[i]);
         mx_gc_add_root(vm, &lua->type_names[i]);

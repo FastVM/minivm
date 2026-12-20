@@ -403,17 +403,19 @@ void mx_proc_geo_add(mx_proc_geo_t *geo, double ratio) {
 }
 
 void mx_proc_print_geomean(const mx_proc_impls_t *impls, const mx_proc_geo_t *geos) {
-    mx_proc_buf_t line = (mx_proc_buf_t) {};
-    mx_proc_buf_addf(&line, "geomean vs %s:", impls->ptr[0].name);
-    for (size_t i = 1; i < impls->len; i++) {
-        if (geos[i].n > 0) {
-            mx_proc_buf_addf(&line, "  %s %.3fx over %zu", impls->ptr[i].name, exp(geos[i].log_sum / (double)geos[i].n), geos[i].n);
-        } else {
-            mx_proc_buf_addf(&line, "  %s -", impls->ptr[i].name);
+    if (impls->len > 1) {
+        mx_proc_buf_t line = (mx_proc_buf_t) {};
+        mx_proc_buf_addf(&line, "geomean vs %s:", impls->ptr[0].name);
+        for (size_t i = 1; i < impls->len; i++) {
+            if (geos[i].n > 0) {
+                mx_proc_buf_addf(&line, "  %s %.3fx over %zu", impls->ptr[i].name, exp(geos[i].log_sum / (double)geos[i].n), geos[i].n);
+            } else {
+                mx_proc_buf_addf(&line, "  %s -", impls->ptr[i].name);
+            }
         }
+        printf("%s\n", line.ptr);
+        mx_proc_buf_free(&line);
     }
-    printf("%s\n", line.ptr);
-    mx_proc_buf_free(&line);
 }
 
 mx_proc_rng_t mx_proc_rng_of(uint64_t seed) {

@@ -369,6 +369,112 @@ bool mx_std_fmt_int_g(mx_std_buf_t *buf, const char *spec, size_t speclen, doubl
     return true;
 }
 
+bool mx_std_fmt_fixed(mx_std_buf_t *buf, const char *spec, size_t speclen, double d) {
+    size_t at = 1;
+    uint32_t width = 0;
+    while (at < speclen && spec[at] >= '0' && spec[at] <= '9') {
+        width = width * 10 + (uint32_t)(spec[at] - '0');
+        at += 1;
+    }
+    uint32_t precision = MX_STD_FMT_FIXED_DEFAULT;
+    if (at < speclen && spec[at] == '.') {
+        precision = 0;
+        at += 1;
+        while (at < speclen && spec[at] >= '0' && spec[at] <= '9') {
+            precision = precision * 10 + (uint32_t)(spec[at] - '0');
+            at += 1;
+        }
+    }
+    int32_t exp = 0;
+    frexp(d, &exp);
+    if (at != speclen || spec[1] == '0' || precision > MX_STD_FMT_FIXED_MAX || !isfinite(d) || exp > 52) {
+        return false;
+    } else {
+        unsigned __int128 q = mx_std_fmt_scaled(fabs(d), precision);
+        if (q >= ((unsigned __int128)1 << 63)) {
+            return false;
+        } else {
+            mx_std_fmt_fixed_put(buf, signbit(d) != 0, (int64_t)q, width, precision);
+            return true;
+        }
+    }
+}
+
+unsigned __int128 mx_std_fmt_scaled(double a, uint32_t precision) {
+    int32_t exp = 0;
+    double frac = frexp(a, &exp);
+    uint64_t mant = (uint64_t)ldexp(frac, 53);
+    uint32_t shift = (uint32_t)(53 - exp);
+    uint64_t scale = 1;
+    for (uint32_t i = 0; i < precision; i++) {
+        scale *= 10;
+    }
+    unsigned __int128 prod = (unsigned __int128)mant * scale;
+    if (shift >= 128) {
+        return 0;
+    } else {
+        unsigned __int128 q = prod >> shift;
+        unsigned __int128 rem = prod - (q << shift);
+        unsigned __int128 half = (unsigned __int128)1 << (shift - 1);
+        if (rem > half || (rem == half && (q & 1) != 0)) {
+            return q + 1;
+        } else {
+            return q;
+        }
+    }
+}
+
+void mx_std_fmt_fixed_put(mx_std_buf_t *buf, bool is_neg, int64_t q, uint32_t width, uint32_t precision) {
+    char digits[MX_STR_INT_DIGITS];
+    uint32_t first = mx_str_int_digits(digits, q);
+    uint32_t ndig = MX_STR_INT_DIGITS - first;
+    uint32_t nint;
+    uint32_t take;
+    if (ndig > precision) {
+        nint = ndig - precision;
+        take = precision;
+    } else {
+        nint = 1;
+        take = ndig;
+    }
+    uint32_t len = (uint32_t)is_neg + nint + precision + (uint32_t)(precision > 0);
+    uint32_t room;
+    if (width > len) {
+        room = width;
+    } else {
+        room = len;
+    }
+    char *dst = mx_std_buf_prep(buf, room);
+    if (dst != NULL) {
+        uint32_t w = 0;
+        while (w + len < width) {
+            dst[w] = ' ';
+            w += 1;
+        }
+        if (is_neg) {
+            dst[w] = '-';
+            w += 1;
+        }
+        if (ndig > precision) {
+            memcpy(dst + w, digits + first, nint);
+        } else {
+            dst[w] = '0';
+        }
+        w += nint;
+        if (precision > 0) {
+            dst[w] = localeconv()->decimal_point[0];
+            w += 1;
+            for (uint32_t i = ndig; i < precision; i++) {
+                dst[w] = '0';
+                w += 1;
+            }
+            memcpy(dst + w, digits + MX_STR_INT_DIGITS - take, take);
+            w += take;
+        }
+        buf->len += w;
+    }
+}
+
 mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const char *start, const char *end, int32_t arg) {
     if (arg > mx_std_top(ls)) {
         return mx_std_fmt_fail(ls, mx_std_argerror(ls, arg, "no value"));
@@ -448,8 +554,18 @@ mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const ch
             double d = mx_std_checkfloat(ls, arg);
             if (!mx_std_fmt_valid(spec, "-+ #0", true)) {
                 return mx_std_fmt_badspec(ls, spec);
-            } else if (conv != 'g' || !mx_std_fmt_int_g(buf, spec, speclen, d)) {
-                mx_std_buf_addfmt(buf, spec, d);
+            } else {
+                bool is_done;
+                if (conv == 'g') {
+                    is_done = mx_std_fmt_int_g(buf, spec, speclen, d);
+                } else if (conv == 'f') {
+                    is_done = mx_std_fmt_fixed(buf, spec, speclen, d);
+                } else {
+                    is_done = false;
+                }
+                if (!is_done) {
+                    mx_std_buf_addfmt(buf, spec, d);
+                }
             }
             break;
         }
@@ -575,7 +691,9 @@ void mx_std_pat_push_one(mx_std_state_t *ls, const char *s, const mx_pattern_mat
         }
     } else {
         const mx_pattern_capture_t *cap = &m->captures[idx];
-        if (cap->is_position) {
+        if (!cap->is_position && !cap->is_closed) {
+            mx_std_error(ls, "unfinished capture");
+        } else if (cap->is_position) {
             mx_std_pushinteger(ls, (int64_t)cap->start + 1);
         } else {
             mx_std_pushlstring(ls, s + cap->start, cap->len);
@@ -673,6 +791,58 @@ int32_t mx_std_string_gmatch_iter(mx_std_state_t *ls) {
     return 0;
 }
 
+void mx_ffi_string_gmatch_iter(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    mx_thread_t *th = vm->thread;
+    mx_obj_cfn_t *cfn = (mx_obj_cfn_t *)mx_ref_obj(mx_thread_objs(th, th->frame + 2)->val.ref);
+    mx_str_t *sb = mx_obj_get_string(cfn->values[0]);
+    mx_str_t *pb = mx_obj_get_string(cfn->values[1]);
+    int64_t pos = mx_obj_get_int(cfn->values[2]);
+    int64_t lastmatch = mx_obj_get_int(cfn->values[3]);
+    while (pos <= (int64_t)sb->len) {
+        mx_pattern_captures_t scratch;
+        mx_pattern_result_t res = mx_pattern_match_unanchored(&mx_lua_of(vm)->patterns, &scratch, sb->buf, sb->len, pb->buf, pb->len, (size_t)pos);
+        if (res.status == MX_PATTERN_ERROR || (res.status == MX_PATTERN_MATCHED && (res.match.is_unfinished || res.match.len > MX_STD_GMATCH_FAST_CAPS))) {
+            mx_ffi_std_foreign(vm, nargs, args);
+            return;
+        } else if (res.status != MX_PATTERN_MATCHED) {
+            args[0] = mx_obj_of_nil();
+            vm->rets.len = 0;
+            return;
+        } else if ((int64_t)res.match.stop == lastmatch && res.match.stop == res.match.start) {
+            pos = (int64_t)res.match.start + 1;
+        } else {
+            uint32_t n;
+            if (res.match.len == 0) {
+                n = 1;
+            } else {
+                n = res.match.len;
+            }
+            mx_obj_t *out = mx_call_results(vm, n);
+            if (out == NULL) {
+                mx_ffi_std_foreign(vm, nargs, args);
+            } else {
+                cfn->values[2] = mx_obj_of_int((int64_t)res.match.stop);
+                cfn->values[3] = mx_obj_of_int((int64_t)res.match.stop);
+                if (res.match.len == 0) {
+                    out[0] = mx_std_str_of(vm, sb->buf + res.match.start, res.match.stop - res.match.start);
+                }
+                for (uint32_t i = 0; i < res.match.len; i++) {
+                    const mx_pattern_capture_t *cap = &res.match.captures[i];
+                    if (cap->is_position) {
+                        out[i] = mx_obj_of_int((int64_t)cap->start + 1);
+                    } else {
+                        out[i] = mx_std_str_of(vm, sb->buf + cap->start, cap->len);
+                    }
+                }
+                vm->rets.len = n;
+            }
+            return;
+        }
+    }
+    args[0] = mx_obj_of_nil();
+    vm->rets.len = 0;
+}
+
 int32_t mx_std_string_gmatch(mx_std_state_t *ls) {
     size_t ls_len = mx_std_checkstring(ls, 1).len;
     mx_std_checkstring(ls, 2);
@@ -687,6 +857,10 @@ int32_t mx_std_string_gmatch(mx_std_state_t *ls) {
     mx_std_pushinteger(ls, init - 1);
     mx_std_pushinteger(ls, -1);
     mx_std_pushcfn_up(ls, mx_std_string_gmatch_iter, "gmatch", 4);
+    mx_obj_t *iter = mx_std_at(ls, -1);
+    if (iter != NULL && !ls->vm->std_error.is_set) {
+        ((mx_obj_cfn_t *)mx_obj_data_head(*iter))->fn = mx_ffi_string_gmatch_iter;
+    }
     return 1;
 }
 
@@ -751,6 +925,10 @@ bool mx_std_gsub_add_value(mx_std_state_t *ls, mx_std_buf_t *buf, const char *s,
     }
 }
 
+bool mx_std_gsub_is_reentrant(mx_lua_type_t tr) {
+    return tr == MX_LUA_TYPE_FUNCTION || tr == MX_LUA_TYPE_TABLE;
+}
+
 int32_t mx_std_string_gsub(mx_std_state_t *ls) {
     mx_std_str_t sv = mx_std_checkstring(ls, 1);
     mx_std_str_t pv = mx_std_checkstring(ls, 2);
@@ -784,8 +962,7 @@ int32_t mx_std_string_gsub(mx_std_state_t *ls) {
     mx_pattern_cache_t *cache = &mx_lua_of(ls->vm)->patterns;
     mx_pattern_prog_t own;
     const mx_pattern_prog_t *prog;
-    bool is_held = tr == MX_LUA_TYPE_FUNCTION || tr == MX_LUA_TYPE_TABLE;
-    if (is_held) {
+    if (mx_std_gsub_is_reentrant(tr)) {
         prog = mx_pattern_prog_hold(cache, &own, sp, splen);
     } else {
         prog = mx_pattern_prog(cache, &own, sp, splen);
@@ -823,7 +1000,7 @@ int32_t mx_std_string_gsub(mx_std_state_t *ls) {
     }
     if (prog == &own) {
         mx_pattern_prog_free(&own);
-    } else if (is_held) {
+    } else if (mx_std_gsub_is_reentrant(tr)) {
         mx_pattern_prog_release(cache, prog);
     }
     if (!changed) {
@@ -858,7 +1035,99 @@ int32_t mx_std_string_dump(mx_std_state_t *ls) {
 }
 
 void mx_ffi_string_find(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_string_find, "find", args, (int32_t)nargs);
+    if (!mx_ffi_string_find_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_string_find, "find", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_string_find_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs < 2 || nargs > 4 || args[0].kind != MX_KIND_STRING || args[1].kind != MX_KIND_STRING || (nargs >= 3 && !mx_obj_is_int(args[2]))) {
+        return false;
+    }
+    mx_str_t *sb = mx_obj_get_string(args[0]);
+    mx_str_t *pb = mx_obj_get_string(args[1]);
+    if ((nargs < 4 || !mx_obj_is_truthy(args[3])) && mx_std_pat_has_special(pb->buf, pb->len)) {
+        return false;
+    }
+    int64_t init;
+    if (nargs >= 3) {
+        init = mx_std_str_start(mx_obj_get_int(args[2]), sb->len);
+    } else {
+        init = 1;
+    }
+    const char *found;
+    if (init > (int64_t)sb->len + 1) {
+        found = NULL;
+    } else {
+        found = mx_std_pat_lmemfind(sb->buf + init - 1, sb->len - (size_t)init + 1, pb->buf, pb->len);
+    }
+    if (found == NULL) {
+        args[0] = mx_obj_of_nil();
+        vm->rets.len = 1;
+    } else {
+        args[0] = mx_obj_of_int((found - sb->buf) + 1);
+        args[1] = mx_obj_of_int((found - sb->buf) + (int64_t)pb->len);
+        vm->rets.len = 2;
+    }
+    return true;
+}
+
+mx_obj_t mx_std_str_mapped(mx_t *vm, const mx_str_t *src, mx_std_str_map_t map) {
+    char tmp[MX_STR_SSO_CAP];
+    size_t len = src->len;
+    mx_str_t *out;
+    char *dst;
+    if (len <= MX_STR_SSO_CAP) {
+        out = NULL;
+        dst = tmp;
+    } else {
+        out = mx_str_new_gc_sized(vm, (uint32_t)len);
+        dst = out->buf;
+    }
+    if (map == MX_STD_STR_MAP_UPPER) {
+        const uint8_t *upper = mx_lua_of(vm)->upper;
+        for (size_t i = 0; i < len; i++) {
+            dst[i] = (char)upper[(uint8_t)src->buf[i]];
+        }
+    } else if (map == MX_STD_STR_MAP_LOWER) {
+        const uint8_t *lower = mx_lua_of(vm)->lower;
+        for (size_t i = 0; i < len; i++) {
+            dst[i] = (char)lower[(uint8_t)src->buf[i]];
+        }
+    } else {
+        for (size_t i = 0; i < len; i++) {
+            dst[i] = src->buf[len - 1 - i];
+        }
+    }
+    if (out == NULL) {
+        return mx_std_str_of(vm, tmp, len);
+    } else {
+        out->buf[len] = '\0';
+        out->len = (uint32_t)len;
+        return mx_obj_of_string(out);
+    }
+}
+
+bool mx_ffi_string_mapped_fast(mx_t *vm, size_t nargs, mx_obj_t *args, mx_std_str_map_t map) {
+    if (nargs >= 1 && args[0].kind == MX_KIND_STRING) {
+        args[0] = mx_std_str_mapped(vm, mx_obj_get_string(args[0]), map);
+        vm->rets.len = 1;
+        return true;
+    } else {
+        return false;
+    }
+}
+
+bool mx_ffi_string_upper_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_string_mapped_fast(vm, nargs, args, MX_STD_STR_MAP_UPPER);
+}
+
+bool mx_ffi_string_lower_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_string_mapped_fast(vm, nargs, args, MX_STD_STR_MAP_LOWER);
+}
+
+bool mx_ffi_string_reverse_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_string_mapped_fast(vm, nargs, args, MX_STD_STR_MAP_REVERSE);
 }
 
 void mx_ffi_string_format(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -923,7 +1192,9 @@ void mx_ffi_string_len(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 void mx_ffi_string_lower(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_string_lower, "lower", args, (int32_t)nargs);
+    if (!mx_ffi_string_lower_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_string_lower, "lower", args, (int32_t)nargs);
+    }
 }
 
 mx_obj_t mx_std_str_of(mx_t *vm, const char *ptr, size_t len) {
@@ -998,11 +1269,15 @@ void mx_ffi_string_match(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 void mx_ffi_string_reverse(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_string_reverse, "reverse", args, (int32_t)nargs);
+    if (!mx_ffi_string_reverse_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_string_reverse, "reverse", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_string_upper(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_string_upper, "upper", args, (int32_t)nargs);
+    if (!mx_ffi_string_upper_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_string_upper, "upper", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_string_pack(mx_t *vm, size_t nargs, mx_obj_t *args) {

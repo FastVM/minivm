@@ -44,5 +44,11 @@ const uint64_t *mx_jit_live(mx_jit_cc_t *cc, mx_ir_block_t *block);
 bool mx_jit_hop_quiet(mx_hop_t hop);
 bool mx_jit_hop_lagless(mx_hop_t hop);
 void mx_jit_unit(mx_jit_cc_t *cc);
+void mx_jit_note_ref(const mx_jit_cc_t *cc, const void *ptr);
+int mx_jit_span_cmp(const void *a, const void *b);
+void mx_jit_spans_add(mx_jit_spans_t *spans, mx_unit_t *unit, mx_arena_chunk_t *chunk);
+void mx_jit_pin_at(const mx_jit_spans_t *spans, mx_unit_t *owner, uintptr_t at);
+void mx_jit_pin_scan(const mx_jit_spans_t *spans, mx_unit_t *owner, const uint8_t *from, const uint8_t *to);
+void mx_jit_pin_refs(mx_t *vm, mx_unit_t *owner, const uint8_t *hot_from, const uint8_t *hot_to, const uint8_t *cold_from, const uint8_t *cold_to);
 
 #endif

@@ -19,7 +19,7 @@
 #endif
 
 #if !defined(MX_GC_NURSERY)
-#define MX_GC_NURSERY (1024 * 1024)
+#define MX_GC_NURSERY (2048 * 1024)
 #endif
 
 #if !defined(MX_GC_NURSERY_MIN)
@@ -74,6 +74,7 @@
 #define MX_GC_SLAB_BYTES ((size_t)2 << 20)
 #define MX_GC_HUGE_AFTER 8
 #define MX_GC_HUGE_MIN ((size_t)4 << 20)
+#define MX_GC_POOL_HUGE_AFTER 32
 
 typedef uint8_t mx_gc_param_t;
 enum {
@@ -122,6 +123,7 @@ struct mx_gc_block_t {
     bool is_old: 1;
     bool is_dirty: 1;
     bool has_young: 1;
+    bool is_released: 1;
 };
 
 _Static_assert(sizeof(mx_gc_block_t) <= MX_GC_BLOCK_HEADER_LINES * MX_GC_LINE_SIZE, "block header");
@@ -177,6 +179,7 @@ struct mx_gc_index_t {
 struct mx_gc_larges_t {
     mx_gc_large_t *list;
     mx_gc_index_t index;
+    size_t bytes;
 };
 
 struct mx_gc_roots_t {
@@ -203,6 +206,8 @@ struct mx_gc_pool_t {
     uint8_t *bump_end[MX_GC_POOL_SLAB_CLASSES];
     size_t bytes;
     void *slabs;
+    size_t nslabs;
+    mx_gc_slabs_t chunks;
 };
 
 struct mx_gc_gray_t {
@@ -258,6 +263,7 @@ struct mx_gc_cycle_t {
     size_t live_line_bytes;
     size_t young_line_bytes;
     size_t live_bytes;
+    size_t code_after_major;
 };
 
 struct mx_gc_stats_t {
@@ -282,6 +288,7 @@ struct mx_gc_t {
     mx_gc_pinned_t pinned;
     mx_gc_pool_t pool;
     mx_gc_gray_t gray;
+    mx_gc_gray_t gray_again;
     mx_gc_dirty_t dirty;
     mx_gc_objs_t finobjs;
     mx_gc_objs_t tobefnz;
@@ -308,6 +315,7 @@ struct mx_gc_t {
 };
 
 mx_gc_t *mx_gc_new(void);
+void mx_gc_release_exit(mx_t *vm, mx_obj_head_t *head);
 void mx_gc_finalize_all(mx_t *vm, mx_gc_t *gc);
 void mx_gc_free(mx_t *vm, mx_gc_t *gc);
 
@@ -365,6 +373,7 @@ void mx_gc_ident_keys_prune(mx_gc_t *gc);
 void *mx_gc_maybe_evacuate(mx_t *vm, mx_gc_t *gc, void *obj);
 void mx_gc_promote_block(mx_gc_t *gc, mx_obj_head_t *head, mx_gc_block_t *block);
 void mx_gc_gray_push(mx_gc_t *gc, mx_obj_head_t *head);
+void mx_gc_gray_put(mx_gc_gray_t *gray, mx_obj_head_t *head);
 
 static inline void mx_gc_mark_lines_block(mx_gc_block_t *block, void *ptr, size_t size, uint8_t mark) {
     size_t start_line = ((size_t)((uint8_t *)ptr - (uint8_t *)block)) / MX_GC_LINE_SIZE;
@@ -437,6 +446,7 @@ static inline __attribute__((always_inline)) void mx_gc_write_barrier_slot(mx_t 
     }
 }
 
+uint8_t *mx_gc_pool_slab_new(mx_gc_t *gc);
 void *mx_gc_pool_slab_take(mx_gc_t *gc, mx_gc_pool_class_t cls);
 void *mx_gc_pool_alloc(mx_t *vm, size_t bytes);
 void *mx_gc_pool_realloc(mx_t *vm, void *ptr, size_t old_bytes, size_t bytes);
@@ -457,6 +467,7 @@ bool mx_gc_collect(mx_t *vm);
 bool mx_gc_step(mx_t *vm, size_t kilobytes);
 size_t mx_gc_bytes(mx_t *vm);
 size_t mx_gc_budget(const mx_gc_t *gc, size_t live_bytes);
+size_t mx_gc_pause_budget(const mx_gc_t *gc, size_t live_bytes);
 void mx_gc_add_root(mx_t *vm, mx_obj_t *slot);
 
 static inline bool mx_gc_over_budget(const mx_gc_t *gc) {
@@ -479,6 +490,7 @@ static inline bool mx_gc_kind_is_ref(const mx_t *vm, mx_kind_t kind) {
 void mx_gc_pin(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_mark_obj(mx_gc_t *gc, mx_obj_head_t *head);
 void mx_gc_drain(mx_gc_t *gc);
+void mx_gc_scan_gray(mx_gc_t *gc, mx_obj_head_t *head);
 void *mx_gc_visit_obj(mx_gc_t *gc, mx_kind_t kind, void *ptr, bool is_old_scan);
 mx_val_t mx_gc_stack_val(mx_gc_t *gc, mx_kind_t kind, mx_val_t val, bool is_pin);
 void mx_gc_stack_objs(mx_gc_t *gc, mx_val_t *from, mx_val_t *to, bool is_pin);
@@ -523,10 +535,13 @@ mx_gc_weak_t mx_gc_table_weak_mode(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_weak_note(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan);
 bool mx_gc_ephemeron_pass(mx_gc_t *gc);
+bool mx_gc_tbc_pass(mx_gc_t *gc);
+void mx_gc_tbc_prune(mx_gc_t *gc);
 bool mx_gc_slot_collectable(mx_gc_t *gc, mx_obj_t slot);
 mx_gc_fate_t mx_gc_slot_fate(const mx_gc_t *gc, mx_obj_t slot);
 void mx_gc_weak_clear_table(mx_gc_t *gc, mx_obj_table_t *table, bool weak_keys, bool weak_vals);
 void mx_gc_weak_clear(mx_gc_t *gc);
+bool mx_gc_thread_is_live(const mx_gc_t *gc, const mx_thread_t *th);
 void mx_gc_threads_sweep(mx_gc_t *gc);
 void mx_gc_note_finalizer(mx_t *vm, mx_obj_table_t *table);
 void mx_gc_tobefnz_push(mx_gc_t *gc, mx_obj_t obj);
@@ -540,6 +555,7 @@ void mx_gc_finalize_dead_line(mx_gc_t *gc, mx_gc_block_t *block, size_t line);
 void mx_gc_finalize(mx_t *vm, mx_obj_head_t *head);
 void mx_gc_sweep(mx_gc_t *gc);
 void mx_gc_sweep_large(mx_gc_t *gc);
+void mx_gc_release_free(mx_gc_t *gc);
 void mx_gc_select_evac(mx_gc_t *gc);
 void mx_gc_verify_child(mx_gc_t *gc, mx_obj_head_t *parent, const char *what, size_t index, mx_obj_t child);
 void mx_gc_verify_obj(mx_gc_t *gc, mx_obj_head_t *h);

@@ -2,11 +2,12 @@
 CC ?= cc
 
 NO_CROSSJUMPING := ${shell ${CC} -fno-crossjumping -E -x c /dev/null -o /dev/null 2>/dev/null && echo -fno-crossjumping}
-ALIGN_LABELS := ${shell ${CC} -Werror -falign-labels=16 -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-labels=16}
+ALIGN_LABELS := ${shell ${CC} -Werror -falign-labels=32 -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-labels=32}
 
 LTO ?= -flto=auto -ffat-lto-objects
 
 OPT ?= -O3 -fno-math-errno -fno-trapping-math -fno-stack-protector ${NO_CROSSJUMPING} ${ALIGN_LABELS} ${LTO}
+OPT_WARM ?= -O2 -fno-math-errno -fno-trapping-math -fno-stack-protector ${LTO}
 OPT_COLD ?= -Os -fno-math-errno -fno-trapping-math -fno-stack-protector ${LTO}
 
 DEFINES ?= -DNDEBUG
@@ -42,10 +43,13 @@ FUZZ_HDRS := ${wildcard test/fuzz/*.h} ${PROC_HDRS}
 BENCH_SRCS := ${wildcard test/bench/*.c} ${PROC_SRCS}
 BENCH_HDRS := ${wildcard test/bench/*.h} ${PROC_HDRS}
 
-COLD_SRCS := ${filter src/lua/front/% src/jit/% src/cli/% src/lua/rt/lib/% src/lua/rt/api/% src/ir/% src/version/lower.c src/lua/rt/trace.c src/lua/rt/lua.c src/value/error.c src/lua/rt/meta.c src/lua/rt/prim.c src/lua/rt/cont.c src/lua/rt/pattern.c,${SRCS}}
-HOT_SRCS := src/jit/rt.c src/lua/rt/lib/lib_string.c src/lua/rt/lib/lib_table.c
+WARM_SRCS := ${filter src/lua/front/% src/ir/% src/version/lower.c,${SRCS}}
+COLD_SRCS := ${filter src/jit/% src/cli/% src/lua/rt/lib/% src/lua/rt/api/% src/lua/rt/trace.c src/lua/rt/lua.c src/value/error.c src/lua/rt/meta.c src/lua/rt/prim.c src/lua/rt/cont.c src/lua/rt/pattern.c,${SRCS}}
+HOT_SRCS := src/jit/rt.c src/lua/rt/lib/lib_string.c src/lua/rt/lib/lib_table.c src/lua/rt/pattern.c src/lua/rt/lib/lib_base.c src/lua/rt/lib/lib_math.c src/lua/rt/meta.c src/lua/rt/prim.c
+WARM_OBJS = ${WARM_SRCS:%.c=build/obj/%.o}
 COLD_OBJS = ${filter-out ${HOT_SRCS:%.c=build/obj/%.o},${COLD_SRCS:%.c=build/obj/%.o}}
 
+${WARM_OBJS}: BASE_CFLAGS := ${OPT_WARM} ${DEFINES} ${CFLAGS}
 ${COLD_OBJS}: BASE_CFLAGS := ${OPT_COLD} ${DEFINES} ${CFLAGS}
 
 default: all

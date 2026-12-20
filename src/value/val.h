@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <float.h>
 #include <inttypes.h>
 #include <locale.h>
 #include <math.h>
@@ -23,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -31,7 +33,6 @@
 
 #if defined(__x86_64__) && defined(__linux__)
 #define MX_JIT_SUPPORTED 1
-#include <sys/mman.h>
 #else
 #define MX_JIT_SUPPORTED 0
 #endif

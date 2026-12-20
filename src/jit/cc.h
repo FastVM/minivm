@@ -12,12 +12,15 @@
 #include "../lua/rt/meta.h"
 #include "../lua/rt/prim.h"
 #include "../run/thread.h"
+#include "../run/unit.h"
 #include "../value/obj.h"
 #include "../value/table.h"
 #include "../vm/gc.h"
 
 #define MX_JIT_REGION_BYTES ((size_t)1 << 28)
 #define MX_JIT_MARGIN 65536
+#define MX_JIT_CHUNK_BYTES ((size_t)1 << 19)
+#define MX_JIT_CHUNK_NONE UINT32_MAX
 #define MX_JIT_HOP_ROOM 8192
 #define MX_JIT_NONE 0xff
 #define MX_JIT_NGPR 10
@@ -73,7 +76,6 @@ enum {
     MX_JIT_SLOT_RETURN,
     MX_JIT_SLOT_CALL_LUA,
     MX_JIT_SLOT_TAILCALL_LUA,
-    MX_JIT_SLOT_META_CMP,
     MX_JIT_SLOT_CELL,
     MX_JIT_SLOT_UNPACK,
     MX_JIT_SLOT_HEAD_MISS,
@@ -103,6 +105,8 @@ enum {
     MX_JIT_SLOT_CORO,
     MX_JIT_SLOT_T_CORO,
     MX_JIT_SLOT_RETUNE,
+    MX_JIT_SLOT_META,
+    MX_JIT_SLOT_T_META,
     MX_JIT_SLOT_COUNT,
 };
 
@@ -180,6 +184,22 @@ typedef struct mx_jit_reach_t mx_jit_reach_t;
 typedef struct mx_jit_mul_t mx_jit_mul_t;
 typedef struct mx_jit_inner_t mx_jit_inner_t;
 typedef struct mx_jit_held_t mx_jit_held_t;
+typedef struct mx_jit_span_t mx_jit_span_t;
+typedef struct mx_jit_spans_t mx_jit_spans_t;
+
+struct mx_jit_span_t {
+    uintptr_t lo;
+    uintptr_t hi;
+    mx_unit_t *unit;
+};
+
+struct mx_jit_spans_t {
+    mx_jit_span_t *ptr;
+    size_t len;
+    size_t cap;
+    uintptr_t lo;
+    uintptr_t hi;
+};
 
 struct mx_jit_want_t {
     uint32_t abs;

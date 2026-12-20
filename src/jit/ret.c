@@ -5,7 +5,13 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
     mx_jit_inline_t *frame = &cc->stack[cc->ninline - 1];
     const mx_resume_t *rec = frame->rec;
     uint32_t callee_abs = cc->off;
-    uint32_t want = rec->want;
+    bool is_at = rec->kind == MX_RESUME_AT;
+    uint32_t want;
+    if (is_at) {
+        want = 1;
+    } else {
+        want = rec->want;
+    }
     if (arg != NULL && (arg->tag & 1) == 0) {
         uint8_t held = mx_jit_find_g(cc, (uint32_t)arg->value);
         if (held != MX_JIT_NONE) {
@@ -98,11 +104,22 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
     for (uint32_t i = 0; i < want; i++) {
         shape |= (uint64_t)kinds[i] << (16 * i);
     }
-    uint64_t key = ((uint64_t)(want + 1) << 48) | MX_RUN_KEY_RESUMED | shape;
+    uint64_t key;
+    if (is_at) {
+        key = (uint64_t)kind | MX_RUN_KEY_RESUMED;
+    } else {
+        key = ((uint64_t)(want + 1) << 48) | MX_RUN_KEY_RESUMED | shape;
+    }
     uint8_t *code = mx_run_cache_find(&rec->cache, key);
-    if (code == NULL) {
+    if (code == NULL && is_at) {
+        code = mx_version_at(cc->vm, rec, kinds, 1, true)->code;
+        mx_run_rec_put(cc->vm, rec, key, code);
+    } else if (code == NULL) {
         code = mx_version_values(cc->vm, rec, kinds, want, true)->code;
-        mx_run_cache_put(cc->vm, (mx_resume_cache_t *)&rec->cache, key, code);
+        mx_run_rec_put(cc->vm, rec, key, code);
+    }
+    if (is_at) {
+        mx_jit_flush(cc);
     }
     if (mx_jit_can_stitch(cc, code)) {
         return mx_jit_continue(cc, code);

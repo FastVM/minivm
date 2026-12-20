@@ -20,7 +20,7 @@ MX_RUN_OP uint32_t mx_run_op_closure(mx_t *vm, mx_val_t *base, const mx_code_clo
     mx_thread_t *th = vm->thread;
     uint32_t boff = (uint32_t)(base - th->slots);
     mx_obj_closure_t *parent = mx_ref_obj(base[0].ref);
-    mx_obj_closure_t *cl = mx_obj_closure_new(vm, child, n);
+    mx_obj_closure_t *cl = mx_obj_closure_alloc(vm, child, n);
     for (uint32_t i = 0; i < n; i++) {
         const mx_ir_upval_t *up = &func->upvals[i];
         if (up->is_local) {
@@ -105,11 +105,15 @@ MX_RUN_OP bool mx_run_op_unpack(mx_t *vm, mx_val_t *base, const mx_code_unpack_t
         n = pack->array_len;
     }
     mx_obj_t *out = mx_vm_rets_reserve(vm, n);
-    for (uint32_t i = 0; i < n; i++) {
-        if (i < pack->array_len) {
-            out[i] = mx_table_at(pack, i);
-        } else {
-            out[i] = mx_table_get(pack, mx_obj_of_int((int64_t)i + 1));
+    if (n <= pack->array_len && mx_table_is_mixed(pack)) {
+        memcpy(out, mx_table_objs(pack), sizeof(mx_obj_t) * n);
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            if (i < pack->array_len) {
+                out[i] = mx_table_at(pack, i);
+            } else {
+                out[i] = mx_table_get(pack, mx_obj_of_int((int64_t)i + 1));
+            }
         }
     }
     vm->rets.len = n;

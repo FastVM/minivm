@@ -4,25 +4,29 @@
 #include "../../value/error.h"
 #include "../../value/obj.h"
 
-const char *mx_coro_status_name(mx_t *vm, mx_thread_t *co) {
+mx_lua_coro_state_t mx_coro_state_of(mx_t *vm, mx_thread_t *co) {
     if (co == vm->thread) {
-        return "running";
+        return MX_LUA_CORO_STATE_RUNNING;
     }
     switch (co->status) {
         case MX_THREAD_FRESH:
         case MX_THREAD_SUSPENDED: {
-            return "suspended";
+            return MX_LUA_CORO_STATE_SUSPENDED;
         }
         case MX_THREAD_NORMAL: {
-            return "normal";
+            return MX_LUA_CORO_STATE_NORMAL;
         }
         case MX_THREAD_RUNNING: {
-            return "running";
+            return MX_LUA_CORO_STATE_RUNNING;
         }
         default: {
-            return "dead";
+            return MX_LUA_CORO_STATE_DEAD;
         }
     }
+}
+
+const char *mx_coro_status_name(mx_t *vm, mx_thread_t *co) {
+    return mx_lua_coro_state_names[mx_coro_state_of(vm, co)];
 }
 
 const char *mx_coro_resume_check(mx_t *vm, mx_thread_t *co) {
@@ -73,6 +77,15 @@ int32_t mx_coro_create(mx_std_state_t *ls) {
     }
     mx_std_push(ls, mx_obj_of_thread(mx_thread_new(ls->vm, *fn)));
     return 1;
+}
+
+void mx_ffi_coro_create(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs >= 1 && mx_obj_is_closure(args[0])) {
+        args[0] = mx_obj_of_thread(mx_thread_new(vm, args[0]));
+        vm->rets.len = 1;
+    } else {
+        mx_std_dispatch(vm, mx_coro_create, "create", args, (int32_t)nargs);
+    }
 }
 
 int32_t mx_coro_resume(mx_std_state_t *ls) {
@@ -132,6 +145,15 @@ int32_t mx_coro_status(mx_std_state_t *ls) {
     }
     mx_std_pushstring(ls, mx_coro_status_name(ls->vm, co));
     return 1;
+}
+
+void mx_ffi_coro_status(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs >= 1 && args[0].kind == vm->kinds.thread) {
+        args[0] = mx_lua_of(vm)->coro_state_names[mx_coro_state_of(vm, mx_obj_get_thread(args[0]))];
+        vm->rets.len = 1;
+    } else {
+        mx_std_dispatch(vm, mx_coro_status, "status", args, (int32_t)nargs);
+    }
 }
 
 int32_t mx_coro_running(mx_std_state_t *ls) {
@@ -227,6 +249,16 @@ int32_t mx_coro_wrap(mx_std_state_t *ls) {
         ((mx_obj_cfn_t *)mx_obj_data_head(*wrapped))->fn = mx_ffi_coro_wrap_call;
     }
     return 1;
+}
+
+void mx_ffi_coro_wrap(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs >= 1 && mx_obj_is_closure(args[0])) {
+        mx_obj_t co = mx_obj_of_thread(mx_thread_new(vm, args[0]));
+        args[0] = mx_std_cfn_alloc(vm, mx_ffi_coro_wrap_call, mx_coro_wrap_call, "wrap", 1, &co);
+        vm->rets.len = 1;
+    } else {
+        mx_std_dispatch(vm, mx_coro_wrap, "wrap", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_coro_wrap_call(mx_t *vm, size_t nargs, mx_obj_t *args) {

@@ -23,10 +23,18 @@ void mx_jit_upval_load(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index, mx_kind
     mx_x64_patch(done, cc->hot.p);
 }
 
+bool mx_jit_has_outer_cells(const mx_jit_cc_t *cc) {
+    for (uint32_t i = 0; i < cc->ninline; i++) {
+        if (cc->stack[i].rb->block->func->has_cells) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
     const mx_code_upval_get_t *op = (const void *)cc->ip;
-    bool has_cells = cc->rb->block->func->has_cells;
-    if (has_cells) {
+    if (cc->rb->block->func->has_cells || mx_jit_has_outer_cells(cc)) {
         mx_jit_flush(cc);
     }
     const mx_resume_t *rec = op->rec;
@@ -111,8 +119,7 @@ void mx_jit_upval_fetch(mx_x64_t *a, mx_x64_reg_t cl, uint32_t index) {
 
 void mx_jit_upval_guard(mx_jit_cc_t *cc) {
     const mx_code_upval_guard_t *op = (const void *)cc->ip;
-    bool has_cells = cc->rb->block->func->has_cells;
-    if (has_cells) {
+    if (cc->rb->block->func->has_cells || mx_jit_has_outer_cells(cc)) {
         mx_jit_flush(cc);
     }
     mx_kind_t kind = op->kind;

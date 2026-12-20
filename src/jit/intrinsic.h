@@ -19,6 +19,11 @@ uint32_t mx_jit_assert(mx_jit_cc_t *cc);
 uint32_t mx_jit_pairs(mx_jit_cc_t *cc, bool is_ipairs);
 mx_jit_pair_way_t mx_jit_next_way(const mx_resume_t *rec);
 uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc);
+mx_kind_t mx_jit_select_kind(const mx_resume_t *rec);
+bool mx_jit_is_count_arg(const mx_code_arg_t *arg);
+void mx_jit_select_at(mx_jit_cc_t *cc, const mx_code_arg_t *a, mx_x64_reg_t i, uint8_t *stub);
+uint32_t mx_jit_select(mx_jit_cc_t *cc);
+uint8_t *mx_jit_select_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t kind, uint8_t *stub);
 uint32_t mx_jit_intrinsic_one(mx_jit_cc_t *cc);
 
 #endif

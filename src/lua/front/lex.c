@@ -65,6 +65,7 @@ const char *const mx_lex_type_names[] = {
     [MX_LEX_TYPE_DOT] = ".",
     [MX_LEX_TYPE_CONCAT] = "..",
     [MX_LEX_TYPE_DOTS] = "...",
+    [MX_LEX_TYPE_OTHER] = "<other>",
 };
 
 const char *mx_lex_type_name(mx_lex_type_t type) {
@@ -135,6 +136,10 @@ bool mx_lex_byte_is_space(uint8_t c) {
     return (mx_lex_classes[c] & MX_LEX_CLASS_SPACE) != 0;
 }
 
+bool mx_lex_byte_is_print(uint8_t c) {
+    return c >= 0x21 && c <= 0x7e;
+}
+
 uint64_t mx_lex_hex_value(uint8_t c) {
     if (mx_lex_byte_is_digit(c)) {
         return (uint64_t)(c - '0');
@@ -186,6 +191,8 @@ mx_error_t *mx_lex_error_near(mx_lex_t *lex, const char *fmt, ...) {
     va_end(ap);
     if (lex->tok.type == MX_LEX_TYPE_EOF) {
         mx_str_format(msg, " near <eof>");
+    } else if (lex->tok.type == MX_LEX_TYPE_OTHER && !mx_lex_byte_is_print((uint8_t)lex->src[lex->tok.start])) {
+        mx_str_format(msg, " near '<\\%d>'", (int32_t)(uint8_t)lex->src[lex->tok.start]);
     } else {
         mx_str_format(msg, " near '");
         mx_str_append(msg, &lex->src[lex->tok.start], lex->tok.stop - lex->tok.start);
@@ -301,17 +308,24 @@ void mx_lex_utf8_encode(mx_str_t *buf, uint64_t cp) {
     }
 }
 
-mx_error_t *mx_lex_escape_error(mx_lex_t *lex, uint32_t start, const char *msg) {
+mx_error_t *mx_lex_escape_error(mx_lex_t *lex, uint32_t start, uint32_t esc_at, const char *msg) {
     uint32_t stop;
     if (lex->pos < lex->len) {
         stop = lex->pos + 1;
     } else {
         stop = lex->pos;
     }
-    return mx_lex_error_slice(lex, start, stop, "%s", msg);
+    mx_str_t *text = mx_str_new();
+    mx_str_format(text, "%s near '", msg);
+    mx_str_append_byte(text, lex->src[start]);
+    mx_str_append(text, lex->scratch->buf, lex->scratch->len);
+    mx_str_append(text, &lex->src[esc_at], stop - esc_at);
+    mx_str_append_byte(text, '\'');
+    return mx_lex_error_finish(lex, text, start);
 }
 
 mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start) {
+    uint32_t esc_at = lex->pos - 1;
     uint8_t c = mx_lex_at(lex, lex->pos);
     switch (c) {
         case 'n': {
@@ -372,7 +386,7 @@ mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start) {
             for (size_t i = 0; i < 2; i++) {
                 uint8_t h = mx_lex_at(lex, lex->pos);
                 if (!mx_lex_byte_is_hex(h)) {
-                    return mx_lex_escape_error(lex, start, "hexadecimal digit expected");
+                    return mx_lex_escape_error(lex, start, esc_at, "hexadecimal digit expected");
                 }
                 val = val * 16 + mx_lex_hex_value(h);
                 lex->pos += 1;
@@ -383,22 +397,22 @@ mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start) {
         case 'u': {
             lex->pos += 1;
             if (mx_lex_at(lex, lex->pos) != '{') {
-                return mx_lex_escape_error(lex, start, "missing '{' in \\u{xxxx}");
+                return mx_lex_escape_error(lex, start, esc_at, "missing '{'");
             }
             lex->pos += 1;
             if (!mx_lex_byte_is_hex(mx_lex_at(lex, lex->pos))) {
-                return mx_lex_escape_error(lex, start, "hexadecimal digit expected");
+                return mx_lex_escape_error(lex, start, esc_at, "hexadecimal digit expected");
             }
             uint64_t cp = 0;
             while (mx_lex_byte_is_hex(mx_lex_at(lex, lex->pos))) {
                 cp = cp * 16 + mx_lex_hex_value(mx_lex_at(lex, lex->pos));
                 if (cp > 0x7FFFFFFF) {
-                    return mx_lex_escape_error(lex, start, "UTF-8 value too large");
+                    return mx_lex_escape_error(lex, start, esc_at, "UTF-8 value too large");
                 }
                 lex->pos += 1;
             }
             if (mx_lex_at(lex, lex->pos) != '}') {
-                return mx_lex_escape_error(lex, start, "missing '}' in \\u{xxxx}");
+                return mx_lex_escape_error(lex, start, esc_at, "missing '}'");
             }
             lex->pos += 1;
             mx_lex_utf8_encode(buf, cp);
@@ -413,7 +427,7 @@ mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start) {
         }
         default: {
             if (!mx_lex_byte_is_digit(c)) {
-                return mx_lex_escape_error(lex, start, "invalid escape sequence");
+                return mx_lex_escape_error(lex, start, esc_at, "invalid escape sequence");
             }
             uint64_t val = 0;
             size_t n = 0;
@@ -423,7 +437,7 @@ mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start) {
                 n += 1;
             }
             if (val > 255) {
-                return mx_lex_escape_error(lex, start, "decimal escape too large");
+                return mx_lex_escape_error(lex, start, esc_at, "decimal escape too large");
             }
             mx_str_append_byte(buf, (char)val);
             return NULL;
@@ -493,11 +507,31 @@ mx_lex_scan_t mx_lex_number(mx_lex_t *lex) {
             is_scanning = false;
         }
     }
+    uint32_t stop = lex->pos;
+    mx_obj_int_t dec = mx_lex_decimal(lex->src, start, stop);
     if (lex->pos < lex->len && mx_lex_byte_is_name(mx_lex_at(lex, lex->pos))) {
         lex->pos += 1;
         return (mx_lex_scan_t) { .error = mx_lex_error_slice(lex, start, lex->pos, "malformed number") };
+    } else if (is_int && !is_hex && dec.is_int) {
+        return mx_lex_scan_value(MX_LEX_TYPE_NUMBER, start, stop, mx_obj_of_int(dec.value));
+    } else {
+        return mx_lex_number_text(lex, start, stop, is_int, is_hex);
     }
-    uint32_t stop = lex->pos;
+}
+
+mx_obj_int_t mx_lex_decimal(const char *src, uint32_t start, uint32_t stop) {
+    uint64_t val = 0;
+    for (uint32_t at = start; at < stop; at++) {
+        uint8_t c = (uint8_t)src[at];
+        if (!mx_lex_byte_is_digit(c) || val > ((uint64_t)INT64_MAX - (uint64_t)(c - '0')) / 10) {
+            return (mx_obj_int_t) { .value = 0, .is_int = false };
+        }
+        val = val * 10 + (uint64_t)(c - '0');
+    }
+    return (mx_obj_int_t) { .value = (int64_t)val, .is_int = true };
+}
+
+mx_lex_scan_t mx_lex_number_text(mx_lex_t *lex, uint32_t start, uint32_t stop, bool is_int, bool is_hex) {
     mx_str_t *buf = lex->scratch;
     buf->len = 0;
     mx_str_append(buf, &lex->src[start], stop - start);
@@ -746,8 +780,44 @@ mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex) {
 }
 
 mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c) {
+    mx_lex_type_t type = mx_lex_operator_type(lex, start, c);
+    uint32_t stop = start + mx_lex_type_len(type);
+    lex->pos = stop;
+    return (mx_lex_scan_t) {
+        .tok = (mx_lex_token_t) {
+            .start = start,
+            .stop = stop,
+            .type = type,
+        },
+        .error = NULL,
+    };
+}
+
+uint32_t mx_lex_type_len(mx_lex_type_t type) {
+    if (type == MX_LEX_TYPE_OTHER) {
+        return 1;
+    } else {
+        return (uint32_t)strlen(mx_lex_type_names[type]);
+    }
+}
+
+bool mx_lex_is_operator_at(mx_lex_t *lex, uint32_t at) {
+    uint8_t c = (uint8_t)lex->src[at];
+    uint8_t next = mx_lex_at(lex, at + 1);
+    if (mx_lex_byte_is_digit(c) || c == '"' || c == '\'' || c == '[') {
+        return false;
+    } else if (c == '-') {
+        return next != '-';
+    } else if (c == '.') {
+        return !mx_lex_byte_is_digit(next);
+    } else {
+        return true;
+    }
+}
+
+mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
     mx_lex_type_t type;
-    uint8_t next = mx_lex_at(lex, lex->pos + 1);
+    uint8_t next = mx_lex_at(lex, start + 1);
     switch (c) {
         case '+': {
             type = MX_LEX_TYPE_PLUS;
@@ -862,7 +932,7 @@ mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c) {
             break;
         }
         case '.': {
-            if (next == '.' && mx_lex_at(lex, lex->pos + 2) == '.') {
+            if (next == '.' && mx_lex_at(lex, start + 2) == '.') {
                 type = MX_LEX_TYPE_DOTS;
             } else if (next == '.') {
                 type = MX_LEX_TYPE_CONCAT;
@@ -872,25 +942,11 @@ mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c) {
             break;
         }
         default: {
-            if (c >= 0x21 && c <= 0x7e) {
-                return (mx_lex_scan_t) { .error = mx_lex_error_slice(lex, start, start + 1, "unexpected symbol") };
-            } else {
-                mx_str_t *msg = mx_str_new();
-                mx_str_format(msg, "unexpected symbol near '<\\%d>'", (int32_t)c);
-                return (mx_lex_scan_t) { .error = mx_lex_error_finish(lex, msg, start) };
-            }
+            type = MX_LEX_TYPE_OTHER;
+            break;
         }
     }
-    uint32_t stop = start + (uint32_t)strlen(mx_lex_type_names[type]);
-    lex->pos = stop;
-    return (mx_lex_scan_t) {
-        .tok = (mx_lex_token_t) {
-            .start = start,
-            .stop = stop,
-            .type = type,
-        },
-        .error = NULL,
-    };
+    return type;
 }
 
 mx_lex_scan_t mx_lex_scan(mx_lex_t *lex) {
@@ -916,12 +972,51 @@ mx_error_t *mx_lex_next(mx_lex_t *lex) {
         lex->tok = lex->ahead;
         lex->has_ahead = false;
         return NULL;
+    } else {
+        return mx_lex_next_scan(lex);
     }
-    mx_lex_scan_t got = mx_lex_scan(lex);
-    if (got.error == NULL) {
-        lex->tok = got.tok;
+}
+
+mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
+    const uint8_t *src = (const uint8_t *)lex->src;
+    uint32_t start = lex->pos;
+    while ((mx_lex_classes[src[start]] & MX_LEX_CLASS_SPACE) != 0) {
+        start += 1;
     }
-    return got.error;
+    if (start < lex->len && mx_lex_byte_is_name_start(src[start])) {
+        uint32_t stop = start + 1;
+        while (mx_lex_byte_is_name(src[stop])) {
+            stop += 1;
+        }
+        lex->pos = stop;
+        mx_lex_type_t type = mx_lex_keyword(lex->src, start, stop);
+        lex->tok.start = start;
+        lex->tok.stop = stop;
+        lex->tok.kind = MX_KIND_NIL;
+        lex->tok.type = type;
+        if (type == MX_LEX_TYPE_NAME) {
+            lex->tok.name = mx_scratch_intern_range(lex->vm, &lex->src[start], stop - start);
+        } else {
+            lex->tok.name = NULL;
+        }
+        return NULL;
+    } else if (start < lex->len && mx_lex_is_operator_at(lex, start)) {
+        mx_lex_type_t type = mx_lex_operator_type(lex, start, src[start]);
+        uint32_t stop = start + mx_lex_type_len(type);
+        lex->pos = stop;
+        lex->tok.start = start;
+        lex->tok.stop = stop;
+        lex->tok.kind = MX_KIND_NIL;
+        lex->tok.type = type;
+        lex->tok.name = NULL;
+        return NULL;
+    } else {
+        mx_lex_scan_t got = mx_lex_scan(lex);
+        if (got.error == NULL) {
+            lex->tok = got.tok;
+        }
+        return got.error;
+    }
 }
 
 mx_lex_type_t mx_lex_peek(mx_lex_t *lex) {

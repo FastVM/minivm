@@ -75,16 +75,13 @@ mx_obj_table_t *mx_table_new_pack(mx_t *vm, const mx_obj_t *src, uint32_t count,
 
 uint32_t mx_table_key_hash(mx_obj_t key) {
     if (mx_obj_is_int(key)) {
-        int64_t n = mx_obj_get_int(key);
-        return (uint32_t)((uint64_t)n ^ ((uint64_t)n >> MX_TABLE_HASH_FOLD)) * MX_TABLE_HASH_INT_MULT;
+        return mx_table_hash_bits((uint64_t)mx_obj_get_int(key));
     } else if (mx_obj_is_float(key)) {
         double n = mx_obj_get_float(key);
         if (mx_obj_float_fits_int(n) && floor(n) == n) {
-            int64_t i = (int64_t)n;
-            return (uint32_t)((uint64_t)i ^ ((uint64_t)i >> MX_TABLE_HASH_FOLD)) * MX_TABLE_HASH_INT_MULT;
+            return mx_table_hash_bits((uint64_t)(int64_t)n);
         } else {
-            uint64_t bits = key.val.bits;
-            return (uint32_t)(bits ^ (bits >> MX_TABLE_HASH_FOLD)) * MX_TABLE_HASH_FLOAT_MULT;
+            return mx_table_hash_bits(key.val.bits ^ (key.val.bits >> 32));
         }
     } else if (mx_obj_is_string(key)) {
         return mx_str_content_hash(mx_obj_get_string(key));
@@ -165,16 +162,13 @@ mx_obj_t mx_table_get_slow(mx_obj_table_t *tbl, mx_obj_t key) {
         }
         return mx_obj_of_nil();
     } else {
-        size_t look = mx_table_key_hash(key) & mask;
+        uint32_t hash = mx_table_key_hash(key);
+        size_t look = hash & mask;
         for (size_t probe = 0; probe < len; probe++) {
             const mx_table_entry_t *e = &tbl->entries[look];
-            mx_obj_t found_key = mx_table_entry_key(e);
-            if (mx_obj_is_nil(found_key)) {
+            if (e->key_kind == MX_KIND_NIL) {
                 return mx_obj_of_nil();
-            } else if (found_key.kind == key.kind && found_key.val.bits == key.val.bits) {
-                return mx_table_entry_val(e);
-            } else if ((found_key.kind == key.kind || (mx_obj_is_number(key) && mx_obj_is_number(found_key)))
-                && mx_table_key_eq(key, found_key)) {
+            } else if (e->hash == hash && ((e->key_kind == key.kind && e->key.bits == key.val.bits) || mx_table_key_eq(key, mx_table_entry_key(e)))) {
                 return mx_table_entry_val(e);
             }
             look = (look + 1) & mask;
@@ -184,6 +178,29 @@ mx_obj_t mx_table_get_slow(mx_obj_table_t *tbl, mx_obj_t key) {
 }
 
 mx_table_slot_t mx_table_get_string_slot(mx_obj_table_t *tbl, mx_obj_t key) {
+    const mx_str_t *kb = (const mx_str_t *)mx_ref_obj(key.val.ref);
+    uint32_t hash = kb->hash;
+    if (tbl->entries == NULL || kb->is_rope || hash == 0) {
+        return mx_table_get_string_slot_slow(tbl, key);
+    } else {
+        size_t mask = mx_table_hash_cap(tbl) - 1;
+        size_t look = hash & mask;
+        for (size_t probe = 0; probe <= mask; probe++) {
+            const mx_table_entry_t *e = &tbl->entries[look];
+            if (e->key_kind == MX_KIND_NIL) {
+                return (mx_table_slot_t) { .value = mx_obj_of_nil(), .slot = -1 };
+            } else if (e->key_kind == MX_KIND_STRING && e->hash == hash && e->key.bits == key.val.bits) {
+                return (mx_table_slot_t) { .value = mx_table_entry_val(e), .slot = (int32_t)look };
+            } else if (e->key_kind == MX_KIND_STRING && e->hash == hash) {
+                return mx_table_get_string_slot_slow(tbl, key);
+            }
+            look = (look + 1) & mask;
+        }
+        return (mx_table_slot_t) { .value = mx_obj_of_nil(), .slot = -1 };
+    }
+}
+
+mx_table_slot_t mx_table_get_string_slot_slow(mx_obj_table_t *tbl, mx_obj_t key) {
     if (tbl->used == 0 || tbl->entries == NULL) {
         return (mx_table_slot_t) { .value = mx_obj_of_nil(), .slot = -1 };
     }
@@ -222,12 +239,13 @@ int32_t mx_table_hash_slot(mx_obj_table_t *tbl, mx_obj_t key) {
     }
     size_t len = mx_table_hash_cap(tbl);
     size_t mask = len - 1;
-    size_t look = mx_table_key_hash(key) & mask;
+    uint32_t hash = mx_table_key_hash(key);
+    size_t look = hash & mask;
     for (size_t probe = 0; probe < len; probe++) {
-        mx_obj_t found_key = mx_table_entry_key(&tbl->entries[look]);
-        if (mx_obj_is_nil(found_key)) {
+        const mx_table_entry_t *e = &tbl->entries[look];
+        if (e->key_kind == MX_KIND_NIL) {
             return -1;
-        } else if (mx_table_key_eq(key, found_key)) {
+        } else if (e->hash == hash && mx_table_key_eq(key, mx_table_entry_key(e))) {
             return (int32_t)look;
         }
         look = (look + 1) & mask;
@@ -358,9 +376,7 @@ int32_t mx_table_hash_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t raw, 
         if (mx_obj_is_nil(table_key)) {
             break;
         }
-        bool is_same = (table_key.kind == key.kind && table_key.val.bits == key.val.bits)
-            || ((table_key.kind == key.kind || (mx_obj_is_number(key) && mx_obj_is_number(table_key))) && mx_table_key_eq(key, table_key));
-        if (is_same) {
+        if (e->hash == hash && ((table_key.kind == key.kind && table_key.val.bits == key.val.bits) || mx_table_key_eq(key, table_key))) {
             bool was_dead = e->val_kind == MX_KIND_NIL;
             if (mx_obj_is_nil(value)) {
                 if (mx_obj_is_number(key)) {

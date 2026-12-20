@@ -5,6 +5,7 @@
 #define MX_HEADER_LUA_FRONT_LEX
 
 #include "../../value/error.h"
+#include "../../value/obj.h"
 #include "../../value/string.h"
 #include "../../vm/vm.h"
 
@@ -83,6 +84,7 @@ enum {
     MX_LEX_TYPE_DOT,
     MX_LEX_TYPE_CONCAT,
     MX_LEX_TYPE_DOTS,
+    MX_LEX_TYPE_OTHER,
 };
 
 struct mx_lex_token_t {
@@ -141,6 +143,7 @@ bool mx_lex_byte_is_name(uint8_t c);
 bool mx_lex_byte_is_digit(uint8_t c);
 bool mx_lex_byte_is_hex(uint8_t c);
 bool mx_lex_byte_is_space(uint8_t c);
+bool mx_lex_byte_is_print(uint8_t c);
 uint64_t mx_lex_hex_value(uint8_t c);
 mx_error_t *mx_lex_error_finish(mx_lex_t *lex, mx_str_t *msg, uint32_t at);
 uint8_t mx_lex_at(mx_lex_t *lex, uint32_t pos);
@@ -149,18 +152,24 @@ int64_t mx_lex_open_level(mx_lex_t *lex, uint32_t pos);
 mx_lex_long_t mx_lex_long_body(mx_lex_t *lex, uint32_t open_start, int64_t level, const char *what);
 mx_obj_t mx_lex_long_value(mx_lex_t *lex, uint32_t start, uint32_t stop);
 void mx_lex_utf8_encode(mx_str_t *buf, uint64_t cp);
-mx_error_t *mx_lex_escape_error(mx_lex_t *lex, uint32_t start, const char *msg);
+mx_error_t *mx_lex_escape_error(mx_lex_t *lex, uint32_t start, uint32_t esc_at, const char *msg);
 mx_error_t *mx_lex_escape(mx_lex_t *lex, mx_str_t *buf, uint32_t start);
 mx_lex_scan_t mx_lex_short_string(mx_lex_t *lex);
 mx_lex_scan_t mx_lex_number(mx_lex_t *lex);
+mx_obj_int_t mx_lex_decimal(const char *src, uint32_t start, uint32_t stop);
+mx_lex_scan_t mx_lex_number_text(mx_lex_t *lex, uint32_t start, uint32_t stop, bool is_int, bool is_hex);
 mx_lex_type_t mx_lex_keyword(const char *src, uint32_t start, uint32_t stop);
 mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c);
+uint32_t mx_lex_type_len(mx_lex_type_t type);
+bool mx_lex_is_operator_at(mx_lex_t *lex, uint32_t at);
+mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c);
 mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex);
 mx_lex_scan_t mx_lex_scan(mx_lex_t *lex);
 
 mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src);
 void mx_lex_free(mx_lex_t *lex);
 mx_error_t *mx_lex_next(mx_lex_t *lex);
+mx_error_t *mx_lex_next_scan(mx_lex_t *lex);
 mx_lex_type_t mx_lex_peek(mx_lex_t *lex);
 const char *mx_lex_type_name(mx_lex_type_t type);
 mx_error_t *mx_lex_error_slice(mx_lex_t *lex, uint32_t start, uint32_t stop, const char *fmt, ...);

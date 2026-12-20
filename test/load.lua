@@ -1,0 +1,70 @@
+local function call(f, ...)
+    return f(...)
+end
+
+local function tail(f, x)
+    return f(x)
+end
+
+local total = 0
+for i = 1, 3000 do
+    local f = load("local x = ... return x + " .. i)
+    assert(call(f, 1) == 1 + i)
+    assert(tail(f, 2) == 2 + i)
+    if i % 7 == 0 then
+        local obj = setmetatable({}, {__call = load("local self, y = ... return y * " .. i)})
+        assert(obj(3) == 3 * i)
+    end
+    if i % 11 == 0 then
+        local g = load(string.dump(load("return function(a) return a - " .. i .. " end")))()
+        assert(g(i) == 0)
+    end
+    if i % 13 == 0 then
+        local co = coroutine.wrap(load("local a = coroutine.yield(1) return a + " .. i))
+        assert(co() == 1)
+        assert(co(5) == 5 + i)
+    end
+    total = total + i
+    if i % 500 == 0 then
+        collectgarbage()
+    end
+end
+
+local keep = {}
+for i = 1, 50 do
+    keep[i] = load("return " .. i)
+end
+collectgarbage()
+collectgarbage()
+for i = 1, 50 do
+    assert(keep[i]() == i)
+    assert(call(keep[i]) == i)
+end
+
+for i = 1, 20000 do
+    assert(load("return " .. i .. " * 2")() == i * 2)
+end
+
+for i = 1, 2000 do
+    local line = i % 7 + 1
+    local ok, msg = pcall(load(string.rep("\n", line - 1) .. "error('e', 1)", "=c" .. i))
+    assert(not ok and msg == "c" .. i .. ":" .. line .. ": e", msg)
+    collectgarbage()
+end
+
+local slot = {}
+local function run(n)
+    local s = 0
+    for i = 1, n do
+        s = s + slot.f(i)
+    end
+    return s
+end
+for round = 1, 60 do
+    slot.f = load("local x = ... return x + " .. (round % 10))
+    assert(run(300) == 45150 + 300 * (round % 10))
+    collectgarbage()
+    collectgarbage()
+end
+
+print("ok")

@@ -21,10 +21,14 @@
 #define MX_STD_CFN_MAX_UPVALS 255
 #define MX_STD_MIN_RADIX 2
 #define MX_STD_MAX_RADIX 36
-#define MX_STD_FMT_OUT_CAP 256
+#define MX_STD_FMT_PRECISION_MAX 99
+#define MX_STD_FMT_FIXED_DEFAULT 6
+#define MX_STD_FMT_FIXED_MAX 9
+#define MX_STD_FMT_OUT_CAP (1 + DBL_MAX_10_EXP + 1 + 1 + MX_STD_FMT_PRECISION_MAX + 1)
 #define MX_STD_MAX_STRING INT32_MAX
 #define MX_STD_QUALNAME_CAP 64
 #define MX_STD_IO_NUMBUF 201
+#define MX_STD_GMATCH_FAST_CAPS 8
 
 typedef int32_t mx_std_status_t;
 enum {
@@ -53,6 +57,13 @@ enum {
     MX_STD_PACK_PADDING,
     MX_STD_PACK_PADDALIGN,
     MX_STD_PACK_NOP,
+};
+
+typedef uint8_t mx_std_str_map_t;
+enum {
+    MX_STD_STR_MAP_UPPER,
+    MX_STD_STR_MAP_LOWER,
+    MX_STD_STR_MAP_REVERSE,
 };
 
 typedef int32_t mx_std_slot_t;
@@ -212,6 +223,7 @@ void mx_ffi_base_rawget(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_base_rawget_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_rawlen(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_rawset(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_base_rawset_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_select(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_base_select_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_setmetatable(mx_t *vm, size_t nargs, mx_obj_t *args);
@@ -243,6 +255,12 @@ bool mx_ffi_string_byte_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_string_char_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_string_rep_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_string_upper(mx_t *vm, size_t nargs, mx_obj_t *args);
+mx_obj_t mx_std_str_mapped(mx_t *vm, const mx_str_t *src, mx_std_str_map_t map);
+bool mx_ffi_string_mapped_fast(mx_t *vm, size_t nargs, mx_obj_t *args, mx_std_str_map_t map);
+bool mx_ffi_string_upper_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_string_lower_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_string_reverse_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_string_find_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_string_pack(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_string_unpack(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_string_packsize(mx_t *vm, size_t nargs, mx_obj_t *args);
@@ -250,11 +268,14 @@ void mx_ffi_string_packsize(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_table_concat(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_table_concat_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_table_append_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_std_table_is_bare(mx_t *vm, mx_obj_t t);
 bool mx_std_table_is_raw(mx_t *vm, mx_obj_t t, int64_t n);
 void mx_ffi_table_sort(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_table_insert_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_table_insert(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_table_unpack_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_table_pack_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+void mx_ffi_table_pack(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_table_unpack(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_table_remove_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_table_remove(mx_t *vm, size_t nargs, mx_obj_t *args);
@@ -283,14 +304,23 @@ void mx_ffi_math_sqrt(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_math_tan(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_math_tointeger(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_math_type(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_type_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_unary_fast(mx_t *vm, size_t nargs, mx_obj_t *args, double (*fn)(double));
+bool mx_ffi_math_log_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_exp_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_sin_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_cos_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_random_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_math_ult(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_math_round_result(mx_t *vm, mx_obj_t *args, double d);
 bool mx_ffi_math_sqrt_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_math_floor_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_math_ceil_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_math_abs_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_all_numbers(size_t nargs, const mx_obj_t *args);
 bool mx_ffi_math_max_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_math_min_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_math_tointeger_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 
 void mx_ffi_coroutine_wrap_call(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_coroutine_wrap_fn(mx_t *vm, size_t nargs, mx_obj_t *args);
@@ -317,6 +347,7 @@ void mx_std_take_rets(mx_std_state_t *ls, int32_t from, mx_std_slot_t nresults);
 const mx_resume_t *mx_std_site(mx_std_state_t *ls);
 mx_varname_t mx_std_site_name(mx_std_state_t *ls);
 void mx_std_where(mx_std_state_t *ls, uint32_t level, mx_str_t *out);
+mx_error_where_t mx_std_where_of(mx_std_state_t *ls, uint32_t level);
 
 mx_std_slot_t mx_std_top(mx_std_state_t *ls);
 void mx_std_settop(mx_std_state_t *ls, mx_std_slot_t n);
@@ -494,6 +525,7 @@ int32_t mx_std_base_warn(mx_std_state_t *ls);
 int32_t mx_std_base_xpcall_args(mx_std_state_t *ls);
 
 void mx_std_tostr_into(mx_t *vm, mx_str_t *buf, mx_obj_t value);
+bool mx_std_is_space(char c);
 const char *mx_std_skip_space(const char *s);
 int32_t mx_std_base_digit(char c);
 mx_error_t *mx_std_base_error_of(mx_obj_t val, int64_t level);
@@ -515,6 +547,7 @@ int32_t mx_std_pat_push_captures(mx_std_state_t *ls, const char *s, const mx_pat
 mx_pattern_result_t mx_std_pat_match(mx_std_state_t *ls, mx_pattern_captures_t *scratch, const char *s, size_t len, const char *p, size_t lp, size_t init);
 void mx_std_gsub_append_rep(mx_std_state_t *ls, mx_std_buf_t *buf, const char *s, const mx_pattern_match_t *m);
 bool mx_std_gsub_add_value(mx_std_state_t *ls, mx_std_buf_t *buf, const char *s, const mx_pattern_match_t *m, mx_lua_type_t tr);
+bool mx_std_gsub_is_reentrant(mx_lua_type_t tr);
 void mx_std_str_addquoted(mx_std_buf_t *buf, const char *s, size_t len);
 void mx_std_str_addliteral(mx_std_state_t *ls, mx_std_buf_t *buf, int32_t arg);
 int32_t mx_std_str_find_aux(mx_std_state_t *ls, bool find);
@@ -531,9 +564,13 @@ bool mx_std_fmt_valid(const char *spec, const char *flags, bool has_precision);
 mx_std_fmt_step_t mx_std_fmt_badspec(mx_std_state_t *ls, const char *spec);
 void mx_std_fmt_addlenmod(char *spec, const char *mod);
 bool mx_std_fmt_int_g(mx_std_buf_t *buf, const char *spec, size_t speclen, double d);
+bool mx_std_fmt_fixed(mx_std_buf_t *buf, const char *spec, size_t speclen, double d);
+unsigned __int128 mx_std_fmt_scaled(double a, uint32_t precision);
+void mx_std_fmt_fixed_put(mx_std_buf_t *buf, bool is_neg, int64_t q, uint32_t width, uint32_t precision);
 mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const char *p, const char *end, int32_t arg);
 int32_t mx_std_string_gmatch(mx_std_state_t *ls);
 int32_t mx_std_string_gmatch_iter(mx_std_state_t *ls);
+void mx_ffi_string_gmatch_iter(mx_t *vm, size_t nargs, mx_obj_t *args);
 int32_t mx_std_string_gsub(mx_std_state_t *ls);
 int32_t mx_std_string_len(mx_std_state_t *ls);
 int32_t mx_std_string_lower(mx_std_state_t *ls);
@@ -575,7 +612,13 @@ int32_t mx_std_table_move(mx_std_state_t *ls);
 int32_t mx_std_table_pack(mx_std_state_t *ls);
 int32_t mx_std_table_remove(mx_std_state_t *ls);
 int32_t mx_std_table_sort(mx_std_state_t *ls);
+int32_t mx_std_table_sort_held(mx_std_state_t *ls, mx_obj_t cmp, int64_t n);
+void mx_std_sort_ints(int64_t *a, int64_t lo, int64_t hi);
+bool mx_std_objs_all_int(const mx_obj_t *objs, int64_t n);
+mx_obj_t mx_std_table_sorter(mx_std_state_t *ls);
 int32_t mx_std_table_unpack(mx_std_state_t *ls);
+
+extern const char mx_std_table_sort_src[];
 
 bool mx_std_table_proxies(mx_std_state_t *ls, mx_std_slot_t arg, mx_std_table_access_t need);
 void mx_std_table_check(mx_std_state_t *ls, mx_std_slot_t arg, mx_std_table_access_t need);

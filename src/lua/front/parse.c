@@ -78,8 +78,8 @@ void mx_parse_fn_open(mx_parse_t *d, mx_parse_fn_t *fn, uint32_t line, uint32_t 
         .last_out = UINT32_MAX,
     };
     d->fn = fn;
-    fn->func = mx_ir_func_new(&d->vm->arenas.ir, d->source);
-    fn->head = mx_ir_block_new(d->vm, &d->vm->arenas.ir, fn->func);
+    fn->func = mx_ir_func_new(d->vm->unit, d->source);
+    fn->head = mx_ir_block_new(d->vm, fn->func);
     mx_gen_track(d, fn->head);
     fn->func->start = start;
     fn->func->head = fn->head;
@@ -120,9 +120,6 @@ mx_ir_block_t *mx_parse_fn_close(mx_parse_t *d, uint32_t stop) {
     }
     func->stop = stop;
     mx_ir_blocks_seal(vm, &d->blocks, fn->first_block);
-    mx_mem_free(fn->upvals.ptr);
-    mx_mem_free(fn->upvals.is_const);
-    mx_mem_free(fn->locals.ptr);
     d->fn = fn->prev;
     return head;
 }
@@ -219,7 +216,7 @@ mx_parse_label_t *mx_parse_label_find(mx_parse_t *d, const char *name, uint32_t 
 void mx_parse_label_push(mx_parse_t *d, mx_parse_label_t label) {
     if (d->labels.len == d->labels.cap) {
         d->labels.cap = d->labels.cap * 2 + 16;
-        d->labels.ptr = mx_mem_realloc(d->labels.ptr, sizeof(mx_parse_label_t) * d->labels.cap);
+        d->labels.ptr = mx_scratch_resize(d->vm, d->labels.ptr, sizeof(mx_parse_label_t) * d->labels.len, sizeof(mx_parse_label_t) * d->labels.cap);
     }
     d->labels.ptr[d->labels.len] = label;
     d->labels.len += 1;
@@ -286,8 +283,9 @@ uint32_t mx_parse_bind_slot(mx_parse_t *d, const char *name) {
         } else {
             binds->cap = ocap * 2;
         }
-        binds->keys = mx_mem_calloc(sizeof(const char *) * binds->cap);
-        binds->vals = mx_mem_alloc(sizeof(uint32_t) * binds->cap);
+        binds->keys = mx_scratch_take(d->vm, sizeof(const char *) * binds->cap);
+        memset(binds->keys, 0, sizeof(const char *) * binds->cap);
+        binds->vals = mx_scratch_take(d->vm, sizeof(uint32_t) * binds->cap);
         for (uint32_t i = 0; i < ocap; i++) {
             if (okeys[i] != NULL) {
                 uint32_t at = mx_parse_bind_home(binds, okeys[i]);
@@ -298,8 +296,6 @@ uint32_t mx_parse_bind_slot(mx_parse_t *d, const char *name) {
                 binds->vals[at] = ovals[i];
             }
         }
-        mx_mem_free(okeys);
-        mx_mem_free(ovals);
     }
     uint32_t at = mx_parse_bind_home(binds, name);
     while (binds->keys[at] != NULL && binds->keys[at] != name) {
@@ -322,6 +318,8 @@ void mx_parse_vars_pop(mx_parse_t *d, uint32_t to) {
         d->binds.vals[slot] = var->shadow;
         if (var->is_global) {
             d->nglobals -= 1;
+        } else if (var->name != d->pack_name || fn->prev != NULL) {
+            fn->nlocals -= 1;
         }
         if (var->local != UINT32_MAX) {
             fn->locals.ptr[var->local].stop = d->lex.last_stop;
@@ -365,13 +363,15 @@ mx_error_t *mx_parse_scope_close(mx_parse_t *d) {
 mx_error_t *mx_parse_var_push(mx_parse_t *d, mx_parse_var_t var) {
     if (d->vars.len == d->vars.cap) {
         d->vars.cap = d->vars.cap * 2 + 32;
-        d->vars.ptr = mx_mem_realloc(d->vars.ptr, sizeof(mx_parse_var_t) * d->vars.cap);
+        d->vars.ptr = mx_scratch_resize(d->vm, d->vars.ptr, sizeof(mx_parse_var_t) * d->vars.len, sizeof(mx_parse_var_t) * d->vars.cap);
     }
     uint32_t slot = mx_parse_bind_slot(d, var.name);
     var.shadow = d->binds.vals[slot];
     d->binds.vals[slot] = d->vars.len;
     if (var.is_global) {
         d->nglobals += 1;
+    } else if (var.name != d->pack_name || d->fn->prev != NULL) {
+        d->fn->nlocals += 1;
     }
     d->vars.ptr[d->vars.len] = var;
     d->vars.len += 1;
@@ -380,18 +380,12 @@ mx_error_t *mx_parse_var_push(mx_parse_t *d, mx_parse_var_t var) {
 
 mx_error_t *mx_parse_var_new(mx_parse_t *d, const char *name, uint32_t reg, bool is_const, bool is_close, uint32_t start) {
     mx_parse_fn_t *fn = d->fn;
-    uint32_t count = 0;
-    for (uint32_t i = fn->first_var; i < d->vars.len; i++) {
-        if (!d->vars.ptr[i].is_global && d->vars.ptr[i].name != d->pack_name) {
-            count += 1;
-        }
-    }
-    if (count >= 200) {
+    if (fn->nlocals >= 200) {
         return mx_parse_limit(d, 200, "local variables");
     }
     if (fn->locals.len == fn->locals.cap) {
         fn->locals.cap = fn->locals.cap * 2 + 8;
-        fn->locals.ptr = mx_mem_realloc(fn->locals.ptr, sizeof(mx_ir_local_t) * fn->locals.cap);
+        fn->locals.ptr = mx_scratch_resize(d->vm, fn->locals.ptr, sizeof(mx_ir_local_t) * fn->locals.len, sizeof(mx_ir_local_t) * fn->locals.cap);
     }
     uint32_t local = fn->locals.len;
     fn->locals.ptr[local] = (mx_ir_local_t) {
@@ -459,8 +453,8 @@ mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char
     }
     if (fn->upvals.len == fn->upvals.cap) {
         fn->upvals.cap = fn->upvals.cap * 2 + 4;
-        fn->upvals.ptr = mx_mem_realloc(fn->upvals.ptr, sizeof(mx_ir_upval_t) * fn->upvals.cap);
-        fn->upvals.is_const = mx_mem_realloc(fn->upvals.is_const, sizeof(bool) * fn->upvals.cap);
+        fn->upvals.ptr = mx_scratch_resize(d->vm, fn->upvals.ptr, sizeof(mx_ir_upval_t) * fn->upvals.len, sizeof(mx_ir_upval_t) * fn->upvals.cap);
+        fn->upvals.is_const = mx_scratch_resize(d->vm, fn->upvals.is_const, sizeof(bool) * fn->upvals.len, sizeof(bool) * fn->upvals.cap);
     }
     uint32_t at = fn->upvals.len;
     fn->upvals.ptr[at] = (mx_ir_upval_t) {
@@ -540,7 +534,7 @@ mx_error_t *mx_parse_resolve(mx_parse_t *d, mx_parse_fn_t *fn, const char *name,
 mx_error_t *mx_parse_var_exp(mx_parse_t *d, const char *name, uint32_t start, mx_parse_found_t found, mx_parse_exp_t *e) {
     switch (found.kind) {
         case MX_PARSE_FOUND_LOCAL: {
-            *e = mx_gen_exp(MX_PARSE_EXP_LOCAL, start);
+            mx_gen_exp_init(e, MX_PARSE_EXP_LOCAL, start);
             e->arg = mx_gen_reg_arg(d->vars.ptr[found.index].reg);
             e->name = mx_gen_varname(d, name, MX_VARHINT_LOCAL);
             break;
@@ -552,7 +546,7 @@ mx_error_t *mx_parse_var_exp(mx_parse_t *d, const char *name, uint32_t start, mx
             break;
         }
         default: {
-            *e = mx_gen_exp(MX_PARSE_EXP_UPVAL, start);
+            mx_gen_exp_init(e, MX_PARSE_EXP_UPVAL, start);
             e->index = found.index;
             e->name = mx_gen_varname(d, name, MX_VARHINT_UPVALUE);
             break;
@@ -1305,9 +1299,6 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
 void mx_parse_fn_abandon(mx_parse_t *d) {
     mx_parse_fn_t *fn = d->fn;
     mx_parse_vars_pop(d, fn->first_var);
-    mx_mem_free(fn->upvals.ptr);
-    mx_mem_free(fn->upvals.is_const);
-    mx_mem_free(fn->locals.ptr);
     d->fn = fn->prev;
 }
 
@@ -1589,7 +1580,6 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
     if (list.error != NULL) {
         return list.error;
     } else if (nexps == 1 && ntargets == 1) {
-        mx_gen_discharge(d, &e);
         mx_gen_store(d, &targets[0], &e);
         return NULL;
     }
@@ -2137,6 +2127,8 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     mx_ir_arg_t cargs[2] = {mx_gen_reg_arg(base + 3), mx_gen_lit(mx_obj_intern(d->vm, "(for state)"))};
     mx_gen_call_prim(d, mx_prim_close_check, cargs, 2, start);
     d->fn->free_reg = base + 4;
+    uint32_t first_reg = base + 4;
+    mx_gen_move(d, first_reg, mx_gen_reg_arg(base + 2));
     mx_ir_block_t *top = mx_gen_block(d);
     mx_ir_block_t *exit = mx_gen_block(d);
     mx_gen_enter(d, top);
@@ -2148,11 +2140,10 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     };
     call->args[0] = mx_gen_reg_arg(base);
     call->args[1] = mx_gen_reg_arg(base + 1);
-    call->args[2] = mx_gen_reg_arg(base + 2);
+    call->args[2] = mx_gen_reg_arg(first_reg);
     mx_parse_exp_t ce = mx_gen_exp(MX_PARSE_EXP_CALL, start);
     ce.call = call;
     mx_gen_call(d, &ce, nnames);
-    uint32_t first_reg = base + 4;
     mx_parse_scope_t scope;
     mx_parse_scope_open(d, &scope, false);
     at = d->lex.last_stop;
@@ -2168,7 +2159,6 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     eargs[1] = mx_gen_lit(mx_obj_of_nil());
     mx_gen_branch(d, (mx_ir_branch_t) { .op = MX_IR_BRANCH_OPCODE_IF_EQ, .args = eargs, .targets = {exit, cont}, .range = mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}) });
     d->fn->cur = cont;
-    mx_gen_move(d, base + 2, mx_gen_reg_arg(first_reg));
     error = mx_parse_block(d);
     if (error == NULL) {
         error = mx_parse_scope_close(d);
@@ -2300,7 +2290,7 @@ void mx_parse_goto_push(mx_parse_t *d, const char *name, uint32_t start) {
     }
     if (d->gotos.len == d->gotos.cap) {
         d->gotos.cap = d->gotos.cap * 2 + 16;
-        d->gotos.ptr = mx_mem_realloc(d->gotos.ptr, sizeof(mx_parse_goto_t) * d->gotos.cap);
+        d->gotos.ptr = mx_scratch_resize(d->vm, d->gotos.ptr, sizeof(mx_parse_goto_t) * d->gotos.len, sizeof(mx_parse_goto_t) * d->gotos.cap);
     }
     d->gotos.ptr[d->gotos.len] = (mx_parse_goto_t) {
         .name = name,
@@ -2590,19 +2580,9 @@ void mx_parse_init(mx_parse_t *d, mx_t *vm, const mx_source_t *source, const cha
 
 void mx_parse_free(mx_parse_t *d) {
     for (uint32_t i = 0; i < d->blocks.len; i++) {
-        mx_mem_free(d->blocks.ptr[i]->code);
         d->blocks.ptr[i]->code = NULL;
         d->blocks.ptr[i]->code_len = 0;
     }
-    mx_mem_free(d->blocks.ptr);
-    mx_mem_free(d->vars.ptr);
-    mx_mem_free(d->holes.ptr);
-    mx_mem_free(d->gotos.ptr);
-    mx_mem_free(d->labels.ptr);
-    mx_mem_free(d->names.from);
-    mx_mem_free(d->names.to);
-    mx_mem_free(d->binds.keys);
-    mx_mem_free(d->binds.vals);
     mx_lex_free(&d->lex);
 }
 

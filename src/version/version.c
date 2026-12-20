@@ -2,6 +2,7 @@
 #include "version.h"
 #include "lower.h"
 #include "../value/obj.h"
+#include "../vm/gc.h"
 
 mx_location_range_t mx_resume_range(const mx_resume_t *rec) {
     return mx_ir_block_range(rec->site, rec->site_at);
@@ -32,7 +33,7 @@ uint32_t mx_version_kinds_hash(const mx_kind_t *kinds, uint32_t n) {
     }
 }
 
-const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint32_t n) {
+const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint32_t n, uint32_t hash) {
     if (n == 0) {
         return NULL;
     }
@@ -56,7 +57,6 @@ const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint3
         }
         mx_mem_free(old);
     }
-    uint32_t hash = mx_version_kinds_hash(kinds, n);
     uint32_t at = hash & (vm->kind_vecs.cap - 1);
     while (vm->kind_vecs.ptr[at].ptr != NULL) {
         mx_kind_vec_t *e = &vm->kind_vecs.ptr[at];
@@ -65,7 +65,7 @@ const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint3
         }
         at = (at + 1) & (vm->kind_vecs.cap - 1);
     }
-    mx_kind_t *canonical = mx_ir_alloc(vm, sizeof(mx_kind_t) * n);
+    mx_kind_t *canonical = mx_arena_alloc(&vm->arenas.ir, sizeof(mx_kind_t) * n);
     memcpy(canonical, kinds, sizeof(mx_kind_t) * n);
     vm->stats.version_bytes += (uint32_t)(sizeof(mx_kind_t) * n);
     vm->kind_vecs.ptr[at] = (mx_kind_vec_t) {
@@ -77,15 +77,16 @@ const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint3
     return canonical;
 }
 
-void mx_version_caches_free(mx_t *vm) {
-    mx_version_cache_t *cache = vm->version_caches;
+void mx_version_caches_free(mx_version_cache_t *cache) {
     while (cache != NULL) {
         mx_version_cache_t *next = cache->next;
         mx_mem_free(cache->list.ptr);
         mx_mem_free(cache->table.ptr);
         cache = next;
     }
-    vm->version_caches = NULL;
+}
+
+void mx_version_kinds_free(mx_t *vm) {
     mx_mem_free(vm->kind_vecs.ptr);
     vm->kind_vecs = (mx_kind_vecs_t) {};
 }
@@ -93,7 +94,7 @@ void mx_version_caches_free(mx_t *vm) {
 uintptr_t *mx_version_slot(mx_t *vm, mx_ir_block_t *block) {
     mx_ir_func_t *func = block->func;
     if (func->versions == NULL) {
-        func->versions = mx_ir_alloc(vm, sizeof(uintptr_t) * func->nblocks);
+        func->versions = mx_arena_alloc(&func->unit->ir, sizeof(uintptr_t) * func->nblocks);
         memset(func->versions, 0, sizeof(uintptr_t) * func->nblocks);
         vm->stats.version_bytes += (uint32_t)(sizeof(uintptr_t) * func->nblocks);
     }
@@ -106,10 +107,11 @@ void mx_version_slot_add(mx_t *vm, uintptr_t *slot, mx_version_t *rb) {
     } else {
         mx_version_cache_t *cache;
         if ((*slot & 1) == 0) {
-            cache = mx_ir_alloc(vm, sizeof(mx_version_cache_t));
-            *cache = (mx_version_cache_t) { .next = vm->version_caches };
+            mx_unit_t *unit = rb->block->func->unit;
+            cache = mx_arena_alloc(&unit->ir, sizeof(mx_version_cache_t));
+            *cache = (mx_version_cache_t) { .next = unit->caches };
             vm->stats.version_bytes += sizeof(mx_version_cache_t);
-            vm->version_caches = cache;
+            unit->caches = cache;
             mx_version_cache_add(cache, (mx_version_t *)*slot);
             *slot = (uintptr_t)cache | 1;
         } else {
@@ -119,9 +121,8 @@ void mx_version_slot_add(mx_t *vm, uintptr_t *slot, mx_version_t *rb) {
     }
 }
 
-uint32_t mx_version_key_hash(const mx_kind_t *kinds, uint32_t nkinds, uint32_t start_at, bool is_hooked) {
-    uint32_t h = mx_version_kinds_hash(kinds, nkinds);
-    return (h ^ (start_at * 2 + (uint32_t)is_hooked)) * MX_VM_FNV_PRIME;
+uint32_t mx_version_key_hash(uint32_t kinds_hash, uint32_t start_at, bool is_hooked) {
+    return (kinds_hash ^ (start_at * 2 + (uint32_t)is_hooked)) * MX_VM_FNV_PRIME;
 }
 
 void mx_version_cache_add(mx_version_cache_t *cache, mx_version_t *rb) {
@@ -190,7 +191,8 @@ mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t 
         nkinds -= 1;
     }
     bool is_hooked = vm->is_hooked;
-    uint32_t hash = mx_version_key_hash(kinds, nkinds, start_at, is_hooked);
+    uint32_t kinds_hash = mx_version_kinds_hash(kinds, nkinds);
+    uint32_t hash = mx_version_key_hash(kinds_hash, start_at, is_hooked);
     mx_version_t *found;
     if ((*slot & 1) != 0) {
         found = mx_version_cache_find((const mx_version_cache_t *)(*slot - 1), hash, kinds, nkinds, start_at, is_hooked);
@@ -202,8 +204,10 @@ mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t 
     if (found != NULL) {
         return found;
     }
-    const mx_kind_t *interned = mx_version_kinds_intern(vm, kinds, nkinds);
-    mx_version_t *rb = mx_arena_alloc(&vm->arenas.code, sizeof(mx_version_t));
+    const mx_kind_t *interned = mx_version_kinds_intern(vm, kinds, nkinds, kinds_hash);
+    mx_unit_t *unit = block->func->unit;
+    size_t before = mx_unit_bytes(unit);
+    mx_version_t *rb = mx_arena_alloc(&unit->code, sizeof(mx_version_t));
     *rb = (mx_version_t) {
         .block = block,
         .kinds = interned,
@@ -219,6 +223,7 @@ mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t 
     vm->stats.version_bytes += sizeof(mx_version_t);
     mx_version_slot_add(vm, slot, rb);
     mx_lower_version(vm, rb);
+    mx_gc_note_bytes(vm, mx_unit_bytes(unit) - before);
     return rb;
 }
 

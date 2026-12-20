@@ -32,6 +32,7 @@ void mx_jit_varargs(mx_jit_cc_t *cc);
 int32_t mx_jit_slot_typed(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_kind_t kind, uint8_t *stub);
 int32_t mx_jit_slot_mixed(mx_jit_cc_t *cc, mx_x64_reg_t t, uint64_t at, mx_kind_t kind, uint8_t *stub);
 void mx_jit_set_int(mx_jit_cc_t *cc, mx_hop_t hop);
+void mx_jit_clear_int(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint8_t *stub);
 void mx_jit_set_var(mx_jit_cc_t *cc);
 mx_jit_miss_t mx_jit_set_probe(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, mx_kind_t key_kind, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);
 void mx_jit_insert_str(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k, uint64_t lit, mx_kind_t kind, const mx_code_arg_t *arg, uint8_t *stub);

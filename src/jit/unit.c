@@ -851,12 +851,6 @@ bool mx_jit_hop_quiet(mx_hop_t hop) {
         case MX_HOP_ADD_I64_RR:
         case MX_HOP_ADD_I64_RI:
         case MX_HOP_ADD_I64_IR:
-        case MX_HOP_ADD_I64_RI_BR_LT_RR:
-        case MX_HOP_ADD_I64_RI_BR_LT_RI:
-        case MX_HOP_ADD_I64_RI_BR_LE_RR:
-        case MX_HOP_ADD_I64_RI_BR_LE_RI:
-        case MX_HOP_ADD_I64_RI_BR_EQ_RR:
-        case MX_HOP_ADD_I64_RI_BR_EQ_RI:
         case MX_HOP_SUB_I64_RR:
         case MX_HOP_SUB_I64_RI:
         case MX_HOP_SUB_I64_IR:
@@ -999,8 +993,8 @@ bool mx_jit_hop_lagless(mx_hop_t hop) {
 
 void mx_jit_unit(mx_jit_cc_t *cc) {
     mx_t *vm = cc->vm;
-    uint8_t *hot_end = vm->jit.mem + MX_JIT_COLD_OFFSET;
-    uint8_t *cold_end = vm->jit.mem + MX_JIT_REGION_BYTES;
+    uint8_t *hot_end = vm->jit.hot_end;
+    uint8_t *cold_end = vm->jit.cold_end;
     mx_jit_tails(cc);
     mx_jit_tail_code(cc, &cc->cold);
     cc->first_tail = cc->tail;
@@ -1081,15 +1075,16 @@ void mx_jit_unit(mx_jit_cc_t *cc) {
 
 bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
     mx_jit_t *jit = &vm->jit;
-    if (rb->is_hooked || jit->hot + MX_JIT_MARGIN > jit->mem + MX_JIT_COLD_OFFSET || jit->cold + MX_JIT_MARGIN > jit->mem + MX_JIT_REGION_BYTES) {
+    if (rb->is_hooked || !mx_jit_room(vm)) {
         return false;
     } else {
         if (jit->slots[MX_JIT_SLOT_LOOKUP] == NULL) {
-            mx_x64_t a = { .p = jit->hot };
+            mx_x64_t a = { .p = jit->stub_end };
             mx_jit_stub_lookup(vm, &a);
-            jit->hot = a.p;
+            jit->stub_end = a.p;
         }
         vm->stats.jit_versions += 1;
+        jit->refs.len = 0;
         mx_jit_cc_t start = {
             .vm = vm,
             .rb = rb,
@@ -1125,12 +1120,105 @@ bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
             mx_jit_unit(&again);
             cc = again;
         }
+        mx_jit_pin_refs(vm, rb->block->func->unit, start.hot.p, cc.hot.p, start.cold.p, cc.cold.p);
         jit->hot = cc.hot.p;
         jit->cold = cc.cold.p;
+        mx_jit_chunk_own(vm, rb->block->func->unit);
         rb->is_loop = cc.nhead != 0;
         mx_code_entry(rb->code)->entry = cc.entry;
         return true;
     }
+}
+
+void mx_jit_note_ref(const mx_jit_cc_t *cc, const void *ptr) {
+    mx_jit_refs_t *refs = &cc->vm->jit.refs;
+    if (refs->len == refs->cap) {
+        refs->cap = refs->cap * 2 + 64;
+        refs->ptr = mx_mem_realloc(refs->ptr, sizeof(uintptr_t) * refs->cap);
+    }
+    refs->ptr[refs->len] = (uintptr_t)ptr;
+    refs->len += 1;
+}
+
+int mx_jit_span_cmp(const void *a, const void *b) {
+    const mx_jit_span_t *x = a;
+    const mx_jit_span_t *y = b;
+    if (x->lo < y->lo) {
+        return -1;
+    } else if (x->lo > y->lo) {
+        return 1;
+    } else {
+        return 0;
+    }
+}
+
+void mx_jit_spans_add(mx_jit_spans_t *spans, mx_unit_t *unit, mx_arena_chunk_t *chunk) {
+    for (mx_arena_chunk_t *c = chunk; c != NULL; c = c->next) {
+        if (spans->len == spans->cap) {
+            spans->cap = spans->cap * 2 + 64;
+            spans->ptr = mx_mem_realloc(spans->ptr, sizeof(mx_jit_span_t) * spans->cap);
+        }
+        uintptr_t lo = (uintptr_t)c;
+        uintptr_t hi = lo + c->size;
+        spans->ptr[spans->len] = (mx_jit_span_t) { .lo = lo, .hi = hi, .unit = unit };
+        spans->len += 1;
+        if (lo < spans->lo) {
+            spans->lo = lo;
+        }
+        if (hi > spans->hi) {
+            spans->hi = hi;
+        }
+    }
+}
+
+void mx_jit_pin_at(const mx_jit_spans_t *spans, mx_unit_t *owner, uintptr_t at) {
+    if (at >= spans->lo && at < spans->hi) {
+        size_t lo = 0;
+        size_t hi = spans->len;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (spans->ptr[mid].lo <= at) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if (lo > 0 && at < spans->ptr[lo - 1].hi) {
+            mx_unit_pin(owner, spans->ptr[lo - 1].unit);
+        }
+    }
+}
+
+void mx_jit_pin_scan(const mx_jit_spans_t *spans, mx_unit_t *owner, const uint8_t *from, const uint8_t *to) {
+    for (const uint8_t *p = from; p + sizeof(uint32_t) <= to; p++) {
+        uint32_t narrow;
+        memcpy(&narrow, p, sizeof(narrow));
+        mx_jit_pin_at(spans, owner, narrow);
+        if (p + sizeof(uint64_t) <= to) {
+            uint64_t wide;
+            memcpy(&wide, p, sizeof(wide));
+            mx_jit_pin_at(spans, owner, (uintptr_t)wide);
+        }
+    }
+}
+
+void mx_jit_pin_refs(mx_t *vm, mx_unit_t *owner, const uint8_t *hot_from, const uint8_t *hot_to, const uint8_t *cold_from, const uint8_t *cold_to) {
+    mx_jit_spans_t spans = { .lo = UINTPTR_MAX, .hi = 0 };
+    for (mx_unit_t *unit = vm->units; unit != NULL; unit = unit->next) {
+        if (unit != owner && unit->last_pinner != owner) {
+            mx_jit_spans_add(&spans, unit, unit->ir.chunks);
+            mx_jit_spans_add(&spans, unit, unit->code.chunks);
+        }
+    }
+    if (spans.len != 0) {
+        qsort(spans.ptr, spans.len, sizeof(mx_jit_span_t), mx_jit_span_cmp);
+        for (size_t i = 0; i < vm->jit.refs.len; i++) {
+            mx_jit_pin_at(&spans, owner, vm->jit.refs.ptr[i]);
+        }
+        mx_jit_pin_scan(&spans, owner, hot_from, hot_to);
+        mx_jit_pin_scan(&spans, owner, cold_from, cold_to);
+    }
+    mx_mem_free(spans.ptr);
 }
 
 void mx_jit_recompile(mx_t *vm, mx_version_t *rb) {

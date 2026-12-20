@@ -11,8 +11,10 @@ uint8_t *mx_jit_entry_of(const mx_jit_cc_t *cc, uint8_t *code, uint32_t info) {
     if (entry == cc->vm->jit.back) {
         return NULL;
     } else if ((info & 1) == 0 && mx_code_version(code)->block->id > cc->rb->block->id) {
+        mx_jit_note_ref(cc, code);
         return entry + cc->vm->jit.poll_len;
     } else {
+        mx_jit_note_ref(cc, code);
         return entry;
     }
 }
