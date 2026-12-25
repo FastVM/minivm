@@ -23,19 +23,68 @@ void mx_jit_upval_load(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index, mx_kind
     mx_x64_patch(done, cc->hot.p);
 }
 
-bool mx_jit_has_outer_cells(const mx_jit_cc_t *cc) {
-    for (uint32_t i = 0; i < cc->ninline; i++) {
-        if (cc->stack[i].rb->block->func->has_cells) {
-            return true;
+bool mx_jit_is_outer_cell(const mx_jit_cc_t *cc, uint32_t abs) {
+    if (abs >= cc->off) {
+        return false;
+    } else {
+        uint32_t base = cc->off;
+        for (uint32_t i = cc->ninline; i > 0; i--) {
+            const mx_version_t *rb = cc->stack[i - 1].rb;
+            base -= cc->stack[i - 1].k;
+            if (abs >= base) {
+                uint32_t reg = abs - base;
+                return (reg < rb->nout && mx_kind_is_cell(rb->out[reg])) || (reg < rb->nkinds && mx_kind_is_cell(rb->kinds[reg]));
+            }
+        }
+        return false;
+    }
+}
+
+void mx_jit_cells_sync(mx_jit_cc_t *cc) {
+    for (uint32_t i = 0; i < 16; i++) {
+        mx_jit_cache_t *c = &cc->g[i];
+        if (c->is_used && c->is_dirty && mx_jit_is_outer_cell(cc, c->reg)) {
+            mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), (mx_x64_reg_t)i);
+            c->is_dirty = false;
+        }
+        if (c->is_used && c->lend == MX_JIT_LEND_DIRTY && mx_jit_is_outer_cell(cc, c->lent)) {
+            mx_jit_store_lent(cc, &cc->hot, (uint8_t)i);
+            c->lend = MX_JIT_LEND_CLEAN;
         }
     }
-    return false;
+    for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
+        mx_jit_cache_t *c = &cc->x[i];
+        if (c->is_used && c->is_dirty && mx_jit_is_outer_cell(cc, c->reg)) {
+            mx_x64_movsd_store(&cc->hot, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), i);
+            c->is_dirty = false;
+        }
+    }
+}
+
+void mx_jit_cells_drop(mx_jit_cc_t *cc) {
+    mx_jit_cells_sync(cc);
+    for (uint32_t i = 0; i < 16; i++) {
+        mx_jit_cache_t *c = &cc->g[i];
+        if (c->is_used && c->lend != MX_JIT_LEND_NONE && mx_jit_is_outer_cell(cc, c->lent)) {
+            c->lend = MX_JIT_LEND_NONE;
+        }
+        if (c->is_used && mx_jit_is_outer_cell(cc, c->reg)) {
+            mx_jit_drop(cc, c->reg - cc->off);
+        }
+    }
+    for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
+        if (cc->x[i].is_used && mx_jit_is_outer_cell(cc, cc->x[i].reg)) {
+            mx_jit_drop(cc, cc->x[i].reg - cc->off);
+        }
+    }
 }
 
 uint32_t mx_jit_upval_get(mx_jit_cc_t *cc) {
     const mx_code_upval_get_t *op = (const void *)cc->ip;
-    if (cc->rb->block->func->has_cells || mx_jit_has_outer_cells(cc)) {
+    if (cc->rb->block->func->has_cells) {
         mx_jit_flush(cc);
+    } else {
+        mx_jit_cells_sync(cc);
     }
     const mx_resume_t *rec = op->rec;
     uint32_t out = op->out;
@@ -119,8 +168,10 @@ void mx_jit_upval_fetch(mx_x64_t *a, mx_x64_reg_t cl, uint32_t index) {
 
 void mx_jit_upval_guard(mx_jit_cc_t *cc) {
     const mx_code_upval_guard_t *op = (const void *)cc->ip;
-    if (cc->rb->block->func->has_cells || mx_jit_has_outer_cells(cc)) {
+    if (cc->rb->block->func->has_cells) {
         mx_jit_flush(cc);
+    } else {
+        mx_jit_cells_sync(cc);
     }
     mx_kind_t kind = op->kind;
     uint32_t key = mx_jit_upval_fact(cc->off, op->index);
@@ -173,6 +224,7 @@ void mx_jit_upval_set(mx_jit_cc_t *cc) {
         mx_jit_hop_call(cc, MX_HOP_UPVAL_SET);
         mx_jit_drop_all(cc);
     } else {
+        mx_jit_cells_drop(cc);
         const mx_jit_bit_t *barrier = &cc->vm->jit.layout.head_barrier;
         const mx_code_arg_t *arg = &op->v;
         mx_kind_t kind = (mx_kind_t)(arg->tag >> 1);
@@ -197,5 +249,11 @@ void mx_jit_upval_set(mx_jit_cc_t *cc) {
         mx_jit_store_arg(cc, MX_X64_RDX, 0, arg, MX_X64_RAX);
         mx_x64_patch(done, cc->hot.p);
         mx_jit_slow_join(cc);
+        if (mx_jit_note_upval(cc, op->index, kind)) {
+            mx_x64_reg_t e = mx_jit_alloc_g(cc);
+            mx_jit_set(cc, &cc->g[e], mx_jit_upval_fact(cc->off, op->index), false);
+            cc->g[e].bits = kind;
+            mx_jit_load_arg(cc, e, arg);
+        }
     }
 }

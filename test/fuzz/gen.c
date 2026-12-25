@@ -15,6 +15,58 @@ const char *const mx_fuzz_repls[MX_FUZZ_REPLS] = { "x", "%1", "%0", "%%", "<%1>"
 const char *const mx_fuzz_events[MX_FUZZ_EVENTS] = { "__index", "__newindex", "__add", "__sub", "__mul", "__div", "__mod", "__idiv", "__band", "__shl", "__unm", "__eq", "__lt", "__le", "__concat", "__len", "__call", "__tostring", "__close" };
 const char *const mx_fuzz_bases[MX_FUZZ_BASES] = { "2", "8", "10", "16", "36", "1", "37" };
 const char *const mx_fuzz_script_args[MX_FUZZ_SCRIPT_ARGS] = { "a", "1", "-x", "--", "", "two words", "-e" };
+const char *const mx_fuzz_object_pairs[MX_FUZZ_OBJECT_PAIRS] = {
+    "return N(p.x + q.x, p.y + q.y)",
+    "return setmetatable({x = p.x - q.y, y = q.x}, M)",
+    "local o = {x = p.x}; o.y = q.y; return setmetatable(o, M)",
+    "local o = N(q.x, p.y); if p.x < q.x then o.x = p.y end; return o",
+    "if p.x == q.x then return p end; return N(q.y, p.x - 1)",
+};
+const char *const mx_fuzz_object_scales[MX_FUZZ_OBJECT_SCALES] = {
+    "return N(p.x * q, p.y)",
+    "return setmetatable({x = p.y, y = p.x * q}, M)",
+    "return N(p.x + q, p:sum())",
+};
+const char *const mx_fuzz_object_steps[MX_FUZZ_OBJECT_STEPS] = {
+    "a = a + b",
+    "b = b - a",
+    "a = a * 2",
+    "b = b * k",
+    "a = a + b * 1",
+    "a, b = b, a",
+    "local t = a - b; s = s + t.x",
+    "local t = a * k; a = t + b; s = s + t.y",
+    "local t = {x = k, y = s}; s = t.x + t.y",
+    "local t = {x = k, y = 1}; t.x = t.y; s = s + t.x",
+    "local t, u = {x = k}, {x = 2}; t.x = u.x; u.x = k; s = s + t.x * u.x",
+    "local t = {x = k, y = 2}; if k % 3 == 0 then t.x = s end; s = s + t.x",
+    "local t = {x = k, y = 2}; if k % 5 == 0 then last = t end; s = s + t.y",
+    "local t = {x = k}; t.z = s; s = s + t.x + (t.y or 1)",
+    "local t = N(k, s); s = s + t:sum()",
+    "local t = N(k, 1); local u = t; u.x = 7; s = s + t.x",
+    "if a == b then s = s + 1 end",
+    "if a < b then s = s + 2 end",
+    "if a <= b * 1 then s = s + 3 else s = s - 1 end",
+    "s = s + #a + #(a + b)",
+    "s = s + (-b).x",
+    "s = s + a.k + b:sum()",
+    "last = a + b",
+    "if k == 17 then a = N(0.5, k) end",
+    "if k == 23 then P.k = 2.5 end",
+    "if k == 29 then M.__add = M.__sub end",
+    "if k == 31 then b.x = '4' end",
+    "local t = {N(k, 2), setmetatable({x = s, y = 3}, M)}; s = s + t[1].x + t[2].y",
+    "local t, u = select(1, setmetatable({x = k, y = 1}, M)); s = s + t.x; last = u or last",
+    "local t = {x = k, y = {x = 1, y = s}}; s = s + t.y.x + t.x",
+    "local t = {x = k, y = 1}; local function f() t.y = t.y + 1; return t.x end; s = s + f() + t.y",
+    "local t = k % 2 == 0 and a or {x = k, y = 1}; s = s + t.x",
+    "local t = {x = k, y = 1}; while t.x > k - 3 do t.x = t.x - 1 end; s = s + t.x",
+    "local t = {x = k, y = 1}; for i = 1, 3 do t = {x = t.y, y = t.x + i} end; s = s + t.x",
+    "local ok, t = pcall(N, k, s); s = s + t.x",
+    "local t = setmetatable({x = k, y = 1}, k % 4 == 0 and P or M); s = s + t.k",
+    "local t = {x = k, y = 1}; t.x = nil; for _, v in pairs(t) do s = s + v end",
+    "s = s + (a - b):sum() + (a * 1).x",
+};
 const char mx_fuzz_show_print[] = "local function show(...) local n = select('#', ...); local t = {}; for i = 1, n do local v = select(i, ...); local k = type(v); if k == 'string' or k == 'number' or k == 'boolean' or k == 'nil' then t[i] = tostring(v) else t[i] = k end end; print(n, table.concat(t, ' ')) end";
 const char mx_fuzz_show_sum[] = "local function show(...) local n = select('#', ...); acc = acc + n; for i = 1, n do local v = select(i, ...); if math.type(v) == 'integer' then acc = acc ~ v elseif type(v) == 'string' then acc = acc + #v end end end";
 const char mx_fuzz_alphabet[] = "abcxyz019 _%.-()[]";
@@ -981,8 +1033,27 @@ void mx_fuzz_gen_coro(mx_fuzz_gen_t *g, int32_t d) {
     }
 }
 
+void mx_fuzz_gen_objects(mx_fuzz_gen_t *g) {
+    mx_fuzz_put(g, "do local P, M, s, last = {k = 1}, {}, 0, {x = 0, y = 0}; P.__index = P; M.__index = M; setmetatable(M, P); ");
+    mx_fuzz_put(g, "local function N(x, y) return setmetatable({x = x, y = y}, M) end; ");
+    mx_fuzz_putf(g, "M.__add = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_pairs, MX_FUZZ_OBJECT_PAIRS));
+    mx_fuzz_putf(g, "M.__sub = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_pairs, MX_FUZZ_OBJECT_PAIRS));
+    mx_fuzz_putf(g, "M.__mul = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_scales, MX_FUZZ_OBJECT_SCALES));
+    mx_fuzz_putf(g, "M.__lt = function(p, q) return p.x %s q.x end; ", mx_fuzz_oneof(g, mx_fuzz_cmp_ops, MX_FUZZ_CMP_OPS));
+    mx_fuzz_putf(g, "M.__le = function(p, q) return p.y %s q.x end; ", mx_fuzz_oneof(g, mx_fuzz_cmp_ops, MX_FUZZ_CMP_OPS));
+    mx_fuzz_put(g, "M.__eq = function(p, q) return p.x == q.x end; M.__len = function(p) return p.y end; M.__unm = function(p) return N(-p.x, p.y) end; ");
+    mx_fuzz_put(g, "function P.sum(p) return p.x + p.y end; ");
+    mx_fuzz_putf(g, "local a, b = N(%zu, %zu), N(%zu, %zu); ", mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9));
+    mx_fuzz_putf(g, "show(pcall(function() for k = 1, %zu do ", 10 + mx_fuzz_pick(g, 150));
+    size_t n = 1 + mx_fuzz_pick(g, 5);
+    for (size_t i = 0; i < n; i++) {
+        mx_fuzz_putf(g, "do %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_steps, MX_FUZZ_OBJECT_STEPS));
+    }
+    mx_fuzz_put(g, "end end)); show(s, a.x, a.y, b.x, b.y, last.x, last.y) end");
+}
+
 void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d) {
-    size_t kind = mx_fuzz_pick(g, 26);
+    size_t kind = mx_fuzz_pick(g, 28);
     if (d == 0 && kind >= 12) {
         kind = mx_fuzz_pick(g, 12);
     }
@@ -1032,9 +1103,12 @@ void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d) {
             break;
         }
         case 8: {
-            mx_fuzz_gen_call(g, 2);
             if (g->nfuncs == 0) {
-                mx_fuzz_put(g, "; show()");
+                mx_fuzz_put(g, "show(");
+                mx_fuzz_gen_call(g, 2);
+                mx_fuzz_put(g, ")");
+            } else {
+                mx_fuzz_gen_call(g, 2);
             }
             break;
         }
@@ -1236,6 +1310,11 @@ void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d) {
             mx_fuzz_put(g, "do ");
             mx_fuzz_gen_block(g, d - 1, true);
             mx_fuzz_put(g, "end");
+            break;
+        }
+        case 25:
+        case 26: {
+            mx_fuzz_gen_objects(g);
             break;
         }
         default: {

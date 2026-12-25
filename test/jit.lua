@@ -1088,6 +1088,68 @@ for _ = 1, 3 do
     local v, s = cell_read(3000)
     assert(v == 3000 and s == 9003000)
 end
+local function cell_forward(n)
+    local shared = 0
+    local half = 0.5
+    local function make(start)
+        local v = start
+        local function step(by)
+            v = v + by
+            return v
+        end
+        local function read()
+            return v
+        end
+        return step, read
+    end
+    local step, read = make(0)
+    local function both(k)
+        shared = shared + k
+        return shared
+    end
+    local function pass(x, k)
+        shared = shared + k
+        return x
+    end
+    local function widen(k)
+        half = half + k
+        return half
+    end
+    local s = 0
+    local f = 0.0
+    for i = 1, n do
+        s = s + step(i % 3) - read()
+        s = s + both(1) - shared
+        s = s + pass(shared, 2) - shared
+        half = half * 1.0
+        f = f + widen(0.25) - half
+    end
+    return s, f, shared, read(), half
+end
+for _ = 1, 3 do
+    local s, f, shared, v, half = cell_forward(3000)
+    assert(s == -6000 and f == 0.0 and shared == 9000 and v == 3000 and half == 750.5)
+end
+local function cell_nested(n)
+    local v = 0
+    local function set(x)
+        v = x
+    end
+    local function twice(x)
+        local a = v
+        set(a + x)
+        return v + a
+    end
+    local s = 0
+    for _ = 1, n do
+        s = s + twice(1)
+    end
+    return s, v
+end
+for _ = 1, 3 do
+    local s, v = cell_nested(3000)
+    assert(s == 9000000 and v == 3000)
+end
 
 local function sparse_clear(n)
     local t = {}
@@ -1136,5 +1198,454 @@ for i = 1, 3000 do
 end
 local tag, ysum = yielder()
 assert(yielded == 4501500 and tag == "sum" and ysum == 30000 + 4501500)
+
+local VecT = {}
+local vbias = 1
+local function vnew(x, y)
+    return setmetatable({x = x + vbias, y = y}, VecT)
+end
+local voff = 1
+VecT.__add = function(a, b)
+    return vnew(a.x + b.x + voff, a.y + b.y)
+end
+VecT.__mul = function(a, k)
+    return vnew(a.x * k - vbias, a.y * k)
+end
+local function vec_run(n)
+    local p, v = vnew(0, 0), vnew(1, 1)
+    for i = 1, n do
+        p = p + v * 0.5
+        if i % 1000 == 0 then
+            collectgarbage()
+        end
+    end
+    return p.x, p.y
+end
+for _ = 1, 3 do
+    local px, py = vec_run(3000)
+    assert(px == 1 + 3000 * 3.0 and py == 1500.0)
+end
+
+do
+local function fresh_merge(n, long)
+    local s = 0
+    for i = 1, n do
+        local p = long
+        if i % 2 == 0 then
+            p = {i, i + 1, i + 2}
+        end
+        local a = p[1]
+        local b = p[2]
+        local c = p[3]
+        s = s + a * 3 + b * 2 + c
+    end
+    return s
+end
+local fresh_long = {}
+for i = 1, 40 do
+    fresh_long[i] = i * 7
+end
+for _ = 1, 3 do
+    assert(fresh_merge(4000, fresh_long) == 2000 * 70 + 6 * 4002000 + 2000 * 4)
+end
+
+end
+
+do
+local SnugA, SnugB = {}, {}
+SnugA.__index = SnugA
+SnugB.__index = SnugB
+local snug_dead = 0
+local snug_gc = {__gc = function() snug_dead = snug_dead + 1 end}
+local snug_guard = {__metatable = "locked"}
+local function snug_make(x, y, meta)
+    return setmetatable({x = x, y = y}, meta)
+end
+local function snug_run(n)
+    local kept = {}
+    local s = 0
+    for i = 1, n do
+        local meta = SnugA
+        if i % 3 == 0 then
+            meta = SnugB
+        elseif i % 1000 == 1 then
+            meta = snug_gc
+        end
+        local p = snug_make(i, i * 0.5, meta)
+        assert(getmetatable(p) == meta and p.x == i and p.y == i * 0.5 and p.z == nil)
+        p.x = p.x + 1
+        if i % 7 == 0 then
+            p.z, p.w = "z", {i}
+            p.x = nil
+            p.v = i
+            kept[#kept + 1] = p
+        elseif i % 11 == 0 then
+            p.y = "s" .. i
+            kept[#kept + 1] = p
+        end
+        s = s + (p.x or 0)
+        local one = {only = i}
+        local twice = {a = i, a = i + 1}
+        local hole = {a = nil, b = i}
+        local many = {a = 1, b = 2, c = 3, d = i}
+        s = s + one.only + twice.a + hole.b + many.d
+        assert(hole.a == nil and next(one) == "only" and rawlen(one) == 0)
+    end
+    collectgarbage()
+    for i = 1, #kept do
+        local p = kept[i]
+        if p.z then
+            assert(p.x == nil and p.v == p.w[1] and p.y == p.v * 0.5)
+            local count = 0
+            for _ in pairs(p) do
+                count = count + 1
+            end
+            assert(count == 4)
+        else
+            assert(p.y == "s" .. (p.x - 1))
+        end
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(snug_run(6000) == 87452572)
+end
+collectgarbage()
+collectgarbage()
+assert(snug_dead == 12, snug_dead)
+for i = 1, 300 do
+    local p = setmetatable({x = i}, snug_guard)
+    assert(getmetatable(p) == "locked" and not pcall(setmetatable, p, SnugA) and p.x == i)
+end
+
+end
+
+do
+local Pt = {}
+Pt.__index = Pt
+local hits = 0
+local function pt(x, y)
+    return setmetatable({x = x, y = y}, Pt)
+end
+Pt.__add = function(a, b) return pt(a.x + b.x, a.y + b.y) end
+Pt.__sub = function(a, b) return pt(a.x - b.x, a.y - b.y) end
+Pt.__mul = function(a, k) return pt(a.x * k, a.y * k) end
+local function swap(p) return {x = p.y, y = p.x} end
+local function pick(p, q, c) if c then return p end return q end
+local held = {}
+local function defer_run(n, stop)
+    local acc, step = pt(0, 0), pt(1, 2)
+    local s = 0
+    for i = 1, n do
+        local t = step * 2 - step
+        acc = acc + t
+        local u = {x = i, y = t}
+        assert(u.y == t and rawequal(u.y, t) and u.y.x == 1)
+        local w = swap(t)
+        local same = w
+        same.x = same.x + 1
+        assert(w.x == t.y + 1 and w.y == t.x)
+        local r = pick(t, w, i % 3 == 0)
+        if i % 3 == 0 then
+            assert(rawequal(r, t) and getmetatable(r) == Pt)
+        else
+            assert(rawequal(r, w) and getmetatable(r) == nil)
+        end
+        if i % 100 == 0 then
+            held[#held + 1] = t
+            held[#held + 1] = r
+            t.x = -i
+            assert(held[#held - 1].x == -i)
+        end
+        if i == stop then
+            local bad = t + nil
+        end
+        local v = {x = i % 5, y = i}
+        if v.x > 3 then
+            v = {x = v.y, y = v.x}
+        end
+        local missing = v.z
+        assert(missing == nil)
+        s = s + v.x + acc.y - acc.x
+    end
+    return acc.x, acc.y, s
+end
+for _ = 1, 3 do
+    local ax, ay, s = defer_run(3000)
+    assert(ax == 3000 and ay == 6000 and s == 4501500 + 900900 + 3600)
+end
+collectgarbage()
+assert(#held == 180)
+for i = 1, 180, 2 do
+    assert(held[i].x == -(((i - 1) // 2 % 30 + 1) * 100) and held[i].y == 2)
+end
+for _ = 1, 3 do
+    local ok, msg = pcall(defer_run, 3000, 2500)
+    assert(not ok and string.find(msg, "index a nil value", 1, true), msg)
+end
+local slow_new = {__index = function(t, k) hits = hits + 1 collectgarbage() return t.x * 10 end}
+local function defer_exit(n)
+    local s = 0
+    for i = 1, n do
+        local p = setmetatable({x = i, y = "s" .. i % 7}, slow_new)
+        local q = p
+        if i % 400 == 0 then
+            s = s + p.gone
+        end
+        s = s + #q.y + p.x
+        assert(rawequal(p, q))
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(defer_exit(2000) == 2 * 2000 + 2001000 + 60000)
+end
+assert(hits == 15)
+local function defer_yield(n)
+    return coroutine.wrap(function()
+        local total = pt(0, 0)
+        for i = 1, n do
+            local d = pt(i, -i)
+            local e = d * 2
+            if i % 10 == 0 then
+                coroutine.yield(e)
+            end
+            total = total + e - d
+        end
+        coroutine.yield(total)
+    end)
+end
+local gen_pt = defer_yield(2000)
+for i = 1, 200 do
+    local e = gen_pt()
+    assert(e.x == i * 20 and e.y == -i * 20 and getmetatable(e) == Pt)
+end
+local pt_total = gen_pt()
+assert(pt_total.x == 2001000 and pt_total.y == -2001000)
+local function defer_many(n)
+    local s = 0
+    for i = 1, n do
+        local a, b, c, d, e, f = {v = i}, {v = 2}, {v = 3}, {v = 4}, {v = 5}, {v = 6}
+        local g = a
+        a = b
+        b = g
+        local h, j, k = g, g, g
+        s = s + a.v * b.v + c.v + d.v + e.v + f.v + h.v + j.v + k.v
+        c.v = "x"
+        assert(c.v == "x" and d.v == 4)
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(defer_many(2000) == 5 * 2001000 + 18 * 2000)
+end
+end
+
+do
+local Open = {}
+Open.__index = Open
+local function open_id(...)
+    return ...
+end
+local function defer_open(n)
+    local s = 0
+    for i = 1, n do
+        local t = {setmetatable({x = i, y = 2}, Open)}
+        local u, v = open_id(setmetatable({x = i, y = 3}, Open))
+        s = s + t[1].x + t[1].y + u.x + u.y
+        assert(v == nil and getmetatable(u) == Open and getmetatable(t[1]) == Open)
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(defer_open(1000) == 1006000)
+end
+local function defer_fields(n)
+    for i = 1, n do
+        local a, b, c, d = {v = 1}, {v = 2}, {v = 3}, {v = 4}
+        local p, q, r, t = a.v, b.v, c.v, d.v
+        a.v = 10 b.v = 20 c.v = 30 d.v = 40
+        assert(p == 1 and q == 2 and r == 3 and t == 4, i)
+        assert(a.v == 10 and b.v == 20 and c.v == 30 and d.v == 40, i)
+    end
+end
+for _ = 1, 3 do
+    defer_fields(1500)
+end
+local function defer_capture(n)
+    local fs = {}
+    for i = 1, n do
+        local p = {x = i, y = i}
+        local q = {x = p, y = 1}
+        if i % 50 == 0 then
+            fs[#fs + 1] = function() p.x = p.x + 1 return q.x.x end
+        end
+    end
+    local s = 0
+    for i = 1, #fs do
+        s = s + fs[i]()
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(defer_capture(2000) == 50 * 820 + 40)
+end
+end
+
+do
+local Cmp = {}
+Cmp.__index = Cmp
+local function cmp_new(v)
+    return setmetatable({v = v}, Cmp)
+end
+Cmp.__lt = function(a, b) return a.v < b.v end
+Cmp.__le = function(a, b) if a.v <= b.v then return a end return nil end
+Cmp.__eq = function(a, b) return a.v == b.v end
+Cmp.__len = function(a) return a.v end
+Cmp.__unm = function(a, b) assert(rawequal(a, b)) return cmp_new(-a.v) end
+local function cmp_loop(n, x, y, change)
+    local lt, le, eq, ne, len, neg = 0, 0, 0, 0, 0, 0
+    for i = 1, n do
+        if i == n // 2 then
+            x, y = change(x, y)
+        end
+        if x < y then lt = lt + 1 end
+        if x <= y then le = le + 1 end
+        if x == y then eq = eq + 1 end
+        if x ~= y then ne = ne + 1 end
+        local both = x > y or not (x >= y)
+        if both then lt = lt + 1000000 end
+        len = len + #x
+        neg = neg + (-y).v
+    end
+    return lt, le, eq, ne, len, neg
+end
+local function same(...)
+    local want = {...}
+    return function(...)
+        for i = 1, #want do
+            assert(want[i] == select(i, ...), i)
+        end
+    end
+end
+for _ = 1, 3 do
+    same(4000004000, 4000, 0, 4000, 4000, -8000)(cmp_loop(4000, cmp_new(1), cmp_new(2), function(x, y) return x, y end))
+    same(4000001999, 1999, 0, 4000, 1999 + 2001 * 2, -1999 * 2 - 2001)(cmp_loop(4000, cmp_new(1), cmp_new(2), function(x, y) return y, x end))
+    same(1999001999, 4000, 2001, 1999, 1999 + 2001 * 2, -8000)(cmp_loop(4000, cmp_new(1), cmp_new(2), function(_, y) return y, y end))
+    same(1999001999, 4000, 2001, 1999, 1999 + 2001 * 2, -8000)(cmp_loop(4000, cmp_new(1), cmp_new(2), function(_, y) return cmp_new(2), y end))
+    same(4000004000, 4000, 0, 4000, 1999 + 2001 * 1.5, -8000)(cmp_loop(4000, cmp_new(1), cmp_new(2), function(_, y) return cmp_new(1.5), y end))
+end
+local function len_mixed(n)
+    local plain, fancy = {1, 2, 3}, cmp_new(10)
+    local s = 0
+    for i = 1, n do
+        local t = fancy
+        if i > n // 2 and i % 2 == 0 then
+            t = plain
+        end
+        s = s + #t
+    end
+    return s
+end
+for _ = 1, 3 do
+    assert(len_mixed(4000) == 30000 + 3000)
+end
+local old_lt = Cmp.__lt
+local function lt_count(n)
+    local x, y = cmp_new(1), cmp_new(2)
+    local c = 0
+    for i = 1, n do
+        if i == 1000 then
+            Cmp.__lt = function() return 0 end
+        elseif i == 2000 then
+            Cmp.__lt = function() end
+        elseif i == 3000 then
+            Cmp.__lt = function(a, b) return a.v > b.v, true end
+        end
+        if x < y then
+            c = c + 1
+        end
+    end
+    Cmp.__lt = old_lt
+    return c
+end
+for _ = 1, 3 do
+    assert(lt_count(4000) == 1999)
+end
+Cmp.__lt = function(a, b) if b.v == 1500 then error("cmp boom") end return a.v < b.v end
+local function lt_fail(n)
+    local x = cmp_new(0)
+    local c = 0
+    for i = 1, n do
+        if x < cmp_new(i) then
+            c = c + 1
+        end
+    end
+    return c
+end
+assert(lt_fail(1400) == 1400)
+local lt_ok, lt_msg = pcall(lt_fail, 2000)
+assert(not lt_ok and string.find(lt_msg, "cmp boom", 1, true))
+Cmp.__lt = function(a, b) coroutine.yield(b.v) return a.v < b.v end
+local lt_co = coroutine.wrap(function() return "end", lt_fail(1000) end)
+local lt_sum = 0
+for _ = 1, 1000 do
+    lt_sum = lt_sum + lt_co()
+end
+local lt_tag, lt_total = lt_co()
+assert(lt_sum == 500500 and lt_tag == "end" and lt_total == 1000)
+Cmp.__lt = function(a, b)
+    if b.v % 500 == 0 then
+        collectgarbage()
+    end
+    return a.v < b.v
+end
+assert(lt_fail(3000) == 3000)
+end
+
+do
+local function chain_run(step, change)
+    local Root = {tag = function() return 1 end, pad1 = 1, pad2 = 2}
+    Root.__index = Root
+    local Mid = setmetatable({pad3 = 3}, Root)
+    Mid.__index = Mid
+    local Leaf = setmetatable({}, Mid)
+    Leaf.__index = Leaf
+    local objs = {setmetatable({a = 1}, Root), setmetatable({a = 1, b = 2, c = 3}, Leaf), setmetatable({}, Mid)}
+    local got, want, missing = 0, 0, 0
+    for i = 1, 6000 do
+        if i == step then
+            change(objs, Root, Mid, Leaf)
+        end
+        local o = objs[i % 3 + 1]
+        got = got + o.tag()
+        want = want + rawget({o.tag}, 1)()
+        if o.none == nil then
+            missing = missing + 1
+        end
+    end
+    return got, want, missing
+end
+local function chain_two() return 2 end
+local chain_changes = {
+    {function() end, 6000, 6000},
+    {function(objs) objs[2].tag = chain_two end, 7000, 6000},
+    {function(_, Root) Root.tag = chain_two end, 9000, 6000},
+    {function(_, _, Mid) Mid.tag = chain_two end, 8000, 6000},
+    {function(_, _, _, Leaf) Leaf.tag = chain_two end, 7000, 6000},
+    {function(_, Root) Root.__index = {tag = chain_two} end, 9000, 6000},
+    {function(_, Root) Root.__index = function() return chain_two end end, 9000, 3000},
+    {function(objs) setmetatable(objs[1], {__index = {tag = chain_two}}) end, 7000, 6000},
+    {function(_, _, Mid) Mid.none = 1 end, 6000, 4000},
+    {function(_, Root) Root.none = false end, 6000, 3000},
+    {function(objs) for k = 1, 40 do objs[2]["x" .. k] = k end collectgarbage() end, 6000, 6000},
+    {function(_, _, Mid) for k = 1, 40 do Mid["x" .. k] = k end Mid.x7 = nil collectgarbage() end, 6000, 6000},
+}
+for at = 1, #chain_changes do
+    local case = chain_changes[at]
+    local got, want, missing = chain_run(3001, case[1])
+    assert(got == want and got == case[2] and missing == case[3], at)
+end
+end
 
 print("ok")

@@ -207,7 +207,7 @@ void mx_jit_sink_flush(mx_jit_cc_t *cc) {
     uint32_t out = cc->sink.abs - cc->off;
     uint32_t len = cc->sink.len;
     cc->ip = (uint8_t *)cc->sink.ip;
-    mx_x64_reg_t t = mx_jit_table_alloc(cc, out, cc->sink.cap);
+    mx_x64_reg_t t = mx_jit_table_alloc(cc, out, cc->sink.cap, 0);
     cc->ip = ip;
     for (uint32_t i = 0; i < len; i++) {
         int32_t at = inline_at + (int32_t)(i * sizeof(mx_obj_t));

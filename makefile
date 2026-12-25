@@ -21,13 +21,20 @@ LIBM_YES := -lm
 LIBM_FLAGS := ${LIBM_${LIBM}}
 
 LIBDL ?= -ldl
-STATIC ?= -static
+STATIC ?=
+
+CMOD_CFLAGS_ := -DMX_CMOD_SUPPORTED=1
+CMOD_LDFLAGS_ := -rdynamic
+CMOD_CFLAGS := ${CMOD_CFLAGS_${STATIC}}
+CMOD_LDFLAGS := ${CMOD_LDFLAGS_${STATIC}}
 
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-BASE_CFLAGS := ${OPT} ${DEFINES} ${CFLAGS}
-BASE_LDFLAGS := ${OPT} ${LDFLAGS} ${LIBM_FLAGS} ${LIBDL} ${STATIC}
+COMMON_CFLAGS := ${DEFINES} ${CMOD_CFLAGS} -fvisibility=hidden ${CFLAGS}
+
+BASE_CFLAGS := ${OPT} ${COMMON_CFLAGS}
+BASE_LDFLAGS := ${OPT} ${LDFLAGS} ${LIBM_FLAGS} ${LIBDL} ${CMOD_LDFLAGS} ${STATIC}
 
 SRCS := ${shell find src -name '*.c'}
 MAIN_OBJS = ${SRCS:%.c=build/obj/%.o}
@@ -49,8 +56,11 @@ HOT_SRCS := src/jit/rt.c src/lua/rt/lib/lib_string.c src/lua/rt/lib/lib_table.c 
 WARM_OBJS = ${WARM_SRCS:%.c=build/obj/%.o}
 COLD_OBJS = ${filter-out ${HOT_SRCS:%.c=build/obj/%.o},${COLD_SRCS:%.c=build/obj/%.o}}
 
-${WARM_OBJS}: BASE_CFLAGS := ${OPT_WARM} ${DEFINES} ${CFLAGS}
-${COLD_OBJS}: BASE_CFLAGS := ${OPT_COLD} ${DEFINES} ${CFLAGS}
+${WARM_OBJS}: BASE_CFLAGS := ${OPT_WARM} ${COMMON_CFLAGS}
+${COLD_OBJS}: BASE_CFLAGS := ${OPT_COLD} ${COMMON_CFLAGS}
+
+CMOD_SRCS := ${wildcard test/cmod/*.c}
+CMOD_LIBS = ${CMOD_SRCS:test/cmod/%.c=build/cmod/%.so}
 
 default: all
 
@@ -63,6 +73,12 @@ lib: build/lib/libminivm.a
 fuzz: build/bin/minivm-fuzz${EXE}
 
 bench: build/bin/minivm-bench${EXE}
+
+cmod: ${CMOD_LIBS}
+
+build/cmod/%.so: test/cmod/%.c test/cmod/%.h include/lua.h include/lauxlib.h
+	@mkdir -p ${dir ${@}}
+	${CC} -shared -fPIC -fvisibility=hidden -Iinclude -o ${@} ${<} ${CFLAGS}
 
 clean: .dummy
 	rm -rf build

@@ -29,6 +29,8 @@ uint32_t mx_jit_walk_end(uint32_t abs);
 bool mx_jit_is_walk(uint32_t reg, uint64_t bits);
 void mx_jit_make_walk(mx_jit_cc_t *cc, uint32_t abs);
 uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index);
+uint32_t mx_jit_upval_pair(const mx_ir_func_t *from, const mx_ir_func_t *to, uint32_t index);
+uint32_t mx_jit_upval_renamed(uint32_t reg, uint32_t index);
 mx_kind_t mx_jit_upval_kind(uint64_t bits);
 void mx_jit_drop_facts(mx_jit_cc_t *cc);
 void mx_jit_drop_upvals(mx_jit_cc_t *cc);
@@ -45,6 +47,7 @@ bool mx_jit_in_range(const mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k);
 void mx_jit_want_reach(mx_jit_cc_t *cc, mx_x64_reg_t t, mx_x64_reg_t k);
 void mx_jit_sharpen(mx_jit_cc_t *cc, mx_x64_reg_t g, uint32_t limit);
 void mx_jit_drop_typed(mx_jit_cc_t *cc);
-void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits);
+void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t found, uint64_t bits);
+void mx_jit_seen_put(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits);
 
 #endif

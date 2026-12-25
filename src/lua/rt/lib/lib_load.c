@@ -1,4 +1,5 @@
 
+#include "../api/capi.h"
 #include "../api/std.h"
 #include "../lua.h"
 #include "../../front/chunk.h"
@@ -382,16 +383,93 @@ int32_t mx_std_package_searcher_lua(mx_std_state_t *ls) {
     return 2;
 }
 
+const char *const mx_std_cmod_names[MX_STD_CMOD_COUNT] = {
+    [MX_STD_CMOD_OK] = "ok",
+    [MX_STD_CMOD_OPEN] = "open",
+    [MX_STD_CMOD_INIT] = "init",
+    [MX_STD_CMOD_ABSENT] = "absent",
+};
+
+mx_std_cmod_t mx_std_package_cload(mx_std_state_t *ls, const char *path, const char *sym) {
+#if MX_CMOD_SUPPORTED
+    int flags;
+    if (sym[0] == '*') {
+        flags = RTLD_NOW | RTLD_GLOBAL;
+    } else {
+        flags = RTLD_NOW | RTLD_LOCAL;
+    }
+    void *lib = dlopen(path, flags);
+    if (lib == NULL) {
+        mx_std_pushstring(ls, dlerror());
+        return MX_STD_CMOD_OPEN;
+    } else if (sym[0] == '*') {
+        mx_std_pushboolean(ls, true);
+        return MX_STD_CMOD_OK;
+    }
+    void *fn = dlsym(lib, sym);
+    if (fn == NULL) {
+        mx_std_pushstring(ls, dlerror());
+        return MX_STD_CMOD_INIT;
+    } else {
+        mx_capi_pushcfn(ls, (mx_std_fn_t *)fn);
+        return MX_STD_CMOD_OK;
+    }
+#else
+    mx_std_pushstring(ls, "C modules are not supported in a static build");
+    return MX_STD_CMOD_ABSENT;
+#endif
+}
+
+void mx_std_package_openname(mx_str_t *out, const char *name) {
+    const char *hyphen = strchr(name, '-');
+    size_t len;
+    if (hyphen == NULL) {
+        len = strlen(name);
+    } else {
+        len = (size_t)(hyphen - name);
+    }
+    mx_str_format(out, "luaopen_");
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] == '.') {
+            mx_str_append_byte(out, '_');
+        } else {
+            mx_str_append_byte(out, name[i]);
+        }
+    }
+}
+
 int32_t mx_std_package_loadlib(mx_std_state_t *ls) {
-    mx_std_checkstring(ls, 1);
-    mx_std_checkstring(ls, 2);
+    const char *path = mx_std_checkstring(ls, 1).ptr;
+    const char *sym = mx_std_checkstring(ls, 2).ptr;
     if (ls->vm->std_error.is_set) {
         return 0;
     }
-    mx_std_pushnil(ls);
-    mx_std_pushstring(ls, "C modules are not supported");
-    mx_std_pushstring(ls, "absent");
-    return 3;
+    mx_std_cmod_t got = mx_std_package_cload(ls, path, sym);
+    if (got == MX_STD_CMOD_OK) {
+        return 1;
+    } else {
+        mx_std_pushnil(ls);
+        mx_std_insert(ls, -2);
+        mx_std_pushstring(ls, mx_std_cmod_names[got]);
+        return 3;
+    }
+}
+
+int32_t mx_std_package_cmodule(mx_std_state_t *ls, const char *name, bool is_root) {
+    const char *filename = mx_std_tostring(ls, -1).ptr;
+    mx_str_t *sym = mx_str_new();
+    mx_std_package_openname(sym, name);
+    mx_std_cmod_t got = mx_std_package_cload(ls, filename, sym->buf);
+    mx_str_free(sym);
+    if (got == MX_STD_CMOD_OK) {
+        mx_std_pushstring(ls, filename);
+        return 2;
+    } else if (got == MX_STD_CMOD_INIT && is_root) {
+        mx_std_pushfstring(ls, "no module '%s' in file '%s'", name, filename);
+        return 1;
+    } else {
+        return mx_std_error(ls, "error loading module '%s' from file '%s':\n\t%s", name, filename, mx_std_tostring(ls, -1).ptr);
+    }
 }
 
 int32_t mx_std_package_searcher_c(mx_std_state_t *ls) {
@@ -405,8 +483,7 @@ int32_t mx_std_package_searcher_c(mx_std_state_t *ls) {
     } else if (mx_std_package_searchpath_aux(ls, name, path, ".", "/") == 2) {
         return 1;
     }
-    const char *filename = mx_std_tostring(ls, -1).ptr;
-    return mx_std_error(ls, "error loading module '%s' from file '%s':\n\tC modules are not supported", name, filename);
+    return mx_std_package_cmodule(ls, name, false);
 }
 
 int32_t mx_std_package_searcher_croot(mx_std_state_t *ls) {
@@ -426,8 +503,7 @@ int32_t mx_std_package_searcher_croot(mx_std_state_t *ls) {
     if (mx_std_package_searchpath_aux(ls, mx_std_tostring(ls, -1).ptr, path, ".", "/") == 2) {
         return 1;
     }
-    const char *filename = mx_std_tostring(ls, -1).ptr;
-    return mx_std_error(ls, "error loading module '%s' from file '%s':\n\tC modules are not supported", name, filename);
+    return mx_std_package_cmodule(ls, name, true);
 }
 
 int32_t mx_std_package_require(mx_std_state_t *ls) {

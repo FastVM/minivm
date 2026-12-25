@@ -83,7 +83,7 @@ int64_t mx_frame_line(const mx_frame_t *f) {
         return -1;
     } else {
         mx_location_range_t range = mx_resume_range(f->at);
-        if (range.source == NULL) {
+        if (range.source == NULL || range.source->nlines == 0) {
             return -1;
         } else {
             return (int64_t)mx_source_line(range.source, range.start);

@@ -829,6 +829,8 @@ void mx_lower_meta_cmp(mx_lower_t *l, mx_ir_term_t *br, mx_op_t op, mx_ir_arg_t 
     mx_code_meta_cmp_t code = { .hop = mx_lower_label(l, MX_HOP_META_CMP), .op = op, .a = mx_lower_arg(l, a), .b = mx_lower_arg(l, b) };
     mx_lower_rec_at(l, rec, offsetof(mx_code_meta_cmp_t, rec));
     mx_lower_op(l, &code, sizeof(code));
+    mx_code_way_t ways[2] = {};
+    mx_lower_put(l, ways, sizeof(ways));
 }
 
 mx_ir_arg_t mx_lower_exact_float(mx_ir_arg_t arg) {
@@ -1024,6 +1026,9 @@ void mx_lower_table_get(mx_lower_t *l, mx_ir_term_t *br, mx_ir_arg_t *args) {
     uint32_t out = (uint32_t)br->out.reg;
     if (is_table && args[1].type == MX_IR_ARG_TYPE_LIT && kk == MX_KIND_STRING) {
         mx_code_get_sk_t op = { .hop = mx_lower_label(l, MX_HOP_TABLE_GET_SK), .out = out, .t = (uint32_t)args[0].reg, .key = args[1].lit.val.bits, .slot = UINT32_MAX, .hot = mx_lower_hot() };
+        if (l->vm->jit.mem != NULL) {
+            op.notes = MX_CODE_CHAIN_NOTES;
+        }
         mx_lower_rec_at(l, rec, offsetof(mx_code_get_sk_t, rec));
         mx_lower_op(l, &op, sizeof(op));
     } else if (args[0].type == MX_IR_ARG_TYPE_REG && tk < MX_KIND_FIRST_DATA && mx_obj_is_table(l->vm->kinds.ptr[tk].get_methods) && args[1].type == MX_IR_ARG_TYPE_LIT && kk == MX_KIND_STRING) {

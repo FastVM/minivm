@@ -177,4 +177,65 @@ for i = 1, 200 do
 end
 assert(total == 106000)
 
+local function share_make(pad, scale)
+    local first, second = pad, scale
+    local hits = 0
+    local a, b
+    a = function(n, acc)
+        hits = hits + 1
+        if n == 0 then
+            return acc
+        end
+        return b(n - 1, acc + first)
+    end
+    b = function(n, acc)
+        local got = second + first
+        hits = hits + 1
+        if n == 0 then
+            return acc
+        elseif n == 37 then
+            first = first + 1
+        end
+        return a(n - 1, acc + got)
+    end
+    return a, b, function() return hits, first end
+end
+local sa, sb, sread = share_make(1, 10)
+local ta, tb = share_make(5, 0.5)
+for _ = 1, 100 do
+    assert(sa(20, 0) == 120 and ta(20, 0) == 105.0)
+end
+assert(sa(300, 0) == 1836 and tb(301, 0) == 1616.5)
+local shits, sfirst = sread()
+assert(shits == 100 * 21 + 301 and sfirst == 2)
+
+local function env_make(env)
+    local _ENV = env
+    function pong(n, acc)
+        if n == 0 then
+            return acc + bias
+        end
+        return ping(n - 1, acc + step)
+    end
+    function ping(n, acc)
+        if n == 0 then
+            return acc
+        end
+        return pong(n - 1, acc + step)
+    end
+    return pong
+end
+local env_one = {bias = 1, step = 2}
+local env_two = {bias = 100, step = 3}
+local pong_one, pong_two = env_make(env_one), env_make(env_two)
+for i = 1, 300 do
+    assert(pong_one(40, 0) == 81 and pong_two(40, 0) == 220)
+    if i >= 200 then
+        env_two.ping = env_one.ping
+        assert(pong_two(1, 0) == 3 and pong_two(2, 0) == 3 + 2 + 1)
+        env_two.ping, env_two.pong = nil, nil
+        pong_two = env_make(env_two)
+    end
+end
+
 print("ok")

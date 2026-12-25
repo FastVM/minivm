@@ -20,6 +20,7 @@ uint32_t mx_jit_br_bool(mx_jit_cc_t *cc);
 uint32_t mx_jit_br_rt(mx_jit_cc_t *cc, mx_hop_t hop);
 uint32_t mx_jit_br_mixed(mx_jit_cc_t *cc, mx_hop_t hop);
 void mx_jit_away(mx_jit_cc_t *cc, uint8_t *site, mx_ir_block_t *block, uint8_t *code);
+uint32_t mx_jit_meta_cmp(mx_jit_cc_t *cc);
 uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc);
 uint32_t mx_jit_goto_side(mx_jit_cc_t *cc, mx_code_edge_t *edge);
 uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code);

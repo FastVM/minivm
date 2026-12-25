@@ -508,7 +508,96 @@ mx_jit_pair_way_t mx_jit_next_way(const mx_resume_t *rec) {
     return (mx_jit_pair_way_t) {};
 }
 
+bool mx_jit_is_setmeta(const mx_jit_cc_t *cc) {
+    const mx_code_call_t *op = (const void *)cc->ip;
+    const mx_resume_t *rec = op->rec;
+    const mx_code_arg_t *a = &op->args[0];
+    const mx_code_arg_t *b = &op->args[1];
+    bool is_fn = (mx_kind_t)(op->fn.tag >> 1) == MX_KIND_FFI && ((op->fn.tag & 1) == 0 || op->fn.value == op->ffi);
+    bool is_tables = op->n == 2 && !op->is_spread && (a->tag & 1) == 0 && (b->tag & 1) == 0 && (mx_kind_t)(a->tag >> 1) == cc->vm->kinds.table && (mx_kind_t)(b->tag >> 1) == cc->vm->kinds.table;
+    bool is_value = rec->kind == MX_RESUME_VALUES && !rec->has_cell_out && (rec->want <= 1 || rec->want == MX_IR_WANT_MULTI);
+    return op->fast == mx_ffi_base_setmetatable_fast && is_fn && is_tables && (is_value || (rec->kind == MX_RESUME_RETURN && mx_jit_can_return_inline(cc)));
+}
+
+uint32_t mx_jit_setmeta(mx_jit_cc_t *cc) {
+    const mx_code_call_t *op = (const void *)cc->ip;
+    const mx_resume_t *rec = op->rec;
+    const mx_jit_bit_t *barrier = &cc->vm->jit.layout.head_barrier;
+    const mx_code_arg_t *a = &op->args[0];
+    bool is_new = cc->snug.abs == cc->off + (uint32_t)a->value;
+    cc->snug.abs = UINT32_MAX;
+    mx_x64_reg_t fn;
+    if ((op->fn.tag & 1) == 0) {
+        fn = mx_jit_use_g(cc, (uint32_t)op->fn.value);
+    } else {
+        fn = MX_X64_RAX;
+    }
+    uint32_t deferred = mx_jit_defer_of(cc, cc->off + (uint32_t)a->value);
+    mx_x64_reg_t t;
+    int32_t meta_at;
+    if (deferred == MX_JIT_DEFER_MAX) {
+        t = mx_jit_use_g(cc, (uint32_t)a->value);
+        meta_at = (int32_t)offsetof(mx_obj_table_t, meta);
+    } else {
+        t = MX_X64_RSP;
+        meta_at = mx_jit_defer_at(deferred) + (int32_t)(MX_TABLE_HASH_MIN_CAP * sizeof(uint64_t));
+    }
+    mx_x64_reg_t m = mx_jit_use_g(cc, (uint32_t)op->args[1].value);
+    uint8_t *stub = mx_jit_intrinsic_stub(cc);
+    if ((op->fn.tag & 1) == 0) {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, op->ffi);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, fn, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    if (!is_new && deferred == MX_JIT_DEFER_MAX) {
+        mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    if (deferred == MX_JIT_DEFER_MAX) {
+        mx_x64_test8_mi(&cc->hot, t, (int32_t)barrier->off, barrier->mask);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    }
+    mx_x64_mov_rr(&cc->hot, MX_X64_RAX, m);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RDX, mx_lua_of(cc->vm)->meta_keys[MX_LUA_META_KEY_GC].val.bits);
+    mx_jit_call_probe(cc, &cc->hot, MX_JIT_SLOT_PROBE);
+    mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, 0);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_NE, stub);
+    mx_x64_store(&cc->hot, t, meta_at, m);
+    if (deferred != MX_JIT_DEFER_MAX) {
+        cc->defers[deferred].has_meta = true;
+    }
+    if (rec->kind == MX_RESUME_RETURN) {
+        return mx_jit_return_inline(cc, a);
+    } else if (rec->want == 0) {
+        uint64_t key = (UINT64_C(1) << 48) | MX_RUN_KEY_RESUMED;
+        uint8_t *code = mx_run_cache_find(&rec->cache, key);
+        if (code == NULL) {
+            code = mx_version_values(cc->vm, rec, NULL, 0, true)->code;
+            mx_run_rec_put(cc->vm, rec, key, code);
+        }
+        return mx_jit_goto_code(cc, rec, code);
+    } else {
+        uint32_t out;
+        if (rec->want == MX_IR_WANT_MULTI) {
+            out = cc->frame;
+        } else {
+            out = rec->out;
+        }
+        mx_jit_move_arg(cc, out, a);
+        return mx_jit_intrinsic_done(cc, rec, cc->vm->kinds.table);
+    }
+}
+
 uint32_t mx_jit_intrinsic(mx_jit_cc_t *cc) {
+    if (mx_jit_is_setmeta(cc)) {
+        return mx_jit_setmeta(cc);
+    } else {
+        cc->snug.abs = UINT32_MAX;
+        return mx_jit_intrinsic_plain(cc);
+    }
+}
+
+uint32_t mx_jit_intrinsic_plain(mx_jit_cc_t *cc) {
     const mx_code_call_t *op = (const void *)cc->ip;
     const mx_resume_t *rec = op->rec;
     uint32_t n = op->n;

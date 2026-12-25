@@ -190,7 +190,12 @@ int32_t mx_std_os_setlocale(mx_std_state_t *ls) {
     if (ls->vm->std_error.is_set) {
         return 0;
     }
-    mx_std_pushstring(ls, setlocale(cats[op], l));
+    const char *got = setlocale(cats[op], l);
+    if (got == NULL) {
+        mx_std_pushnil(ls);
+    } else {
+        mx_std_pushstring(ls, got);
+    }
     mx_lua_case_refresh(mx_lua_of(ls->vm));
     mx_pattern_cache_reset(&mx_lua_of(ls->vm)->patterns);
     return 1;

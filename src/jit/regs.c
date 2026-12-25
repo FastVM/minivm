@@ -214,6 +214,10 @@ void mx_jit_drop(mx_jit_cc_t *cc, uint32_t reg) {
     if (cc->fresh == cc->off + reg) {
         cc->fresh = UINT32_MAX;
     }
+    mx_jit_defer_drop(cc, cc->off + reg);
+    if (cc->snug.abs == cc->off + reg) {
+        cc->snug.abs = UINT32_MAX;
+    }
     if (cc->upalias == cc->off + reg) {
         cc->upalias = UINT32_MAX;
     }
@@ -352,6 +356,11 @@ uint32_t mx_jit_def_x(mx_jit_cc_t *cc, uint32_t reg) {
 }
 
 void mx_jit_spill(const mx_jit_cc_t *cc, mx_x64_t *a) {
+    mx_jit_spill_regs(cc, a);
+    mx_jit_defer_leave(cc, a);
+}
+
+void mx_jit_spill_regs(const mx_jit_cc_t *cc, mx_x64_t *a) {
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && cc->g[i].is_dirty) {
             mx_x64_store(a, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[i].reg), (mx_x64_reg_t)i);
@@ -368,7 +377,7 @@ void mx_jit_spill(const mx_jit_cc_t *cc, mx_x64_t *a) {
 }
 
 void mx_jit_flush(mx_jit_cc_t *cc) {
-    mx_jit_spill(cc, &cc->hot);
+    mx_jit_spill_regs(cc, &cc->hot);
     for (uint32_t i = 0; i < 16; i++) {
         cc->g[i].is_dirty = false;
         if (cc->g[i].lend == MX_JIT_LEND_DIRTY) {
@@ -417,6 +426,11 @@ void mx_jit_flush_live(mx_jit_cc_t *cc, mx_x64_t *a, uint32_t skip, const uint64
         const mx_jit_cache_t *c = &cc->x[i];
         if (c->is_used && c->is_dirty && c->reg != skip_abs && mx_jit_keep(cc, c->reg, live0, live1)) {
             mx_x64_movsd_store(a, MX_X64_RBX, mx_jit_home_disp(cc, c->reg), i);
+        }
+    }
+    for (uint32_t i = 0; i < MX_JIT_DEFER_MAX; i++) {
+        if (mx_jit_defer_is_live(cc, i, live0, live1)) {
+            mx_jit_defer_rebuild(cc, a, i);
         }
     }
 }
@@ -656,7 +670,18 @@ void mx_jit_store_arg(mx_jit_cc_t *cc, mx_x64_reg_t base, int32_t disp, const mx
 }
 
 void mx_jit_move_r(mx_jit_cc_t *cc, uint32_t out, uint32_t a) {
-    if (mx_jit_find_x(cc, a) != MX_JIT_NONE) {
+    uint32_t deferred = mx_jit_defer_of(cc, cc->off + a);
+    bool is_aliased = false;
+    if (deferred != MX_JIT_DEFER_MAX) {
+        mx_jit_drop(cc, out);
+        is_aliased = mx_jit_defer_alias(cc, deferred, cc->off + out);
+    }
+    if (deferred != MX_JIT_DEFER_MAX && !is_aliased) {
+        mx_jit_defer_make(cc, deferred);
+    }
+    if (is_aliased) {
+        mx_jit_unpin(cc);
+    } else if (mx_jit_find_x(cc, a) != MX_JIT_NONE) {
         uint32_t s = mx_jit_use_x(cc, a);
         uint32_t d = mx_jit_def_x(cc, out);
         mx_x64_movaps(&cc->hot, d, s);

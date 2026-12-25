@@ -66,6 +66,17 @@ enum {
     MX_STD_STR_MAP_REVERSE,
 };
 
+typedef uint8_t mx_std_cmod_t;
+enum {
+    MX_STD_CMOD_OK,
+    MX_STD_CMOD_OPEN,
+    MX_STD_CMOD_INIT,
+    MX_STD_CMOD_ABSENT,
+    MX_STD_CMOD_COUNT,
+};
+
+extern const char *const mx_std_cmod_names[MX_STD_CMOD_COUNT];
+
 typedef int32_t mx_std_slot_t;
 
 typedef uint8_t mx_std_table_access_t;
@@ -737,7 +748,10 @@ int32_t mx_std_load_file(mx_std_state_t *ls, const char *fname, const char *mode
 bool mx_std_package_readable(const char *filename);
 int32_t mx_std_package_searchpath_aux(mx_std_state_t *ls, const char *name, const char *path, const char *sep, const char *dirsep);
 int32_t mx_std_package_searchpath(mx_std_state_t *ls);
+mx_std_cmod_t mx_std_package_cload(mx_std_state_t *ls, const char *path, const char *sym);
+void mx_std_package_openname(mx_str_t *out, const char *name);
 int32_t mx_std_package_loadlib(mx_std_state_t *ls);
+int32_t mx_std_package_cmodule(mx_std_state_t *ls, const char *name, bool is_root);
 const char *mx_std_package_path(mx_std_state_t *ls, const char *field);
 void mx_std_package_setpath(mx_std_state_t *ls, const char *field, const char *env, const char *dft);
 int32_t mx_std_package_searcher_preload(mx_std_state_t *ls);

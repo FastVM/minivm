@@ -8,6 +8,11 @@
 #include "../value/table.h"
 #include "../version/version.h"
 
+#define MX_CODE_CHAIN_LEVELS 4
+#define MX_CODE_CHAIN_WAYS 2
+#define MX_CODE_CHAIN_PROBES 4
+#define MX_CODE_CHAIN_NOTES 16
+
 typedef uint32_t mx_hop_t;
 enum {
     MX_HOP_MOVE_R,
@@ -175,6 +180,9 @@ typedef struct mx_code_edge_t mx_code_edge_t;
 typedef struct mx_code_hot_t mx_code_hot_t;
 typedef struct mx_code_void_t mx_code_void_t;
 typedef struct mx_code_way_t mx_code_way_t;
+typedef struct mx_code_level_t mx_code_level_t;
+typedef struct mx_code_chain_t mx_code_chain_t;
+typedef struct mx_code_chains_t mx_code_chains_t;
 typedef struct mx_code_entry_t mx_code_entry_t;
 typedef struct mx_code_rr_t mx_code_rr_t;
 typedef struct mx_code_move_i_t mx_code_move_i_t;
@@ -256,6 +264,26 @@ struct __attribute__((packed)) mx_code_way_t {
     uint32_t slot;
 };
 
+struct mx_code_level_t {
+    uint32_t index;
+    uint8_t size;
+    uint8_t probes;
+    bool is_empty: 1;
+    bool has_hole: 1;
+};
+
+struct mx_code_chain_t {
+    mx_code_level_t levels[MX_CODE_CHAIN_LEVELS];
+    uint32_t slot;
+    uint8_t n;
+    bool is_absent: 1;
+};
+
+struct mx_code_chains_t {
+    mx_code_chain_t ways[MX_CODE_CHAIN_WAYS];
+    uint8_t n;
+};
+
 struct __attribute__((packed)) mx_code_entry_t {
     void *hop;
     uint8_t *entry;
@@ -299,6 +327,7 @@ struct __attribute__((packed)) mx_code_rr_rec_t {
     uint32_t out;
     uint32_t a;
     const mx_resume_t *rec;
+    mx_code_way_t *ways;
 };
 
 struct __attribute__((packed)) mx_code_rrr_rec_t {
@@ -464,6 +493,8 @@ struct __attribute__((packed)) mx_code_get_sk_t {
     const mx_resume_t *rec;
     uint32_t slot;
     mx_code_hot_t hot;
+    mx_code_chains_t *chains;
+    uint8_t notes;
 };
 
 struct __attribute__((packed)) mx_code_get_ir_t {
@@ -587,6 +618,10 @@ static inline mx_code_way_t *mx_code_call_ways(mx_code_call_t *op) {
 
 static inline mx_code_way_t *mx_code_meta_ways(mx_code_meta_op_t *op) {
     return (mx_code_way_t *)(void *)(op->args + op->nargs);
+}
+
+static inline mx_code_way_t *mx_code_cmp_ways(mx_code_meta_cmp_t *op) {
+    return (mx_code_way_t *)(void *)(op + 1);
 }
 
 #endif

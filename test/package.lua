@@ -28,6 +28,6 @@ assert(not ok)
 assert(msg == "module 'nope' not found:\n\tno field package.preload['nope']\n\tno file 'nope.lua'\n\tno file 'nope.so'")
 
 local f, lerr, when = package.loadlib("libnope.so", "luaopen_nope")
-assert(f == nil and type(lerr) == "string" and when == "absent")
+assert(f == nil and type(lerr) == "string" and when == "open")
 
 print("ok")

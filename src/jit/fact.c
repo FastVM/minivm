@@ -185,6 +185,31 @@ uint32_t mx_jit_upval_fact(uint32_t off, uint32_t index) {
     return MX_JIT_FACT | MX_JIT_FACT_UPVAL | (off << 8) | index;
 }
 
+uint32_t mx_jit_upval_pair(const mx_ir_func_t *from, const mx_ir_func_t *to, uint32_t index) {
+    if (from == to) {
+        return index;
+    } else if (from->unit != to->unit || from->upvals[index].name == NULL) {
+        return UINT32_MAX;
+    } else {
+        const mx_ir_upval_t *want = &from->upvals[index];
+        for (uint32_t i = 0; i < to->nupvals && i <= UINT8_MAX; i++) {
+            const mx_ir_upval_t *up = &to->upvals[i];
+            if (up->index == want->index && up->is_local == want->is_local && up->name != NULL && strcmp(up->name, want->name) == 0) {
+                return i;
+            }
+        }
+        return UINT32_MAX;
+    }
+}
+
+uint32_t mx_jit_upval_renamed(uint32_t reg, uint32_t index) {
+    if (mx_jit_is_upslot(reg)) {
+        return mx_jit_upslot_fact(index, mx_jit_upslot_hint(reg));
+    } else {
+        return (reg & ~(uint32_t)UINT8_MAX) | index;
+    }
+}
+
 mx_kind_t mx_jit_upval_kind(uint64_t bits) {
     if (bits > UINT16_MAX) {
         return MX_KIND_CLOSURE;
@@ -222,9 +247,9 @@ void mx_jit_make_fact(mx_jit_cc_t *cc, mx_x64_reg_t t, uint32_t abs, uint32_t si
 }
 
 bool mx_jit_note_upval(mx_jit_cc_t *cc, uint32_t index, mx_kind_t kind) {
-    if (cc->off != 0 || cc->rb->block->func->has_cells) {
+    if (cc->rb->block->func->has_cells) {
         return false;
-    } else if (cc->nhead != 0) {
+    } else if (cc->off != 0 || cc->nhead != 0) {
         return true;
     } else {
         mx_jit_note_seen(cc, mx_jit_upval_fact(0, index), kind);
@@ -340,7 +365,20 @@ void mx_jit_drop_typed(mx_jit_cc_t *cc) {
     }
 }
 
-void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits) {
+void mx_jit_note_seen(mx_jit_cc_t *cc, uint32_t found, uint64_t bits) {
+    uint32_t index;
+    if (mx_jit_is_upslot(found)) {
+        index = mx_jit_upslot_index(found);
+    } else {
+        index = found & UINT8_MAX;
+    }
+    uint32_t first = mx_jit_upval_pair(cc->rb->block->func, mx_code_version(cc->first)->block->func, index);
+    if (first != UINT32_MAX) {
+        mx_jit_seen_put(cc, mx_jit_upval_renamed(found, first), bits);
+    }
+}
+
+void mx_jit_seen_put(mx_jit_cc_t *cc, uint32_t reg, uint64_t bits) {
     uint32_t at = 0;
     while (at < cc->nseen && cc->seen[at].reg != reg) {
         at += 1;

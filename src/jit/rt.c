@@ -828,28 +828,6 @@ uint8_t *mx_jit_rt_meta_pure(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, m
     }
 }
 
-mx_run_meta_call_t mx_jit_rt_eq_closure(mx_t *vm, mx_obj_t handler, mx_obj_t a, mx_obj_t b) {
-    if (!mx_obj_is_ffi(handler) || mx_obj_get_ffi(handler) != vm->meta_eq.fn || !mx_obj_is_table(a) || !mx_obj_is_table(b)) {
-        return (mx_run_meta_call_t) {};
-    }
-    mx_obj_table_t *ma = mx_obj_get_table(a)->meta;
-    mx_obj_table_t *mb = mx_obj_get_table(b)->meta;
-    mx_obj_t fn;
-    if (ma != NULL) {
-        fn = mx_table_get(ma, vm->meta_eq.key);
-    } else {
-        fn = mx_obj_of_nil();
-    }
-    if (mx_obj_is_nil(fn) && mb != NULL) {
-        fn = mx_table_get(mb, vm->meta_eq.key);
-    }
-    if (mx_obj_is_closure(fn)) {
-        return (mx_run_meta_call_t) { .fn = fn, .self = a, .is_call = true };
-    } else {
-        return (mx_run_meta_call_t) {};
-    }
-}
-
 mx_jit_exit_t mx_jit_rt_meta(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb) {
     mx_op_t mop;
     mx_obj_t a;
@@ -934,8 +912,8 @@ mx_jit_exit_t mx_jit_rt_meta(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t
     mx_run_meta_call_t mc;
     if (vm->is_hooked) {
         mc = (mx_run_meta_call_t) {};
-    } else if (mop == MX_OP_EQ) {
-        mc = mx_jit_rt_eq_closure(vm, handler, a, b);
+    } else if (mop == MX_OP_EQ && mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == vm->meta_eq.fn) {
+        mc = mx_run_eq_closure(vm, a, b);
     } else if (mop == MX_OP_GET && mx_run_is_std_index(vm, MX_OP_GET, handler)) {
         mc = mx_run_meta_closure(vm, MX_OP_GET, (mx_obj_t[2]) { a, b });
     } else if (mop == MX_OP_GET) {

@@ -12,23 +12,38 @@ mx_obj_table_t *mx_table_new_short(mx_t *vm) {
     return mx_table_init(vm, 0);
 }
 
+mx_obj_table_t *mx_table_new_snug(mx_t *vm) {
+    mx_obj_table_t *ret = mx_gc_alloc(vm, mx_table_snug_bytes());
+    memset(ret, 0, mx_table_snug_bytes());
+    ret->head.kind = vm->kinds.table;
+    ret->head.is_container = true;
+    ret->is_plain = true;
+    ret->has_inline_hash = true;
+    ret->entries = ret->inline_entries;
+    return ret;
+}
+
 mx_obj_table_t *mx_table_new_sized(mx_t *vm, uint32_t narray, uint32_t nhash) {
-    mx_obj_table_t *tbl;
-    if (narray >= 1 && narray <= MX_TABLE_INLINE_ARRAY) {
-        tbl = mx_table_init(vm, narray);
-        tbl->slots = tbl->inline_array;
-        tbl->akind = MX_KIND_MIXED;
-        tbl->array_cap = narray;
+    if (mx_table_is_snug(narray, nhash)) {
+        return mx_table_new_snug(vm);
     } else {
-        tbl = mx_table_init(vm, 0);
-        if (narray != 0) {
-            mx_table_array_reserve(vm, tbl, narray);
+        mx_obj_table_t *tbl;
+        if (narray >= 1 && narray <= MX_TABLE_INLINE_ARRAY) {
+            tbl = mx_table_init(vm, narray);
+            tbl->slots = tbl->inline_array;
+            tbl->akind = MX_KIND_MIXED;
+            tbl->array_cap = narray;
+        } else {
+            tbl = mx_table_init(vm, 0);
+            if (narray != 0) {
+                mx_table_array_reserve(vm, tbl, narray);
+            }
         }
+        if (nhash != 0) {
+            mx_table_hash_reserve(vm, tbl, nhash);
+        }
+        return tbl;
     }
-    if (nhash != 0) {
-        mx_table_hash_reserve(vm, tbl, nhash);
-    }
-    return tbl;
 }
 
 mx_obj_table_t *mx_table_new_pack(mx_t *vm, const mx_obj_t *src, uint32_t count, bool has_n) {
@@ -261,8 +276,10 @@ mx_table_entry_t *mx_table_entries_new(mx_t *vm, uint8_t size) {
     return entries;
 }
 
-void mx_table_entries_free(mx_t *vm, mx_table_entry_t *entries, uint8_t size) {
-    mx_gc_pool_free(vm, entries, sizeof(mx_table_entry_t) * mx_table_hash_cap_of(size));
+void mx_table_entries_free(mx_t *vm, const mx_obj_table_t *tbl) {
+    if (tbl->entries != tbl->inline_entries) {
+        mx_gc_pool_free(vm, tbl->entries, sizeof(mx_table_entry_t) * mx_table_hash_cap(tbl));
+    }
 }
 
 void mx_table_hash_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t count) {
@@ -319,7 +336,8 @@ void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl) {
             used += 1;
         }
     }
-    mx_table_entries_free(vm, tbl->entries, tbl->size);
+    mx_table_entries_free(vm, tbl);
+    mx_gc_note_final(vm, &tbl->head);
     tbl->entries = nentries;
     tbl->size = nsize;
     tbl->used = used;

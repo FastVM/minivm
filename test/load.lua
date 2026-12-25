@@ -67,4 +67,19 @@ for round = 1, 60 do
     collectgarbage()
 end
 
+do
+    local src = "\n\nlocal t = ... return t + 1"
+    local kept = load(string.dump(load(src, "=kept")))
+    local ok, msg = pcall(kept, {})
+    assert(not ok and msg:find("^kept:3: "), msg)
+    local bare = load(string.dump(load(src, "=kept"), true))
+    assert(bare(1) == 2)
+    ok, msg = pcall(bare, {})
+    assert(not ok and msg:find("^%?:%?: "), msg)
+    assert(next(debug.getinfo(bare, "L").activelines) == nil)
+    local again = load(string.dump(bare))
+    ok, msg = pcall(again, {})
+    assert(not ok and msg:find("^%?:%?: "), msg)
+end
+
 print("ok")

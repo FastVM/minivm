@@ -52,7 +52,6 @@ mx_jit_exit_t mx_jit_rt_return_vals(mx_t *vm, mx_val_t *base, const mx_resume_t 
 mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
 bool mx_jit_rt_is_arith(mx_op_t op);
 uint8_t *mx_jit_rt_meta_pure(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, mx_op_t mop, mx_obj_t a, mx_obj_t b);
-mx_run_meta_call_t mx_jit_rt_eq_closure(mx_t *vm, mx_obj_t handler, mx_obj_t a, mx_obj_t b);
 mx_jit_exit_t mx_jit_rt_meta(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
 mx_jit_exit_t mx_jit_rt_tailcall_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *rb);
 uint8_t *mx_jit_rt_cell(mx_t *vm, mx_val_t *base, uint8_t *ip);

@@ -28,6 +28,16 @@ uint8_t *mx_jit_exit_stub(mx_jit_cc_t *cc) {
     return cc->hop_exit;
 }
 
+uint8_t *mx_jit_miss_stub(mx_jit_cc_t *cc) {
+    uint8_t *stub = cc->cold.p;
+    mx_jit_spill(cc, &cc->cold);
+    mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
+    mx_x64_mov_ri(&cc->cold, MX_X64_RSI, (uint64_t)(uintptr_t)mx_code_version(cc->first));
+    mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_MISS]);
+    mx_jit_exit_to(cc, &cc->cold);
+    return stub;
+}
+
 void mx_jit_stop(mx_jit_cc_t *cc) {
     mx_x64_jmp(&cc->hot, mx_jit_exit_stub(cc));
 }
@@ -58,7 +68,7 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
         }
     }
     uint8_t *stub = cc->cold.p;
-    mx_jit_spill(cc, &cc->cold);
+    mx_jit_spill_regs(cc, &cc->cold);
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT_UPVAL) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
             mx_x64_store(&cc->cold, MX_X64_RSP, (int32_t)(i * sizeof(uint64_t)), (mx_x64_reg_t)i);
@@ -76,6 +86,7 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
         mx_jit_call_rt(cc, &cc->cold, slot, hop);
         mx_x64_test8_al(&cc->cold);
         uint8_t *ok = mx_jit_label(&cc->cold, MX_X64_CC_NE);
+        mx_jit_defer_leave(cc, &cc->cold);
         mx_jit_exit_to(cc, &cc->cold);
         mx_x64_patch(ok, cc->cold.p);
     }
@@ -99,6 +110,7 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
         if ((is_fact || is_typed || is_cover) && gone == NULL) {
             uint8_t *check = mx_jit_label_jmp(&cc->cold);
             gone = cc->cold.p;
+            mx_jit_defer_leave(cc, &cc->cold);
             mx_jit_exit_at(cc, &cc->cold, cc->ip + mx_jit_hop_bytes(hop));
             mx_x64_patch(check, cc->cold.p);
         }

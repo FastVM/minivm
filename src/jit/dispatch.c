@@ -34,7 +34,12 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
     uint32_t out = rrr->out;
     uint32_t a = rrr->a;
     uint32_t b = rrr->b;
-    uint64_t imm = rri->imm;
+    uint64_t imm;
+    if (hop > MX_HOP_SET_KIND && hop < MX_HOP_LEN_TABLE) {
+        imm = rri->imm;
+    } else {
+        imm = 0;
+    }
     mx_jit_opnd_t ra = { .value = a };
     mx_jit_opnd_t rb = { .value = b };
     mx_jit_opnd_t ri = { .value = imm, .is_imm = true };
@@ -269,8 +274,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return sizeof(mx_code_rr_t);
         }
         case MX_HOP_LEN_TABLE: {
-            mx_jit_len_table(cc);
-            return sizeof(mx_code_rr_rec_t);
+            return mx_jit_len_table(cc);
         }
         case MX_HOP_TABLE_NEW: {
             mx_jit_table_new(cc);
@@ -315,7 +319,11 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return sizeof(mx_code_table_init_ik_t);
         }
         case MX_HOP_TABLE_INIT_SK: {
-            mx_jit_init_sk(cc);
+            if (mx_jit_defer_can_init(cc)) {
+                mx_jit_defer_init(cc);
+            } else {
+                mx_jit_init_sk(cc);
+            }
             return sizeof(mx_code_table_init_sk_t);
         }
         case MX_HOP_CLOSURE: {
@@ -411,7 +419,11 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return mx_jit_br_eq_str(cc);
         }
         case MX_HOP_TABLE_GET_SK: {
-            return mx_jit_get_sk(cc);
+            if (mx_jit_defer_can_get(cc)) {
+                return mx_jit_defer_get(cc);
+            } else {
+                return mx_jit_get_sk(cc);
+            }
         }
         case MX_HOP_TABLE_GET_IR: {
             return mx_jit_get_int(cc, hop);
@@ -445,7 +457,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return mx_jit_call_meta(cc);
         }
         case MX_HOP_META_CMP: {
-            return mx_jit_meta_eq(cc);
+            return mx_jit_meta_cmp(cc);
         }
         case MX_HOP_META_OP: {
             return mx_jit_meta_op(cc);

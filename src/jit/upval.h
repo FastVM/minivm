@@ -6,7 +6,9 @@
 
 #include "cc.h"
 
-bool mx_jit_has_outer_cells(const mx_jit_cc_t *cc);
+bool mx_jit_is_outer_cell(const mx_jit_cc_t *cc, uint32_t abs);
+void mx_jit_cells_sync(mx_jit_cc_t *cc);
+void mx_jit_cells_drop(mx_jit_cc_t *cc);
 void mx_jit_upval_load(mx_jit_cc_t *cc, mx_x64_reg_t cl, uint32_t index, mx_kind_t kind, uint8_t *miss);
 uint32_t mx_jit_upval_get(mx_jit_cc_t *cc);
 void mx_jit_note_alias(mx_jit_cc_t *cc, uint32_t out, uint32_t index);

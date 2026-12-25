@@ -9,6 +9,7 @@
 void mx_jit_exit_at(mx_jit_cc_t *cc, mx_x64_t *a, const uint8_t *ip);
 void mx_jit_exit_to(mx_jit_cc_t *cc, mx_x64_t *a);
 uint8_t *mx_jit_exit_stub(mx_jit_cc_t *cc);
+uint8_t *mx_jit_miss_stub(mx_jit_cc_t *cc);
 void mx_jit_stop(mx_jit_cc_t *cc);
 void mx_jit_call_rt(mx_jit_cc_t *cc, mx_x64_t *a, mx_jit_slot_t slot, mx_hop_t hop);
 uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop);

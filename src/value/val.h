@@ -37,6 +37,10 @@
 #define MX_JIT_SUPPORTED 0
 #endif
 
+#if !defined(MX_CMOD_SUPPORTED)
+#define MX_CMOD_SUPPORTED 0
+#endif
+
 typedef struct mx_ref_t mx_ref_t;
 typedef union mx_val_t mx_val_t;
 

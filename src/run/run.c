@@ -103,6 +103,89 @@ mx_run_found_t mx_run_index_chain(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key) {
     return (mx_run_found_t) { .value = mx_obj_of_nil(), .is_found = false };
 }
 
+bool mx_run_chain_level(const mx_obj_table_t *tbl, uint32_t hash, mx_code_level_t *level) {
+    if (tbl->entries == NULL) {
+        level->is_empty = true;
+        return true;
+    } else {
+        size_t cap = mx_table_hash_cap(tbl);
+        size_t look = hash & (cap - 1);
+        level->size = tbl->size;
+        while (level->probes < cap && level->probes <= MX_CODE_CHAIN_PROBES) {
+            const mx_table_entry_t *e = &tbl->entries[look];
+            if (e->key_kind == MX_KIND_NIL) {
+                level->has_hole = true;
+                return true;
+            } else if (e->hash == hash) {
+                return false;
+            }
+            level->probes += 1;
+            look = (look + 1) & (cap - 1);
+        }
+        return level->probes == cap;
+    }
+}
+
+bool mx_run_chain_of(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_code_chain_t *chain) {
+    uint32_t hash = mx_obj_get_string_raw(key)->hash;
+    mx_obj_table_t *cur = tbl;
+    while (hash != 0 && cur->is_plain) {
+        mx_table_slot_t own = mx_table_get_string_slot(cur, key);
+        if (own.slot >= 0) {
+            chain->slot = (uint32_t)own.slot;
+            return chain->n != 0 && !mx_obj_is_nil(own.value);
+        } else if (cur->meta == NULL && chain->n != 0) {
+            chain->is_absent = true;
+            return chain->n < MX_CODE_CHAIN_LEVELS && mx_run_chain_level(cur, hash, &chain->levels[chain->n]);
+        } else if (cur->meta == NULL || chain->n == MX_CODE_CHAIN_LEVELS || !mx_run_chain_level(cur, hash, &chain->levels[chain->n])) {
+            return false;
+        }
+        mx_table_slot_t index = mx_table_get_string_slot(cur->meta, vm->meta_get.key);
+        if (index.slot < 0 || index.value.kind != vm->kinds.table) {
+            return false;
+        }
+        chain->levels[chain->n].index = (uint32_t)index.slot;
+        chain->n += 1;
+        cur = mx_obj_get_table(index.value);
+    }
+    return false;
+}
+
+bool mx_run_chain_same(const mx_code_chain_t *a, const mx_code_chain_t *b) {
+    if (a->n != b->n || a->slot != b->slot || a->is_absent != b->is_absent) {
+        return false;
+    } else {
+        for (uint32_t i = 0; i < MX_CODE_CHAIN_LEVELS; i++) {
+            const mx_code_level_t *x = &a->levels[i];
+            const mx_code_level_t *y = &b->levels[i];
+            if (x->index != y->index || x->size != y->size || x->probes != y->probes || x->is_empty != y->is_empty || x->has_hole != y->has_hole) {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+void mx_run_chain_note(mx_t *vm, const mx_version_t *rb, mx_code_get_sk_t *op, mx_obj_table_t *tbl) {
+    mx_code_chain_t chain = (mx_code_chain_t) {};
+    op->notes -= 1;
+    if (mx_run_chain_of(vm, tbl, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), &chain)) {
+        if (op->chains == NULL) {
+            op->chains = mx_arena_alloc(&rb->block->func->unit->code, sizeof(mx_code_chains_t));
+            *op->chains = (mx_code_chains_t) {};
+        }
+        mx_code_chains_t *chains = op->chains;
+        uint32_t at = 0;
+        while (at < chains->n && !mx_run_chain_same(&chains->ways[at], &chain)) {
+            at += 1;
+        }
+        if (at == chains->n && at < MX_CODE_CHAIN_WAYS) {
+            chains->ways[at] = chain;
+            chains->n += 1;
+        }
+    }
+}
+
 mx_run_found_t mx_run_get(mx_t *vm, mx_obj_t t, mx_obj_t key) {
     if (mx_obj_is_table(t)) {
         mx_obj_table_t *tbl = mx_obj_get_table(t);
@@ -422,6 +505,8 @@ mx_obj_t mx_run_op_key(mx_t *vm, mx_op_t op) {
         return lua->meta_keys[MX_LUA_META_KEY_LT];
     } else if (op == MX_OP_LE) {
         return lua->meta_keys[MX_LUA_META_KEY_LE];
+    } else if (op == MX_OP_EQ) {
+        return lua->meta_keys[MX_LUA_META_KEY_EQ];
     } else {
         return lua->meta_keys[MX_LUA_META_KEY_ARITH_BASE + op];
     }
@@ -446,12 +531,48 @@ mx_run_meta_call_t mx_run_arith_closure(mx_t *vm, mx_op_t op, const mx_obj_t *ar
     }
 }
 
-void mx_run_meta_way_note(mx_t *vm, const mx_version_t *rb, mx_code_meta_op_t *op, mx_obj_t a, mx_obj_t fn, uint8_t *code) {
-    mx_code_way_t *ways = mx_code_meta_ways(op);
+mx_ffi_t *mx_run_std_meta(const mx_t *vm, mx_op_t op) {
+    if (op == MX_OP_EQ) {
+        return vm->meta_eq.fn;
+    } else {
+        return mx_run_std_arith(op);
+    }
+}
+
+mx_run_meta_call_t mx_run_eq_closure(mx_t *vm, mx_obj_t a, mx_obj_t b) {
+    if (!mx_obj_is_table(a) || !mx_obj_is_table(b)) {
+        return (mx_run_meta_call_t) {};
+    } else {
+        mx_obj_t fn = mx_meta_handler_either(vm, a, b, vm->meta_eq.key);
+        return (mx_run_meta_call_t) { .fn = fn, .self = a, .is_call = mx_obj_is_closure(fn) };
+    }
+}
+
+mx_code_way_t *mx_run_meta_ways_at(mx_t *vm, const mx_version_t *rb, uint8_t *ip) {
+    void *hop = mx_code_hop(ip);
+    if (vm->jit.mem == NULL) {
+        return NULL;
+    } else if (hop == vm->hops[MX_HOP_META_OP]) {
+        return mx_code_meta_ways((mx_code_meta_op_t *)(void *)ip);
+    } else if (hop == vm->hops[MX_HOP_META_CMP]) {
+        return mx_code_cmp_ways((mx_code_meta_cmp_t *)(void *)ip);
+    } else if (hop == vm->hops[MX_HOP_LEN_TABLE]) {
+        mx_code_rr_rec_t *op = (mx_code_rr_rec_t *)(void *)ip;
+        if (op->ways == NULL) {
+            op->ways = mx_arena_alloc(&rb->block->func->unit->code, sizeof(mx_code_way_t) * 2);
+            memset(op->ways, 0, sizeof(mx_code_way_t) * 2);
+        }
+        return op->ways;
+    } else {
+        return NULL;
+    }
+}
+
+void mx_run_meta_way_note(mx_t *vm, const mx_version_t *rb, mx_code_way_t *ways, mx_op_t op, mx_obj_t a, mx_obj_t fn, uint8_t *code) {
     mx_obj_table_t *mt = mx_obj_get_table(a)->meta;
     uintptr_t key = (uintptr_t)mx_obj_get_closure(fn)->block | (uintptr_t)vm->is_hooked;
     if (mt != NULL && (ways[0].meta != mt || ways[0].entries != mt->entries || ways[0].handler != fn.val.bits || ways[0].key != key)) {
-        mx_table_slot_t got = mx_table_get_string_slot(mt, mx_run_op_key(vm, op->op));
+        mx_table_slot_t got = mx_table_get_string_slot(mt, mx_run_op_key(vm, op));
         if (got.slot >= 0 && got.value.kind == MX_KIND_CLOSURE && got.value.val.bits == fn.val.bits) {
             ways[1] = ways[0];
             ways[0] = (mx_code_way_t) {
@@ -1514,6 +1635,9 @@ L_LEN_TABLE: {
     const mx_code_rr_rec_t *op = (const void *)ip;
     mx_obj_table_t *tbl = mx_ref_obj(base[op->a].ref);
     if (tbl->is_plain && tbl->meta == NULL) {
+        if (op->ways != NULL) {
+            op->ways[0] = (mx_code_way_t) {};
+        }
         base[op->out].i64 = (int64_t)tbl->len;
         ip += sizeof(*op);
         MX_DISPATCH();
@@ -2027,6 +2151,9 @@ L_TABLE_GET_SK: {
         if (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == vm->meta_get.fn) {
             mx_run_found_t got = mx_run_index_chain(vm, tbl, key);
             if (got.is_found) {
+                if (op->notes != 0) {
+                    mx_run_chain_note(vm, rb, op, tbl);
+                }
                 MX_DELIVER1(op->rec, got.value, NULL);
             }
         }
@@ -3128,13 +3255,15 @@ set: {
 meta: {
     cobj = vm->kinds.ptr[mx_thread_objs(vm->thread, cw + 4)->kind].ops[mop];
     bool is_index = mx_run_is_std_index(vm, mop, cobj);
-    bool is_arith = !is_index && mx_obj_is_ffi(cobj) && mx_run_std_arith(mop) != NULL && mx_obj_get_ffi(cobj) == mx_run_std_arith(mop);
-    if (!vm->is_hooked && (is_index || is_arith)) {
+    bool is_std = !is_index && mx_obj_is_ffi(cobj) && mx_run_std_meta(vm, mop) != NULL && mx_obj_get_ffi(cobj) == mx_run_std_meta(vm, mop);
+    if (!vm->is_hooked && (is_index || is_std)) {
         mx_thread_t *th = vm->thread;
         mx_obj_t *margs = mx_thread_objs(th, cw + 4);
         mx_run_meta_call_t mc;
         if (is_index) {
             mc = mx_run_meta_closure(vm, mop, margs);
+        } else if (mop == MX_OP_EQ) {
+            mc = mx_run_eq_closure(vm, margs[0], margs[1]);
         } else {
             mc = mx_run_arith_closure(vm, mop, margs);
         }
@@ -3155,8 +3284,14 @@ meta: {
                 frec = crec;
                 goto fail;
             }
-            if (is_arith && cn == 2 && first.kind == vm->kinds.table && mx_code_hop(ip) == labels[MX_HOP_META_OP]) {
-                mx_run_meta_way_note(vm, rb, (mx_code_meta_op_t *)(void *)ip, first, mc.fn, crb->code);
+            mx_code_way_t *ways;
+            if (is_std && first.kind == vm->kinds.table) {
+                ways = mx_run_meta_ways_at(vm, rb, ip);
+            } else {
+                ways = NULL;
+            }
+            if (ways != NULL) {
+                mx_run_meta_way_note(vm, rb, ways, mop, first, mc.fn, crb->code);
             }
             rb = crb;
             base = th->slots + cw + 2;

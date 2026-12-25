@@ -199,6 +199,100 @@ mx_jit_miss_t mx_jit_miss_seq(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t 
     return (mx_jit_miss_t) { .start = start, .found = site, .absent = absent };
 }
 
+void mx_jit_chain_absent(mx_jit_cc_t *cc, mx_x64_reg_t t, const mx_code_level_t *level, uint32_t hash, uint8_t *fail) {
+    const mx_jit_layout_t *layout = &cc->vm->jit.layout;
+    if (level->is_empty) {
+        mx_x64_test8_mi(&cc->hot, t, (int32_t)layout->table_plain.off, layout->table_plain.mask);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, fail);
+        mx_x64_cmp_mi(&cc->hot, t, (int32_t)offsetof(mx_obj_table_t, entries), 0);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, fail);
+    } else {
+        size_t mask = mx_table_hash_cap_of(level->size) - 1;
+        mx_x64_movzx8(&cc->hot, MX_X64_RAX, t, (int32_t)layout->table_plain.off);
+        mx_x64_and32_ri(&cc->hot, MX_X64_RAX, (int32_t)((uint32_t)layout->table_plain.mask | layout->table_size.mask));
+        mx_x64_cmp32_ri(&cc->hot, MX_X64_RAX, (int32_t)((uint32_t)layout->table_plain.mask | level->size));
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, fail);
+        mx_x64_load(&cc->hot, MX_X64_RCX, t, (int32_t)offsetof(mx_obj_table_t, entries));
+        mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, fail);
+        for (uint32_t i = 0; i < level->probes; i++) {
+            int32_t at = (int32_t)(((hash + i) & mask) * sizeof(mx_table_entry_t));
+            mx_x64_cmp32_mi(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, hash), (int32_t)hash);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_E, fail);
+        }
+        if (level->has_hole) {
+            int32_t at = (int32_t)(((hash + level->probes) & mask) * sizeof(mx_table_entry_t));
+            mx_x64_cmp16_mi(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key_kind), MX_KIND_NIL);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_NE, fail);
+        }
+    }
+}
+
+void mx_jit_chain_way(mx_jit_cc_t *cc, mx_x64_reg_t t, const mx_code_chain_t *chain, uint64_t key, const mx_jit_miss_t *miss, uint8_t *fail) {
+    const mx_jit_layout_t *layout = &cc->vm->jit.layout;
+    uint32_t hash = ((const mx_str_t *)(uintptr_t)key)->hash;
+    mx_x64_reg_t cur = t;
+    for (uint32_t i = 0; i < chain->n; i++) {
+        const mx_code_level_t *level = &chain->levels[i];
+        int32_t at = (int32_t)(level->index * sizeof(mx_table_entry_t));
+        mx_jit_chain_absent(cc, cur, level, hash, fail);
+        mx_x64_load(&cc->hot, MX_X64_RAX, cur, (int32_t)offsetof(mx_obj_table_t, meta));
+        mx_x64_test_rr(&cc->hot, MX_X64_RAX, MX_X64_RAX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, fail);
+        mx_x64_movzx8(&cc->hot, MX_X64_RCX, MX_X64_RAX, (int32_t)layout->table_size.off);
+        mx_x64_and32_ri(&cc->hot, MX_X64_RCX, layout->table_size.mask);
+        mx_x64_cmp32_ri(&cc->hot, MX_X64_RCX, (int32_t)mx_jit_size_for(level->index));
+        mx_x64_jcc(&cc->hot, MX_X64_CC_B, fail);
+        mx_x64_load(&cc->hot, MX_X64_RCX, MX_X64_RAX, (int32_t)offsetof(mx_obj_table_t, entries));
+        mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, fail);
+        mx_jit_check_kinds(cc, at, cc->vm->kinds.table, fail);
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, cc->vm->meta_get.key.val.bits);
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, key), MX_X64_RAX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, fail);
+        mx_x64_load(&cc->hot, MX_X64_RDX, MX_X64_RCX, at + (int32_t)offsetof(mx_table_entry_t, val));
+        cur = MX_X64_RDX;
+    }
+    if (chain->is_absent) {
+        mx_jit_chain_absent(cc, cur, &chain->levels[chain->n], hash, fail);
+        mx_x64_cmp_mi(&cc->hot, cur, (int32_t)offsetof(mx_obj_table_t, meta), 0);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, fail);
+        mx_x64_jmp(&cc->hot, miss->absent);
+    } else {
+        mx_jit_check_slot(cc, cur, chain->slot, key, MX_KIND_MIXED, fail);
+        mx_x64_lea(&cc->hot, MX_X64_RCX, MX_X64_RCX, (int32_t)(chain->slot * sizeof(mx_table_entry_t)));
+    }
+}
+
+void mx_jit_chain_ways(mx_jit_cc_t *cc, mx_x64_reg_t t, const mx_code_chains_t *chains, uint64_t key, const mx_jit_miss_t *miss) {
+    mx_t *vm = cc->vm;
+    mx_obj_t handler = vm->kinds.ptr[vm->kinds.table].ops[MX_OP_GET];
+    if (!mx_obj_is_ffi(handler) || mx_obj_get_ffi(handler) != vm->meta_get.fn) {
+        mx_x64_jmp(&cc->hot, miss->start);
+    } else {
+        mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)(offsetof(mx_t, kinds) + offsetof(mx_kinds_t, ptr)));
+        mx_x64_mov_ri(&cc->hot, MX_X64_RCX, handler.val.bits);
+        mx_x64_cmp_mr(&cc->hot, MX_X64_RAX, mx_jit_op_at(vm, MX_OP_GET), MX_X64_RCX);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss->start);
+        uint8_t *fail = miss->start;
+        uint8_t *sites[MX_CODE_CHAIN_WAYS];
+        for (uint32_t i = chains->n - 1; i > 0; i--) {
+            mx_x64_t hot = cc->hot;
+            cc->hot = cc->cold;
+            uint8_t *start = cc->hot.p;
+            mx_jit_chain_way(cc, t, &chains->ways[i], key, miss, fail);
+            sites[i] = mx_jit_label_jmp(&cc->hot);
+            cc->cold = cc->hot;
+            cc->hot = hot;
+            fail = start;
+        }
+        mx_jit_chain_way(cc, t, &chains->ways[0], key, miss, fail);
+        for (uint32_t i = 1; i < chains->n; i++) {
+            mx_x64_patch(sites[i], cc->hot.p);
+        }
+    }
+}
+
 uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
     const mx_code_get_sk_t *op = (const void *)cc->ip;
     const mx_resume_t *rec = op->rec;
@@ -303,6 +397,8 @@ uint32_t mx_jit_get_sk(mx_jit_cc_t *cc) {
                 mx_x64_jcc(&cc->hot, MX_X64_CC_NE, miss.start);
             } else if (has_hint) {
                 mx_jit_check_slot(cc, t, hint, op->key, hint_kind, miss.start);
+            } else if (op->chains != NULL) {
+                mx_jit_chain_ways(cc, t, op->chains, op->key, &miss);
             } else {
                 mx_x64_jmp(&cc->hot, miss.start);
             }

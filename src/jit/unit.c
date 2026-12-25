@@ -13,7 +13,7 @@ const mx_jit_label_t *mx_jit_label_match(const mx_jit_cc_t *cc, const uint8_t *c
     for (uint32_t i = 0; i < cc->nlabels; i++) {
         const mx_jit_label_t *label = &cc->labels[i];
         if (label->code == code && label->chain == cc->chain) {
-            bool is_same = label->lazy == cc->lazy && mx_jit_sink_same(&label->sink, &cc->sink);
+            bool is_same = label->lazy == cc->lazy && mx_jit_sink_same(&label->sink, &cc->sink) && mx_jit_snug_holds(&cc->snug, &label->snug) && mx_jit_defer_same(label->defers, cc->defers);
             for (uint32_t h = 0; h < label->nhome && is_same; h++) {
                 const mx_jit_home_t *home = &label->homes[h];
                 uint8_t g = mx_jit_find(cc->g, 16, home->reg);
@@ -246,6 +246,7 @@ void mx_jit_push_pend(mx_jit_cc_t *cc, uint8_t *code, uint8_t *site) {
     p->ninline = cc->ninline;
     p->calm = cc->calm;
     p->has_val = false;
+    memcpy(p->defers, cc->defers, sizeof(p->defers));
     memcpy(p->stack, cc->stack, sizeof(mx_jit_inline_t) * cc->ninline);
     mx_jit_homes_t homes = mx_jit_capture(cc);
     p->nhome = homes.n;
@@ -270,9 +271,11 @@ uint32_t mx_jit_resume(mx_jit_cc_t *cc) {
     cc->fold.ip = NULL;
     cc->lazy = 0;
     cc->sink.abs = UINT32_MAX;
+    cc->snug.abs = UINT32_MAX;
     cc->hot.fp_run += 1;
     memcpy(cc->stack, p->stack, sizeof(mx_jit_inline_t) * p->ninline);
     mx_jit_restore(cc, p->homes, p->nhome);
+    memcpy(cc->defers, p->defers, sizeof(cc->defers));
     if (p->has_val && p->val_kind == MX_KIND_FLOAT) {
         uint32_t x = mx_jit_def_x(cc, p->val_out);
         mx_x64_movq_xr(&cc->hot, x, MX_X64_RAX);
@@ -311,6 +314,15 @@ void mx_jit_tail_code(mx_jit_cc_t *cc, mx_x64_t *a) {
 uint32_t mx_jit_continue(mx_jit_cc_t *cc, uint8_t *code) {
     if (cc->lazy != 0 && mx_code_version(code)->block->id <= cc->rb->block->id) {
         mx_jit_frames_flush(cc);
+    }
+    if (mx_jit_defer_is_back(cc, code) && mx_code_version(code)->start_at == 0) {
+        mx_jit_defer_settle(cc, mx_code_version(code)->block);
+    } else if (code == cc->first && cc->off == 0) {
+        mx_jit_defer_make_all(cc);
+        mx_jit_flush(cc);
+    } else if (mx_jit_defer_any(cc) && mx_jit_label_of(cc, code) == NULL && (mx_jit_has_label(cc, code) || !mx_jit_can_stitch(cc, code))) {
+        mx_jit_defer_make_all(cc);
+        mx_jit_flush(cc);
     }
     const mx_jit_label_t *label = mx_jit_label_of(cc, code);
     if (code == cc->first && cc->off == 0) {
@@ -400,6 +412,7 @@ void mx_jit_back_poll(mx_jit_cc_t *cc, const mx_jit_label_t *label, mx_version_t
             mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_home_disp(cc, home->lent), home->phys);
         }
     }
+    mx_jit_defer_leave(cc, &cc->cold);
     mx_x64_mov_ri(&cc->cold, MX_X64_RAX, 0);
     mx_x64_mov_ri(&cc->cold, MX_X64_RDX, (uint64_t)(uintptr_t)target);
     mx_x64_jmp(&cc->cold, cc->vm->jit.exit);
@@ -815,6 +828,11 @@ uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uint8_t *code) {
             cc->x[i].is_dirty = false;
         }
     }
+    for (uint32_t i = 0; i < MX_JIT_DEFER_MAX && target->start_at == 0; i++) {
+        if (!mx_jit_defer_is_live(cc, i, live, live)) {
+            cc->defers[i].n = 0;
+        }
+    }
     cc->upalias = UINT32_MAX;
     cc->fold.ip = NULL;
     mx_jit_inner_facts(cc, code);
@@ -828,6 +846,8 @@ uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uint8_t *code) {
     label->chain = cc->chain;
     label->lazy = cc->lazy;
     label->sink = cc->sink;
+    label->snug = cc->snug;
+    memcpy(label->defers, cc->defers, sizeof(label->defers));
     label->calm = cc->calm;
     mx_jit_homes_t homes = mx_jit_capture(cc);
     label->nhome = homes.n;
@@ -1040,6 +1060,7 @@ void mx_jit_unit(mx_jit_cc_t *cc) {
             cc->ip += n;
             cc->hop_exit = NULL;
             mx_hop_t hop = mx_jit_hop_of(vm, (uintptr_t)mx_code_hop(cc->ip));
+            mx_jit_defer_prepare(cc, hop);
             if (!mx_jit_lend_keeps(cc, hop)) {
                 mx_jit_settle(cc);
             }
@@ -1051,6 +1072,9 @@ void mx_jit_unit(mx_jit_cc_t *cc) {
             }
             if (hop != MX_HOP_TABLE_INIT_IK && hop != MX_HOP_TABLE_GET_IK && hop > MX_HOP_LEN_STR) {
                 cc->fresh = UINT32_MAX;
+            }
+            if (!mx_jit_snug_keeps(cc, hop)) {
+                cc->snug.abs = UINT32_MAX;
             }
             if (!mx_jit_hop_quiet(hop) && !mx_jit_set_direct(cc, hop) && !mx_jit_sink_quiet(cc, hop)) {
                 cc->calm = cc->nlabels + 1;
@@ -1104,6 +1128,7 @@ bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
             .isa = mx_jit_isa(),
             .fpu = mx_jit_fpu(),
             .sink = { .abs = UINT32_MAX },
+            .snug = { .abs = UINT32_MAX },
         };
         mx_jit_cc_t cc = start;
         mx_jit_unit(&cc);

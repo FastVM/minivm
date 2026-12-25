@@ -167,13 +167,22 @@ mx_obj_t mx_error_value(mx_t *vm, mx_obj_t payload) {
 
 _Static_assert(MX_ERROR_WHERE_CAP >= sizeof(mx_error_chunkid_t) + MX_STR_INT_DIGITS + 3, "chunk id, line and separators fit");
 
+uint32_t mx_error_line_digits(char *digits, const mx_location_range_t *range) {
+    if (range->source->nlines == 0) {
+        digits[MX_STR_INT_DIGITS - 1] = '?';
+        return MX_STR_INT_DIGITS - 1;
+    } else {
+        return mx_str_int_digits(digits, mx_source_line(range->source, range->start));
+    }
+}
+
 mx_error_where_t mx_error_where_of(const mx_location_range_t *range) {
     mx_error_where_t where = { .len = 0 };
     if (range != NULL && range->source != NULL) {
         mx_error_chunkid_t id = mx_error_chunkid(range->source->file);
         uint32_t idlen = (uint32_t)strlen(id.id);
         char digits[MX_STR_INT_DIGITS];
-        uint32_t at = mx_str_int_digits(digits, mx_source_line(range->source, range->start));
+        uint32_t at = mx_error_line_digits(digits, range);
         uint32_t numlen = MX_STR_INT_DIGITS - at;
         memcpy(where.text, id.id, idlen);
         where.text[idlen] = ':';
@@ -224,7 +233,7 @@ void mx_error_locate(mx_t *vm, mx_error_t *err, const mx_location_range_t *range
         if (range != NULL && range->source != NULL) {
             id = mx_error_chunkid(range->source->file);
             idlen = (uint32_t)strlen(id.id);
-            at = mx_str_int_digits(digits, mx_source_line(range->source, range->start));
+            at = mx_error_line_digits(digits, range);
         }
         uint32_t numlen = MX_STR_INT_DIGITS - at;
         const char *hint = mx_varhint_names[name.kind];

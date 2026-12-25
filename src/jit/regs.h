@@ -33,6 +33,7 @@ uint32_t mx_jit_use_x(mx_jit_cc_t *cc, uint32_t reg);
 mx_x64_reg_t mx_jit_def_g(mx_jit_cc_t *cc, uint32_t reg);
 uint32_t mx_jit_def_x(mx_jit_cc_t *cc, uint32_t reg);
 void mx_jit_spill(const mx_jit_cc_t *cc, mx_x64_t *a);
+void mx_jit_spill_regs(const mx_jit_cc_t *cc, mx_x64_t *a);
 void mx_jit_flush(mx_jit_cc_t *cc);
 bool mx_jit_keep(const mx_jit_cc_t *cc, uint32_t reg, const uint64_t *live0, const uint64_t *live1);
 void mx_jit_flush_live(mx_jit_cc_t *cc, mx_x64_t *a, uint32_t skip, const uint64_t *live0, const uint64_t *live1);

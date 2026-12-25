@@ -307,7 +307,7 @@ uint32_t mx_jit_br_mixed(mx_jit_cc_t *cc, mx_hop_t hop) {
     mx_jit_to_f64(cc, MX_JIT_XMM_SCRATCH, ireg);
     mx_jit_flush_plan(cc, plan);
     uint8_t *cold = cc->cold.p;
-    mx_jit_spill(cc, &cc->cold);
+    mx_jit_spill_regs(cc, &cc->cold);
     mx_jit_call_rt(cc, &cc->cold, MX_JIT_SLOT_CMP, hop);
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
@@ -353,6 +353,26 @@ void mx_jit_away(mx_jit_cc_t *cc, uint8_t *site, mx_ir_block_t *block, uint8_t *
         mx_jit_flush_live(cc, &cc->cold, UINT32_MAX, live, live);
         uint8_t *jump = mx_jit_label_jmp(&cc->cold);
         mx_jit_edge_stub(cc, jump, mx_jit_cell(cc, code), 0);
+    }
+}
+
+uint32_t mx_jit_meta_cmp(mx_jit_cc_t *cc) {
+    mx_code_meta_cmp_t *code = (void *)cc->ip;
+    const mx_resume_t *rec = code->rec;
+    const mx_code_way_t *way = &mx_code_cmp_ways(code)[0];
+    mx_code_arg_t args[2] = { code->a, code->b };
+    bool is_pair = (args[1].tag & 1) == 0 && args[1].tag == args[0].tag;
+    if (!mx_jit_can_meta(cc, code->op, way, args, rec) || (code->op == MX_OP_EQ && !is_pair)) {
+        return mx_jit_meta_eq(cc);
+    } else {
+        if (code->op == MX_OP_EQ) {
+            mx_x64_reg_t a = mx_jit_use_g(cc, (uint32_t)args[0].value);
+            mx_x64_reg_t b = mx_jit_use_g(cc, (uint32_t)args[1].value);
+            mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, a, b);
+            uint8_t *equal = mx_jit_label(&cc->hot, MX_X64_CC_E);
+            mx_jit_away(cc, equal, rec->target, mx_jit_branch_code(cc, rec, true));
+        }
+        return mx_jit_meta_inline(cc, code->op, way, args, rec);
     }
 }
 
@@ -461,7 +481,7 @@ uint32_t mx_jit_br_eq_str(mx_jit_cc_t *cc) {
             mx_jit_flush_plan(cc, MX_JIT_PLAN_NONE);
         }
         uint8_t *slow = cc->cold.p;
-        mx_jit_spill(cc, &cc->cold);
+        mx_jit_spill_regs(cc, &cc->cold);
         mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
         mx_x64_mov_rr(&cc->cold, MX_X64_RSI, MX_X64_RBX);
         mx_x64_mov_ri(&cc->cold, MX_X64_RDX, (uint64_t)(uintptr_t)cc->ip);

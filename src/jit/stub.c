@@ -790,6 +790,7 @@ void mx_jit_stubs(mx_t *vm) {
     jit->slots[MX_JIT_SLOT_CORO] = (void *)mx_jit_rt_coro;
     jit->slots[MX_JIT_SLOT_RETUNE] = (void *)mx_jit_rt_retune;
     jit->slots[MX_JIT_SLOT_META] = (void *)mx_jit_rt_meta;
+    jit->slots[MX_JIT_SLOT_UNDEFER] = (void *)mx_jit_rt_undefer;
     mx_x64_t a = { .p = jit->mem + sizeof(void *) * MX_JIT_SLOT_COUNT };
     uint8_t *enter = a.p;
     mx_x64_push(&a, MX_X64_RBX);
@@ -820,6 +821,7 @@ void mx_jit_stubs(mx_t *vm) {
     mx_jit_stub_probe(jit, &a);
     mx_jit_stub_probe_int(jit, &a);
     mx_jit_stub_strcat(jit, &a);
+    mx_jit_stub_undefer(jit, &a);
     mx_jit_stub_chain(jit, &a);
     mx_jit_stub_ret_ways(jit, &a);
     mx_jit_stub_deliver(jit, &a, 2);

@@ -27,11 +27,11 @@
 #define MX_JIT_NXMM 13
 #define MX_JIT_XMM_STILL 13
 #define MX_JIT_XMM_SCRATCH 15
-#define MX_JIT_STITCH_MAX 32
+#define MX_JIT_STITCH_MAX 64
 #define MX_JIT_LOOP_REACH 4
 #define MX_JIT_RECOMPILE_MAX 8
 #define MX_JIT_INLINE_DEPTH 3
-#define MX_JIT_INLINE_MAX 8
+#define MX_JIT_INLINE_MAX 24
 #define MX_JIT_INLINE_BLOCKS 16
 #define MX_JIT_MISS_RECOMPILE 256
 #define MX_JIT_WANT_MAX 6
@@ -48,7 +48,12 @@
 #define MX_JIT_NHOME (MX_JIT_NGPR + MX_JIT_NXMM)
 #define MX_JIT_XMM_ID 16
 #define MX_JIT_NPHYS (MX_JIT_XMM_ID + MX_JIT_NXMM)
-#define MX_JIT_FRAME_BYTES (8 + (int32_t)(sizeof(mx_obj_t) * MX_RUN_SMALL))
+#define MX_JIT_DEFER_MAX 4
+#define MX_JIT_DEFER_ALIASES 6
+#define MX_JIT_DEFER_WORDS 4
+#define MX_JIT_DEFER_SAVED 8
+#define MX_JIT_DEFER_AT (8 + (int32_t)(sizeof(mx_obj_t) * MX_RUN_SMALL))
+#define MX_JIT_FRAME_BYTES (MX_JIT_DEFER_AT + (int32_t)(sizeof(uint64_t) * MX_JIT_DEFER_WORDS * MX_JIT_DEFER_MAX))
 #define MX_JIT_SINK_AT 128
 _Static_assert(MX_JIT_SINK_AT + 8 * MX_TABLE_INLINE_ARRAY <= MX_JIT_FRAME_BYTES, "sunk elements fit the jit frame");
 
@@ -107,6 +112,8 @@ enum {
     MX_JIT_SLOT_RETUNE,
     MX_JIT_SLOT_META,
     MX_JIT_SLOT_T_META,
+    MX_JIT_SLOT_UNDEFER,
+    MX_JIT_SLOT_T_UNDEFER,
     MX_JIT_SLOT_COUNT,
 };
 
@@ -177,6 +184,9 @@ typedef struct mx_jit_pair_way_t mx_jit_pair_way_t;
 typedef struct mx_jit_miss_t mx_jit_miss_t;
 typedef struct mx_jit_ways_t mx_jit_ways_t;
 typedef struct mx_jit_sink_t mx_jit_sink_t;
+typedef struct mx_jit_snug_t mx_jit_snug_t;
+typedef struct mx_jit_defer_t mx_jit_defer_t;
+typedef struct mx_jit_undefer_t mx_jit_undefer_t;
 typedef struct mx_jit_pure_t mx_jit_pure_t;
 typedef struct mx_jit_fold_t mx_jit_fold_t;
 typedef struct mx_jit_want_t mx_jit_want_t;
@@ -318,6 +328,29 @@ struct mx_jit_sink_t {
     mx_kind_t kinds[MX_TABLE_INLINE_ARRAY];
 };
 
+struct mx_jit_defer_t {
+    uint64_t keys[MX_TABLE_HASH_MIN_CAP];
+    mx_kind_t kinds[MX_TABLE_HASH_MIN_CAP];
+    uint32_t abs[MX_JIT_DEFER_ALIASES];
+    uint32_t n;
+    uint32_t used;
+    bool has_meta: 1;
+};
+
+_Static_assert(MX_TABLE_HASH_MIN_CAP + 1 <= MX_JIT_DEFER_WORDS, "deferred fields and the metatable fit their slots");
+
+struct mx_jit_undefer_t {
+    mx_jit_defer_t defer;
+    uint32_t off;
+    uint32_t index;
+};
+
+struct mx_jit_snug_t {
+    uint32_t abs;
+    uint32_t used;
+    uint64_t keys[MX_TABLE_HASH_MIN_CAP];
+};
+
 struct mx_jit_fold_t {
     uint8_t *at;
     uint8_t *end;
@@ -342,6 +375,8 @@ struct mx_jit_label_t {
     uint32_t nhome;
     uint32_t calm;
     mx_jit_sink_t sink;
+    mx_jit_snug_t snug;
+    mx_jit_defer_t defers[MX_JIT_DEFER_MAX];
     mx_jit_home_t homes[MX_JIT_NHOME];
 };
 
@@ -365,6 +400,7 @@ struct mx_jit_pend_t {
     uint32_t calm;
     mx_kind_t val_kind;
     bool has_val: 1;
+    mx_jit_defer_t defers[MX_JIT_DEFER_MAX];
     mx_jit_inline_t stack[MX_JIT_INLINE_DEPTH];
     mx_jit_home_t homes[MX_JIT_NHOME];
 };
@@ -425,6 +461,8 @@ struct mx_jit_cc_t {
     mx_jit_want_t wants[MX_JIT_NGPR];
     mx_jit_reach_t reaches[MX_JIT_NGPR];
     mx_jit_sink_t sink;
+    mx_jit_snug_t snug;
+    mx_jit_defer_t defers[MX_JIT_DEFER_MAX];
     mx_jit_fold_t fold;
     mx_kind_t fresh_kinds[MX_TABLE_INLINE_ARRAY];
     mx_jit_cache_t g[16];
@@ -457,6 +495,7 @@ static inline mx_kind_t mx_jit_key_kind(uint64_t key, uint32_t n, uint32_t i) {
 #include "arith.h"
 #include "branch.h"
 #include "call.h"
+#include "defer.h"
 #include "dispatch.h"
 #include "emit.h"
 #include "exit.h"

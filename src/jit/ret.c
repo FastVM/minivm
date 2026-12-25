@@ -18,6 +18,14 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
             mx_jit_settle_g(cc, held);
         }
     }
+    uint32_t deferred = mx_jit_return_defer(cc, arg);
+    mx_jit_defer_t kept;
+    if (deferred != MX_JIT_DEFER_MAX) {
+        kept = cc->defers[deferred];
+    } else {
+        kept = (mx_jit_defer_t) {};
+    }
+    mx_jit_defer_drop_from(cc, callee_abs - 2, 0, 0);
     mx_jit_unlend(cc, callee_abs);
     mx_jit_drop_limits_from(cc, callee_abs - 2);
     mx_kind_t kind;
@@ -37,7 +45,7 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
         x = mx_jit_find_x(cc, (uint32_t)arg->value);
         is_lit = false;
         lit = 0;
-        if (g == MX_JIT_NONE && x == MX_JIT_NONE) {
+        if (g == MX_JIT_NONE && x == MX_JIT_NONE && deferred == MX_JIT_DEFER_MAX) {
             mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RBX, mx_jit_disp((uint32_t)arg->value));
         }
     } else {
@@ -76,59 +84,146 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
             cc->x[i].is_dirty = false;
         }
     }
-    mx_kind_t kinds[3] = { kind, MX_KIND_NIL, MX_KIND_NIL };
-    if (want >= 1) {
-        uint32_t out = rec->out;
-        if (is_lit) {
-            mx_jit_move_i(cc, out, lit);
-        } else if (x != MX_JIT_NONE) {
-            mx_jit_drop(cc, out);
-            mx_jit_set(cc, &cc->x[x], cc->off + out, true);
-        } else if (g != MX_JIT_NONE) {
-            mx_jit_drop(cc, out);
-            mx_jit_set(cc, &cc->g[g], cc->off + out, true);
-        } else if (kind == MX_KIND_FLOAT) {
-            uint32_t d = mx_jit_def_x(cc, out);
-            mx_x64_movq_xr(&cc->hot, d, MX_X64_RAX);
+    if (rec->kind == MX_RESUME_BRANCH) {
+        mx_x64_reg_t r;
+        if (g != MX_JIT_NONE) {
+            r = g;
         } else {
-            mx_x64_reg_t d = mx_jit_def_g(cc, out);
-            mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
+            r = MX_X64_RAX;
         }
-        mx_jit_unpin(cc);
-        for (uint32_t i = 1; i < want; i++) {
-            mx_jit_move_i(cc, out + i, 0);
-            mx_jit_unpin(cc);
+        if (x != MX_JIT_NONE) {
+            mx_x64_movq_rx(&cc->hot, MX_X64_RAX, x);
         }
-    }
-    uint64_t shape = 0;
-    for (uint32_t i = 0; i < want; i++) {
-        shape |= (uint64_t)kinds[i] << (16 * i);
-    }
-    uint64_t key;
-    if (is_at) {
-        key = (uint64_t)kind | MX_RUN_KEY_RESUMED;
+        return mx_jit_return_branch(cc, rec, kind, r, is_lit, lit);
     } else {
-        key = ((uint64_t)(want + 1) << 48) | MX_RUN_KEY_RESUMED | shape;
+        mx_kind_t kinds[3] = { kind, MX_KIND_NIL, MX_KIND_NIL };
+        if (want >= 1) {
+            uint32_t out = rec->out;
+            if (is_lit) {
+                mx_jit_move_i(cc, out, lit);
+            } else if (deferred != MX_JIT_DEFER_MAX) {
+                mx_jit_drop(cc, out);
+                if (cc->defers[deferred].n == 0) {
+                    cc->defers[deferred] = kept;
+                    cc->defers[deferred].n = 0;
+                }
+                mx_jit_defer_alias(cc, deferred, cc->off + out);
+            } else if (x != MX_JIT_NONE) {
+                mx_jit_drop(cc, out);
+                mx_jit_set(cc, &cc->x[x], cc->off + out, true);
+            } else if (g != MX_JIT_NONE) {
+                mx_jit_drop(cc, out);
+                mx_jit_set(cc, &cc->g[g], cc->off + out, true);
+            } else if (kind == MX_KIND_FLOAT) {
+                uint32_t d = mx_jit_def_x(cc, out);
+                mx_x64_movq_xr(&cc->hot, d, MX_X64_RAX);
+            } else {
+                mx_x64_reg_t d = mx_jit_def_g(cc, out);
+                mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
+            }
+            mx_jit_unpin(cc);
+            for (uint32_t i = 1; i < want; i++) {
+                mx_jit_move_i(cc, out + i, 0);
+                mx_jit_unpin(cc);
+            }
+        }
+        uint64_t shape = 0;
+        for (uint32_t i = 0; i < want; i++) {
+            shape |= (uint64_t)kinds[i] << (16 * i);
+        }
+        uint64_t key;
+        if (is_at) {
+            key = (uint64_t)kind | MX_RUN_KEY_RESUMED;
+        } else {
+            key = ((uint64_t)(want + 1) << 48) | MX_RUN_KEY_RESUMED | shape;
+        }
+        uint8_t *code = mx_run_cache_find(&rec->cache, key);
+        if (code == NULL && is_at) {
+            code = mx_version_at(cc->vm, rec, kinds, 1, true)->code;
+            mx_run_rec_put(cc->vm, rec, key, code);
+        } else if (code == NULL) {
+            code = mx_version_values(cc->vm, rec, kinds, want, true)->code;
+            mx_run_rec_put(cc->vm, rec, key, code);
+        }
+        if (is_at) {
+            mx_jit_flush(cc);
+        }
+        if (mx_jit_can_stitch(cc, code)) {
+            return mx_jit_continue(cc, code);
+        } else {
+            mx_jit_frames_flush(cc);
+            if (is_at) {
+                mx_jit_defer_make_all(cc);
+                mx_jit_flush(cc);
+            }
+            const uint64_t *live = mx_jit_live(cc, rec->target);
+            mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
+            mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);
+            return 0;
+        }
     }
+}
+
+uint32_t mx_jit_return_defer(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
+    const mx_jit_inline_t *frame = &cc->stack[cc->ninline - 1];
+    uint32_t index;
+    if (arg != NULL && (arg->tag & 1) == 0) {
+        index = mx_jit_defer_of(cc, cc->off + (uint32_t)arg->value);
+    } else {
+        index = MX_JIT_DEFER_MAX;
+    }
+    uint32_t outer = 0;
+    for (uint32_t i = 0; index != MX_JIT_DEFER_MAX && i < cc->defers[index].n; i++) {
+        if (cc->defers[index].abs[i] < cc->off - 2) {
+            outer += 1;
+        }
+    }
+    if (index != MX_JIT_DEFER_MAX && (outer == MX_JIT_DEFER_ALIASES || frame->rb->block->func->has_cells)) {
+        mx_jit_defer_make(cc, index);
+        mx_jit_unpin(cc);
+        return MX_JIT_DEFER_MAX;
+    } else {
+        return index;
+    }
+}
+
+uint8_t *mx_jit_branch_code(mx_jit_cc_t *cc, const mx_resume_t *rec, bool is_true) {
+    uint64_t key = ((uint64_t)is_true + 1) | MX_RUN_KEY_RESUMED;
     uint8_t *code = mx_run_cache_find(&rec->cache, key);
-    if (code == NULL && is_at) {
-        code = mx_version_at(cc->vm, rec, kinds, 1, true)->code;
-        mx_run_rec_put(cc->vm, rec, key, code);
-    } else if (code == NULL) {
-        code = mx_version_values(cc->vm, rec, kinds, want, true)->code;
+    if (code == NULL) {
+        code = mx_version_branch(cc->vm, rec, is_true, true)->code;
         mx_run_rec_put(cc->vm, rec, key, code);
     }
-    if (is_at) {
-        mx_jit_flush(cc);
-    }
+    return code;
+}
+
+uint32_t mx_jit_branch_to(mx_jit_cc_t *cc, mx_ir_block_t *block, uint8_t *code) {
     if (mx_jit_can_stitch(cc, code)) {
         return mx_jit_continue(cc, code);
     } else {
         mx_jit_frames_flush(cc);
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, block);
         mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
         mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);
         return 0;
+    }
+}
+
+uint32_t mx_jit_return_branch(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t kind, mx_x64_reg_t r, bool is_lit, uint64_t lit) {
+    if (kind == MX_KIND_NIL || (kind == MX_KIND_BOOLEAN && is_lit && lit == 0)) {
+        return mx_jit_branch_to(cc, rec->target2, mx_jit_branch_code(cc, rec, false));
+    } else if (kind != MX_KIND_BOOLEAN || is_lit) {
+        return mx_jit_branch_to(cc, rec->target, mx_jit_branch_code(cc, rec, true));
+    } else {
+        uint8_t *yes = mx_jit_branch_code(cc, rec, true);
+        uint8_t *no = mx_jit_branch_code(cc, rec, false);
+        mx_x64_mov_rr(&cc->hot, MX_X64_RCX, r);
+        mx_jit_frames_flush(cc);
+        mx_jit_unpin(cc);
+        mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
+        uint8_t *site = mx_jit_label(&cc->hot, MX_X64_CC_NE);
+        mx_jit_away(cc, site, rec->target, yes);
+        return mx_jit_branch_to(cc, rec->target2, no);
     }
 }
 

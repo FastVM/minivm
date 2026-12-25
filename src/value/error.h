@@ -75,6 +75,7 @@ mx_obj_t mx_error_raw(mx_t *vm, const char *fmt, ...);
 mx_obj_t mx_error_raw_operand(mx_t *vm, mx_error_operand_t operand, const char *fmt, ...);
 mx_obj_t mx_error_value(mx_t *vm, mx_obj_t payload);
 mx_obj_t mx_error_message(mx_t *vm, const mx_location_range_t *range, const char *fmt, ...);
+uint32_t mx_error_line_digits(char *digits, const mx_location_range_t *range);
 mx_error_where_t mx_error_where_of(const mx_location_range_t *range);
 void mx_error_where(mx_str_t *out, const mx_location_range_t *range);
 void mx_error_locate(mx_t *vm, mx_error_t *err, const mx_location_range_t *range);

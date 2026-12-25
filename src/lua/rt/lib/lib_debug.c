@@ -229,7 +229,9 @@ int32_t mx_std_debug_getinfo(mx_std_state_t *ls) {
     }
     if (strchr(what, 'L') != NULL && head != NULL) {
         mx_std_newtable(ls);
-        mx_std_debug_activelines(ls, head);
+        if (head->func->source->nlines != 0) {
+            mx_std_debug_activelines(ls, head);
+        }
         mx_std_setfield(ls, -2, "activelines");
     }
     if (strchr(what, 'f') != NULL) {

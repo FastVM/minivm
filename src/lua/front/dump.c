@@ -237,9 +237,15 @@ mx_str_t *mx_dump_function(mx_t *vm, mx_ir_block_t *head, bool is_strip) {
         len = head->func->stop;
     }
     mx_str_append(w.out, MX_DUMP_MAGIC, MX_DUMP_MAGIC_LEN);
-    mx_dump_name(&w, source->file);
+    uint32_t nlines;
+    if (is_strip || source->nlines == 0) {
+        mx_dump_name(&w, "=?");
+        nlines = 0;
+    } else {
+        mx_dump_name(&w, source->file);
+        nlines = mx_source_line(source, len);
+    }
     mx_dump_uv(&w, len);
-    uint32_t nlines = mx_source_line(source, len);
     mx_dump_uv(&w, nlines);
     for (uint32_t i = 1; i < nlines; i++) {
         mx_dump_uv(&w, source->lines[i] - source->lines[i - 1]);
@@ -756,9 +762,14 @@ mx_dump_loaded_t mx_dump_load(mx_t *vm, const char *data, size_t len) {
         uint64_t srclen = mx_dump_read_uv(&r);
         uint64_t nlines = mx_dump_read_uv(&r);
         mx_ir_block_t *read;
-        if (!r.is_bad && file != NULL && srclen < UINT32_MAX && nlines >= 1 && nlines <= srclen + 1 && nlines - 1 <= (uint64_t)(r.end - r.p)) {
-            uint32_t *lines = mx_ir_alloc(vm, sizeof(uint32_t) * nlines);
-            lines[0] = 0;
+        if (!r.is_bad && file != NULL && srclen < UINT32_MAX && nlines <= srclen + 1 && nlines <= (uint64_t)(r.end - r.p) + 1) {
+            uint32_t *lines;
+            if (nlines != 0) {
+                lines = mx_ir_alloc(vm, sizeof(uint32_t) * nlines);
+                lines[0] = 0;
+            } else {
+                lines = NULL;
+            }
             for (uint64_t i = 1; i < nlines && !r.is_bad; i++) {
                 uint64_t delta = mx_dump_read_uv(&r);
                 r.is_bad = r.is_bad || delta == 0 || delta > srclen - lines[i - 1];

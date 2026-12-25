@@ -67,6 +67,7 @@ struct mx_obj_table_t {
     bool is_finalizable: 1;
     bool has_int_hash: 1;
     uint8_t icap: 2;
+    bool has_inline_hash: 1;
     mx_kind_t akind;
     mx_table_entry_t *restrict entries;
     void *restrict slots;
@@ -82,15 +83,26 @@ struct mx_obj_table_t {
             uint32_t left;
         };
     };
-    mx_obj_t inline_array[MX_TABLE_INLINE_ARRAY];
+    union {
+        mx_obj_t inline_array[MX_TABLE_INLINE_ARRAY];
+        mx_table_entry_t inline_entries[MX_TABLE_HASH_MIN_CAP];
+    };
 };
 
-#define MX_TABLE_SHORT_SIZE (sizeof(mx_obj_table_t) - sizeof(mx_obj_t) * MX_TABLE_INLINE_ARRAY)
+#define MX_TABLE_SHORT_SIZE offsetof(mx_obj_table_t, inline_array)
 
 _Static_assert(MX_TABLE_SHORT_SIZE == 56, "akind fills the padding after the table bits");
 
 static inline size_t mx_table_bytes(uint32_t icap) {
     return MX_TABLE_SHORT_SIZE + sizeof(mx_obj_t) * icap;
+}
+
+static inline size_t mx_table_snug_bytes(void) {
+    return MX_TABLE_SHORT_SIZE + sizeof(mx_table_entry_t) * MX_TABLE_HASH_MIN_CAP;
+}
+
+static inline bool mx_table_is_snug(uint32_t narray, uint32_t nhash) {
+    return narray == 0 && nhash != 0 && nhash <= MX_TABLE_HASH_MIN_CAP;
 }
 
 static inline bool mx_table_is_mixed(const mx_obj_table_t *tbl) {
@@ -226,10 +238,11 @@ static inline mx_obj_table_t *mx_table_init(mx_t *vm, uint32_t icap) {
 
 mx_obj_table_t *mx_table_new(mx_t *vm);
 mx_obj_table_t *mx_table_new_short(mx_t *vm);
+mx_obj_table_t *mx_table_new_snug(mx_t *vm);
 mx_obj_table_t *mx_table_new_sized(mx_t *vm, uint32_t narray, uint32_t nhash);
 mx_obj_table_t *mx_table_new_pack(mx_t *vm, const mx_obj_t *src, uint32_t count, bool has_n);
 mx_table_entry_t *mx_table_entries_new(mx_t *vm, uint8_t size);
-void mx_table_entries_free(mx_t *vm, mx_table_entry_t *entries, uint8_t size);
+void mx_table_entries_free(mx_t *vm, const mx_obj_table_t *tbl);
 void mx_table_set(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
 int32_t mx_table_hash_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t raw, mx_obj_t value);
 void mx_table_hash_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t count);

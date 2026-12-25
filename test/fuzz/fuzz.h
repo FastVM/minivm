@@ -40,6 +40,9 @@
 #define MX_FUZZ_SPECS 29
 #define MX_FUZZ_CLI_OPTS 12
 #define MX_FUZZ_GLOBALS 11
+#define MX_FUZZ_OBJECT_PAIRS 5
+#define MX_FUZZ_OBJECT_SCALES 3
+#define MX_FUZZ_OBJECT_STEPS 38
 
 typedef uint8_t mx_fuzz_type_t;
 enum {
@@ -210,6 +213,9 @@ extern const char *const mx_fuzz_script_args[MX_FUZZ_SCRIPT_ARGS];
 extern const mx_fuzz_spec_t mx_fuzz_specs[MX_FUZZ_SPECS];
 extern const mx_fuzz_opt_t mx_fuzz_cli_opts[MX_FUZZ_CLI_OPTS];
 extern const mx_fuzz_global_t mx_fuzz_globals[MX_FUZZ_GLOBALS];
+extern const char *const mx_fuzz_object_pairs[MX_FUZZ_OBJECT_PAIRS];
+extern const char *const mx_fuzz_object_scales[MX_FUZZ_OBJECT_SCALES];
+extern const char *const mx_fuzz_object_steps[MX_FUZZ_OBJECT_STEPS];
 extern const char mx_fuzz_show_print[];
 extern const char mx_fuzz_show_sum[];
 extern const char mx_fuzz_alphabet[];
@@ -251,6 +257,7 @@ void mx_fuzz_gen_block(mx_fuzz_gen_t *g, int32_t d, bool is_tail_ok);
 void mx_fuzz_gen_loop_body(mx_fuzz_gen_t *g, int32_t d);
 void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d);
 void mx_fuzz_gen_coro(mx_fuzz_gen_t *g, int32_t d);
+void mx_fuzz_gen_objects(mx_fuzz_gen_t *g);
 void mx_fuzz_gen_function(mx_fuzz_gen_t *g);
 void mx_fuzz_gen_cli(mx_fuzz_gen_t *g, mx_fuzz_case_t *c);
 void mx_fuzz_gen_mutate(mx_fuzz_gen_t *g, mx_fuzz_case_t *c);
