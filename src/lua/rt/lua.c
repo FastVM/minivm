@@ -16,7 +16,16 @@ const char *const mx_lua_coro_state_names[MX_LUA_CORO_STATE_COUNT] = {
     [MX_LUA_CORO_STATE_DEAD] = "dead",
 };
 
+const char *const mx_lua_hook_event_names[MX_LUA_HOOK_EVENTS] = {
+    [MX_LUA_HOOK_EVENT_CALL] = "call",
+    [MX_LUA_HOOK_EVENT_RETURN] = "return",
+    [MX_LUA_HOOK_EVENT_LINE] = "line",
+    [MX_LUA_HOOK_EVENT_COUNT] = "count",
+    [MX_LUA_HOOK_EVENT_TAIL] = "tail call",
+};
+
 void mx_lua_close(mx_t *vm) {
+    mx_prim_tbc_unwind(vm, vm->main, 0, mx_obj_of_nil());
     mx_gc_finalize_on_close(vm);
     mx_mem_free(vm->lua_state);
     vm->lua_state = NULL;
@@ -100,13 +109,15 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     mx_gc_add_root(vm, &lua->registry);
     mx_gc_add_root(vm, &lua->stringlib);
     mx_gc_add_root(vm, &lua->string_meta);
-    mx_gc_add_root(vm, &lua->hook.fn);
+    mx_gc_add_root(vm, &lua->hooks);
     mx_gc_add_root(vm, &lua->file_meta);
-    mx_gc_add_root(vm, &lua->io_in);
-    mx_gc_add_root(vm, &lua->io_out);
+    mx_gc_add_root(vm, &lua->io_in_key);
+    mx_gc_add_root(vm, &lua->io_out_key);
+    mx_gc_add_root(vm, &lua->caller);
     mx_gc_add_root(vm, &lua->light_cfns);
     mx_gc_add_root(vm, &lua->libs);
     mx_gc_add_root(vm, &lua->sorter);
+    mx_gc_add_root(vm, &lua->sort_less);
     mx_gc_add_root(vm, &lua->integer_name);
     mx_gc_add_root(vm, &lua->float_name);
     lua->integer_name = mx_obj_intern(vm, "integer");
@@ -122,7 +133,8 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     for (mx_lua_meta_key_t i = 0; i < MX_LUA_META_KEY_COUNT; i++) {
         mx_gc_add_root(vm, &lua->meta_keys[i]);
     }
-    lua->file_kind = mx_kind_register(vm, mx_kind_base("FILE*"));
+    lua->io_in_key = mx_obj_intern(vm, "_IO_input");
+    lua->io_out_key = mx_obj_intern(vm, "_IO_output");
     vm->kinds.udata = mx_kind_register(vm, mx_kind_base("userdata"));
     vm->hooks.tbc_unwind = mx_prim_tbc_unwind;
     vm->hooks.gc_finalizer = mx_meta_run_finalizers;
@@ -131,8 +143,9 @@ mx_lua_t *mx_lua_open(mx_t *vm, bool is_noenv) {
     mx_obj_table_t *registry = mx_table_new(vm);
     lua->registry = mx_obj_of_table(registry);
     lua->std = mx_obj_of_table(mx_table_new(vm));
-    mx_table_set(vm, registry, mx_obj_of_int(2), lua->std);
-    mx_table_set(vm, registry, mx_obj_of_int(3), mx_obj_of_thread(vm->main));
+    mx_table_set(vm, registry, mx_obj_of_int(1), mx_obj_of_boolean(false));
+    mx_table_set(vm, registry, mx_obj_of_int(MX_STD_RIDX_GLOBALS), lua->std);
+    mx_table_set(vm, registry, mx_obj_of_int(MX_STD_RIDX_MAINTHREAD), mx_obj_of_thread(vm->main));
     mx_obj_table_t *light_cfns = mx_table_new(vm);
     light_cfns->meta = mx_table_new(vm);
     mx_table_set(vm, light_cfns->meta, lua->meta_keys[MX_LUA_META_KEY_MODE], mx_obj_intern(vm, "v"));

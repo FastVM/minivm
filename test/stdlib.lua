@@ -1,13 +1,90 @@
 assert(string.len("abc") == 3 and ("abc"):upper() == "ABC" and ("ABC"):lower() == "abc")
+
+do
+    local seed, sum = 7, 0
+    local function note(x)
+        sum = (sum * 31 + x) % 1000000007
+    end
+    local function sorted(n, keys, mode)
+        local t = {}
+        for i = 1, n do
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            t[i] = {k = seed // 65536 % keys, id = i}
+        end
+        local s, cmp = t, function(a, b)
+            note(a.id * 1000 + b.id)
+            return a.k < b.k
+        end
+        if mode == "meta" then
+            local mt = {__lt = cmp}
+            for i = 1, n do
+                setmetatable(t[i], mt)
+            end
+            cmp = nil
+        elseif mode == "proxy" then
+            s = setmetatable({}, {
+                __len = function() return n end,
+                __index = function(_, i) note(i) return t[i] end,
+                __newindex = function(_, i, v) note(-i) t[i] = v end,
+            })
+        elseif mode == "hook" then
+            debug.sethook(function() end, "l")
+        end
+        table.sort(s, cmp)
+        debug.sethook()
+        for i = 1, n do
+            note(t[i].id)
+        end
+    end
+    for _, mode in ipairs({"plain", "meta", "proxy", "hook"}) do
+        for _, n in ipairs({2, 3, 4, 5, 10, 99, 100, 101, 500}) do
+            sorted(n, 5, mode)
+            sorted(n, 1000, mode)
+        end
+    end
+    assert(sum == 961273232)
+    local t = {3, 1, "a", 2, 5}
+    assert(not pcall(table.sort, t) and table.concat(t, " ") == "3 1 a 2 5")
+    t = {1, 2.0, 1.0, 2, 3, 3.0, 1, 1.0, 2.0, 2}
+    table.sort(t)
+    assert(table.concat(t, " ") == "1 1 1.0 1.0 2.0 2 2 2.0 3.0 3")
+    assert(select(2, pcall(assert)) == "bad argument #1 to 'assert' (value expected)")
+end
+do
+    local file = assert(io.tmpfile())
+    local long, want = ("x"):rep(700), {}
+    for i = 1, 400 do
+        assert(file:write("a", i, "", -i, "bc", i % 50 == 0 and long or "-", "\n") == file)
+        want[#want + 1] = "a" .. i .. -i .. "bc" .. (i % 50 == 0 and long or "-") .. "\n"
+    end
+    assert(file:write() == file and file:write(0.5, math.mininteger, ("p"):rep(300), ("q"):rep(300)) == file)
+    want[#want + 1] = "0.5" .. math.mininteger .. ("p"):rep(300) .. ("q"):rep(300)
+    local ok, msg = pcall(file.write, file, "kept", {})
+    assert(not ok and msg:find("string expected, got table", 1, true), msg)
+    want[#want + 1] = "kept"
+    file:seek("set")
+    assert(file:read("a") == table.concat(want))
+    local out = io.output()
+    io.output(file)
+    assert(io.write("one", 2) == file)
+    assert(io.output() == file)
+    file:seek("end", -4)
+    assert(file:read("a") == "one2")
+    file:close()
+    assert(not pcall(file.write, file, "x") and not pcall(io.write, "x"))
+    io.output(out)
+    assert(not pcall(file.write) and not pcall(file.write, "x", "y") and not pcall(file.write, {}, "y"))
+    assert(not pcall(function() return file.missing.field end) and file.missing == nil)
+end
 assert(("abc"):sub(2) == "bc" and ("abc"):sub(-1) == "c" and ("abc"):sub(2, 1) == "")
 assert(("ab"):rep(3) == "ababab" and ("ab"):rep(3, ",") == "ab,ab,ab")
 assert(("abc"):reverse() == "cba" and ("abc"):byte(2) == 98 and string.char(72, 105) == "Hi")
 assert(string.format("%d %s %5.2f %x %q", 42, "s", 3.14159, 255, "a\nb") == '42 s  3.14 ff "a\\\nb"')
 assert(string.format("%5s|%-5s|", "ab", "cd") == "   ab|cd   |")
 local function slow_tostring(x)
-    local s = string.format("%.15g", x)
+    local s = string.format("%-.15g", x)
     if tonumber(s) ~= x then
-        s = string.format("%.17g", x)
+        s = string.format("%-.17g", x)
     end
     if not s:find("[^%-%d]") then
         s = s .. ".0"
@@ -34,6 +111,35 @@ for _, x in ipairs(fixed) do
         assert(string.format("%12." .. p .. "f", x) == string.rep(" ", 12 - #want) .. want)
     end
     assert(string.format("%f", x) == string.format("%-f", x))
+end
+do
+    local general = {0, -0.0, 7, -7, 65536, 2 ^ 53, math.maxinteger, math.mininteger, 1 / 0, -1 / 0, 0 / 0, 5e-324, 1e300}
+    for e = -7, 17 do
+        for _, m in ipairs({1, 1.5, 3.14159265358979, 9.5, 9.995, 9.9999999, 9.99999999999995, 9.999999999999999, 1.0000000000000002, 2 / 3}) do
+            general[#general + 1] = m * 10.0 ^ e
+            general[#general + 1] = -m * 10.0 ^ e
+        end
+    end
+    for i = 1, 3000 do
+        general[#general + 1] = math.random() * 10.0 ^ math.random(-6, 16)
+    end
+    for _, x in ipairs(general) do
+        for p = 0, 17 do
+            local got, want = string.format("%." .. p .. "g", x), string.format("%-." .. p .. "g", x)
+            assert(got == want, got .. " ~= " .. want .. " for %." .. p .. "g")
+        end
+        assert(string.format("<%g>", x) == "<" .. string.format("%-g", x) .. ">")
+    end
+    local rope = ("r"):rep(200) .. ("s"):rep(100)
+    for i = 1, 200 do
+        assert(string.format("%s=%d%%", "k", i) == "k=" .. i .. "%" and string.format("%s", -i) == tostring(-i))
+        assert(string.format("%s%s", rope, i) == rope .. i and string.format("%s|", rope:sub(1, 254)) == rope:sub(1, 254) .. "|")
+        assert(string.format("%s|", rope:sub(1, 255)) == rope:sub(1, 255) .. "|" and string.format("%s|", rope:sub(1, 256)) == rope:sub(1, 256) .. "|")
+        assert(string.format("%d", 3.0) == "3" and string.format("%s %s", 1.5, nil) == "1.5 nil" and string.format("%d", "12") == "12")
+        assert(string.format("a\0%s\0", "b\0c") == "a\0b\0c\0" and string.format("") == "" and string.format("%.3s", "abcd") == "abc")
+        assert(not pcall(string.format, "%d", 1.5) and not pcall(string.format, "%d") and not pcall(string.format, "%y", 1) and not pcall(string.format, "%") and not pcall(string.format, "%.123g", 1))
+    end
+    assert(select(2, pcall(string.format, "%d", "x")) == "bad argument #2 to 'string.format' (number expected, got string)")
 end
 assert(("ab1"):match("%a+") == "ab" and os.setlocale("C") == "C" and ("ab1"):match("%a+") == "ab" and ("aB"):upper() == "AB")
 for i = -100, 100000 do

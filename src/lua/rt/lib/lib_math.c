@@ -396,20 +396,54 @@ void mx_ffi_math_cos(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
 }
 
+bool mx_ffi_math_tan_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, tan);
+}
+
 void mx_ffi_math_tan(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_tan, "tan", args, (int32_t)nargs);
+    if (!mx_ffi_math_tan_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_tan, "tan", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_asin_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, asin);
 }
 
 void mx_ffi_math_asin(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_asin, "asin", args, (int32_t)nargs);
+    if (!mx_ffi_math_asin_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_asin, "asin", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_acos_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    return mx_ffi_math_unary_fast(vm, nargs, args, acos);
 }
 
 void mx_ffi_math_acos(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_acos, "acos", args, (int32_t)nargs);
+    if (!mx_ffi_math_acos_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_acos, "acos", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_math_atan_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 0 || nargs > 2 || !mx_ffi_math_all_numbers(nargs, args)) {
+        return false;
+    } else {
+        double x = 1.0;
+        if (nargs == 2) {
+            x = mx_obj_get_number(args[1]);
+        }
+        args[0] = mx_obj_of_number(atan2(mx_obj_get_number(args[0]), x));
+        vm->rets.len = 1;
+        return true;
+    }
 }
 
 void mx_ffi_math_atan(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_std_dispatch(vm, mx_std_math_atan, "atan", args, (int32_t)nargs);
+    if (!mx_ffi_math_atan_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_math_atan, "atan", args, (int32_t)nargs);
+    }
 }
 
 void mx_ffi_math_frexp(mx_t *vm, size_t nargs, mx_obj_t *args) {

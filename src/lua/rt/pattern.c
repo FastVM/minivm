@@ -541,7 +541,48 @@ bool mx_pattern_can_skip_run(const mx_pattern_prog_t *prog, bool anchored) {
     }
 }
 
+bool mx_pattern_is_run(const mx_pattern_prog_t *prog) {
+    return prog->len == 2 && prog->items[0].op == MX_PATTERN_OP_ONE && prog->items[0].rep == MX_PATTERN_REP_PLUS && prog->items[1].op == MX_PATTERN_OP_DONE;
+}
+
+mx_pattern_result_t mx_pattern_search_run(mx_pattern_captures_t *scratch, const uint64_t *set, const char *src, size_t len, size_t at) {
+    while (at < len && !mx_pattern_set_has(set, (uint8_t)src[at])) {
+        at += 1;
+    }
+    size_t stop = at;
+    while (stop < len && mx_pattern_set_has(set, (uint8_t)src[stop])) {
+        stop += 1;
+    }
+    if (stop == at) {
+        return (mx_pattern_result_t) { .status = MX_PATTERN_NOMATCH };
+    } else {
+        return (mx_pattern_result_t) {
+            .status = MX_PATTERN_MATCHED,
+            .match = (mx_pattern_match_t) { .captures = scratch->at, .start = (uint32_t)at, .stop = (uint32_t)stop },
+        };
+    }
+}
+
 mx_pattern_result_t mx_pattern_search(mx_pattern_captures_t *scratch, const mx_pattern_prog_t *prog, const char *src, size_t src_len, size_t init, bool anchored) {
+    if (!anchored && mx_pattern_is_run(prog)) {
+        return mx_pattern_search_run(scratch, prog->items[0].set, src, src_len, init);
+    } else if (!anchored && prog->lead >= 0 && prog->first_byte < 0) {
+        const uint64_t *set = prog->items[prog->lead].set;
+        size_t at = init;
+        while (at < src_len && !mx_pattern_set_has(set, (uint8_t)src[at])) {
+            at += 1;
+        }
+        if (at >= src_len) {
+            return (mx_pattern_result_t) { .status = MX_PATTERN_NOMATCH };
+        } else {
+            return mx_pattern_search_full(scratch, prog, src, src_len, at, anchored);
+        }
+    } else {
+        return mx_pattern_search_full(scratch, prog, src, src_len, init, anchored);
+    }
+}
+
+mx_pattern_result_t mx_pattern_search_full(mx_pattern_captures_t *scratch, const mx_pattern_prog_t *prog, const char *src, size_t src_len, size_t init, bool anchored) {
     mx_pattern_choice_t choices_buf[MX_PATTERN_ITEMS_INLINE];
     mx_pattern_undo_t undos_buf[MX_PATTERN_ITEMS_INLINE];
     mx_pattern_choice_t *choices;

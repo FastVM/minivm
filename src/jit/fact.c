@@ -30,6 +30,15 @@ uint8_t mx_jit_use_boff(mx_jit_cc_t *cc) {
     }
 }
 
+mx_x64_reg_t mx_jit_peek_boff(mx_jit_cc_t *cc) {
+    if (mx_jit_find(cc->g, 16, mx_jit_boff_fact(cc->off)) != MX_JIT_NONE || mx_jit_free_g(cc) != MX_JIT_NONE) {
+        return mx_jit_use_boff(cc);
+    } else {
+        mx_jit_load_boff(cc, MX_X64_RCX);
+        return MX_X64_RCX;
+    }
+}
+
 void mx_jit_load_boff(mx_jit_cc_t *cc, mx_x64_reg_t e) {
     mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_R12, (int32_t)offsetof(mx_t, thread));
     mx_x64_mov_rr(&cc->hot, e, MX_X64_RBX);
@@ -86,20 +95,48 @@ uint32_t mx_jit_fact_owner(uint32_t reg) {
     } else if ((reg & MX_JIT_FACT_UPVAL) != 0) {
         return (reg & ~(MX_JIT_FACT | MX_JIT_FACT_UPVAL)) >> 8;
     } else {
-        return reg & ~(MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY);
+        return reg & ~(MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | MX_JIT_FACT_ALT | MX_JIT_FACT_INHERIT);
+    }
+}
+
+uint32_t mx_jit_owner_of(const mx_jit_cc_t *cc, uint32_t reg) {
+    uint8_t g = mx_jit_find_g(cc, reg);
+    if (g != MX_JIT_NONE && cc->g[g].lend != MX_JIT_LEND_NONE) {
+        return cc->g[g].lent;
+    } else {
+        return cc->off + reg;
+    }
+}
+
+bool mx_jit_fact_needs(const mx_jit_cache_t *c, uint32_t abs) {
+    uint32_t array = MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY;
+    if ((c->reg & (MX_JIT_FACT | MX_JIT_FACT_UPVAL)) != MX_JIT_FACT) {
+        return false;
+    } else {
+        return mx_jit_fact_owner(c->reg) == abs || ((c->reg & array) == array && (uint32_t)c->bits == abs);
     }
 }
 
 void mx_jit_drop_arrays(mx_jit_cc_t *cc, uint32_t abs) {
     uint32_t array = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY;
     for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && (cc->g[i].reg & (array | MX_JIT_FACT_UPVAL)) == array && (mx_jit_fact_owner(cc->g[i].reg) == abs || cc->g[i].bits == abs)) {
+        if (cc->g[i].is_used && (cc->g[i].reg & (array | MX_JIT_FACT_UPVAL)) == array && (mx_jit_fact_owner(cc->g[i].reg) == abs || (uint32_t)cc->g[i].bits == abs)) {
             cc->g[i] = (mx_jit_cache_t) {};
         }
     }
 }
 
-uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint32_t index) {
+void mx_jit_drop_entries(mx_jit_cc_t *cc, mx_kind_t kind) {
+    uint32_t array = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY;
+    for (uint32_t i = 0; i < 16; i++) {
+        bool is_entry = cc->g[i].is_used && (cc->g[i].reg & (array | MX_JIT_FACT_UPVAL)) == array && (cc->g[i].bits >> 32) == (MX_JIT_ENTRY_KEY >> 32);
+        if (is_entry && cc->g[i].kind != kind) {
+            cc->g[i] = (mx_jit_cache_t) {};
+        }
+    }
+}
+
+uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t index) {
     uint8_t g = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | abs);
     if (g != MX_JIT_NONE && cc->g[g].bits == index) {
         return g;
@@ -108,7 +145,7 @@ uint8_t mx_jit_array_of(const mx_jit_cc_t *cc, uint32_t abs, uint32_t index) {
     }
 }
 
-void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index, mx_kind_t kind, int32_t disp) {
+void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint64_t index, mx_kind_t kind, mx_x64_reg_t base, int32_t disp) {
     uint32_t key = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ARRAY | abs;
     uint8_t old = mx_jit_find(cc->g, 16, key);
     if (old != MX_JIT_NONE) {
@@ -118,16 +155,60 @@ void mx_jit_make_array(mx_jit_cc_t *cc, uint32_t abs, uint32_t index, mx_kind_t 
     mx_jit_set(cc, &cc->g[e], key, false);
     cc->g[e].bits = index;
     cc->g[e].kind = kind;
-    mx_x64_lea(&cc->hot, e, MX_X64_RAX, disp);
+    mx_x64_lea(&cc->hot, e, base, disp);
 }
 
 uint8_t mx_jit_slot_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key) {
     uint8_t g = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | abs);
+    uint8_t alt = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_ALT | abs);
+    if (g != MX_JIT_NONE && cc->g[g].bits == key) {
+        return g;
+    } else if (alt != MX_JIT_NONE && cc->g[alt].bits == key) {
+        return alt;
+    } else {
+        return MX_JIT_NONE;
+    }
+}
+
+uint8_t mx_jit_inherit_of(const mx_jit_cc_t *cc, uint32_t abs, uint64_t key) {
+    uint8_t g = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_INHERIT | abs);
     if (g != MX_JIT_NONE && cc->g[g].bits == key) {
         return g;
     } else {
         return MX_JIT_NONE;
     }
+}
+
+void mx_jit_make_inherit(mx_jit_cc_t *cc, uint32_t abs, uint64_t key) {
+    uint32_t reg = MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_INHERIT | abs;
+    uint8_t old = mx_jit_find(cc->g, 16, reg);
+    if (old != MX_JIT_NONE) {
+        cc->g[old] = (mx_jit_cache_t) {};
+    }
+    if (mx_jit_free_g(cc) != MX_JIT_NONE) {
+        mx_x64_reg_t e = mx_jit_alloc_g(cc);
+        mx_jit_set(cc, &cc->g[e], reg, false);
+        cc->g[e].bits = key;
+        mx_x64_mov_rr(&cc->hot, e, MX_X64_RCX);
+    }
+}
+
+uint8_t mx_jit_class_of(const mx_jit_cc_t *cc, uint32_t abs) {
+    return mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_INHERIT | MX_JIT_FACT_ALT | abs);
+}
+
+uint8_t mx_jit_make_class(mx_jit_cc_t *cc, uint32_t abs, mx_x64_reg_t from) {
+    for (uint32_t i = 0; i < MX_JIT_NGPR; i++) {
+        mx_x64_reg_t r = mx_jit_gprs[i];
+        bool is_probed = r == MX_X64_R8 || r == MX_X64_R9 || r == MX_X64_R10;
+        if (!is_probed && !cc->g[r].is_used && !cc->g[r].is_pinned) {
+            mx_jit_set(cc, &cc->g[r], MX_JIT_FACT | MX_JIT_FACT_SLOT | MX_JIT_FACT_INHERIT | MX_JIT_FACT_ALT | abs, false);
+            cc->g[r].bits = MX_JIT_CLASS_KEY;
+            mx_x64_mov_rr(&cc->hot, r, from);
+            return r;
+        }
+    }
+    return MX_JIT_NONE;
 }
 
 void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key) {
@@ -141,12 +222,20 @@ void mx_jit_drop_slots(mx_jit_cc_t *cc, uint64_t key) {
 }
 
 void mx_jit_make_slot(mx_jit_cc_t *cc, uint32_t abs, uint64_t key, int32_t at) {
-    uint8_t old = mx_jit_find(cc->g, 16, MX_JIT_FACT | MX_JIT_FACT_SLOT | abs);
-    if (old != MX_JIT_NONE) {
+    uint32_t reg = MX_JIT_FACT | MX_JIT_FACT_SLOT | abs;
+    uint8_t old = mx_jit_find(cc->g, 16, reg);
+    uint8_t alt = mx_jit_find(cc->g, 16, reg | MX_JIT_FACT_ALT);
+    bool is_taken = old != MX_JIT_NONE && !mx_jit_is_walk(reg, cc->g[old].bits);
+    if (is_taken && alt == MX_JIT_NONE && mx_jit_free_g(cc) != MX_JIT_NONE) {
+        reg |= MX_JIT_FACT_ALT;
+    } else if (is_taken && alt != MX_JIT_NONE && cc->g[alt].age < cc->g[old].age) {
+        reg |= MX_JIT_FACT_ALT;
+        cc->g[alt] = (mx_jit_cache_t) {};
+    } else if (old != MX_JIT_NONE) {
         cc->g[old] = (mx_jit_cache_t) {};
     }
     mx_x64_reg_t e = mx_jit_alloc_g(cc);
-    mx_jit_set(cc, &cc->g[e], MX_JIT_FACT | MX_JIT_FACT_SLOT | abs, false);
+    mx_jit_set(cc, &cc->g[e], reg, false);
     cc->g[e].bits = key;
     mx_x64_lea(&cc->hot, e, MX_X64_RCX, at);
 }
@@ -361,6 +450,15 @@ void mx_jit_drop_typed(mx_jit_cc_t *cc) {
     for (uint32_t i = 0; i < 16; i++) {
         if ((cc->g[i].reg & MX_JIT_FACT) == 0) {
             cc->g[i].kind = MX_KIND_NIL;
+        }
+    }
+    mx_jit_drop_covers(cc);
+}
+
+void mx_jit_drop_covers(mx_jit_cc_t *cc) {
+    for (uint32_t i = 0; i < 16; i++) {
+        if (cc->g[i].range == MX_JIT_RANGE_COVER) {
+            cc->g[i].range = MX_JIT_RANGE_NONE;
         }
     }
 }

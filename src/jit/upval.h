@@ -15,5 +15,8 @@ void mx_jit_note_alias(mx_jit_cc_t *cc, uint32_t out, uint32_t index);
 void mx_jit_upval_fetch(mx_x64_t *a, mx_x64_reg_t cl, uint32_t index);
 void mx_jit_upval_guard(mx_jit_cc_t *cc);
 void mx_jit_upval_set(mx_jit_cc_t *cc);
+void mx_jit_closure_seen(mx_jit_cc_t *cc, mx_kind_t *seen);
+void mx_jit_closure(mx_jit_cc_t *cc);
+void mx_jit_close(mx_jit_cc_t *cc);
 
 #endif

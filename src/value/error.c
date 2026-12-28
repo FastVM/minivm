@@ -165,6 +165,12 @@ mx_obj_t mx_error_value(mx_t *vm, mx_obj_t payload) {
     return mx_obj_of_error(mx_error_new(vm, payload));
 }
 
+mx_obj_t mx_error_memory(mx_t *vm) {
+    mx_obj_t err = mx_error_value(vm, mx_obj_new_string(vm, "not enough memory"));
+    mx_obj_get_error(err)->is_memory = true;
+    return err;
+}
+
 _Static_assert(MX_ERROR_WHERE_CAP >= sizeof(mx_error_chunkid_t) + MX_STR_INT_DIGITS + 3, "chunk id, line and separators fit");
 
 uint32_t mx_error_line_digits(char *digits, const mx_location_range_t *range) {

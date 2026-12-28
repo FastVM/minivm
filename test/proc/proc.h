@@ -108,6 +108,7 @@ void mx_proc_args_add(mx_proc_args_t *a, const char *arg);
 mx_proc_args_t mx_proc_args_copy(const mx_proc_args_t *a);
 void mx_proc_args_free(mx_proc_args_t *a);
 mx_proc_impl_t *mx_proc_impls_add(mx_proc_impls_t *impls, const char *name, const char *command);
+void mx_proc_impls_free(mx_proc_impls_t *impls);
 
 int64_t mx_proc_now_us(void);
 void mx_proc_pipe(int fds[2]);

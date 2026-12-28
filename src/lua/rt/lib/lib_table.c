@@ -1,5 +1,6 @@
 
 #include "../api/std.h"
+#include "../coro.h"
 #include "../lua.h"
 #include "../meta.h"
 #include "../../front/chunk.h"
@@ -136,7 +137,7 @@ int32_t mx_std_table_unpack(mx_std_state_t *ls) {
         return mx_std_error(ls, "too many results to unpack");
     }
     mx_obj_t t = *mx_std_at(ls, 1);
-    if (t.kind == ls->vm->kinds.table && mx_obj_get_table(t)->is_plain && mx_obj_get_table(t)->meta == NULL
+    if (t.kind == ls->vm->kinds.table && mx_obj_get_table(t)->meta == NULL
         && i >= 1 && e <= (int64_t)mx_obj_get_table(t)->array_len) {
         mx_obj_table_t *tbl = mx_obj_get_table(t);
         for (; i <= e; i++) {
@@ -167,6 +168,14 @@ void mx_ffi_table_pack(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_ffi_table_pack_fast(vm, nargs, args);
 }
 
+void mx_std_table_put(mx_std_state_t *ls, mx_obj_table_t *t, int64_t i, mx_obj_t value) {
+    if (mx_run_set_fits(t, mx_obj_of_int(i), value.kind)) {
+        mx_table_set(ls->vm, t, mx_obj_of_int(i), value);
+    } else {
+        mx_std_error_memory(ls);
+    }
+}
+
 int32_t mx_std_table_move(mx_std_state_t *ls) {
     int64_t f = mx_std_checkinteger(ls, 2);
     int64_t e = mx_std_checkinteger(ls, 3);
@@ -190,12 +199,12 @@ int32_t mx_std_table_move(mx_std_state_t *ls) {
             mx_obj_table_t *src = mx_obj_get_table(*mx_std_at(ls, 1));
             mx_obj_table_t *dst = mx_obj_get_table(*mx_std_at(ls, tt));
             if (t > e || t <= f || src != dst) {
-                for (int64_t i = 0; i <= e - f; i++) {
-                    mx_table_set(ls->vm, dst, mx_obj_of_int(t + i), mx_table_get(src, mx_obj_of_int(f + i)));
+                for (int64_t i = 0; i <= e - f && !ls->vm->std_error.is_set; i++) {
+                    mx_std_table_put(ls, dst, t + i, mx_table_get(src, mx_obj_of_int(f + i)));
                 }
             } else {
-                for (int64_t i = e - f; i >= 0; i--) {
-                    mx_table_set(ls->vm, dst, mx_obj_of_int(t + i), mx_table_get(src, mx_obj_of_int(f + i)));
+                for (int64_t i = e - f; i >= 0 && !ls->vm->std_error.is_set; i--) {
+                    mx_std_table_put(ls, dst, t + i, mx_table_get(src, mx_obj_of_int(f + i)));
                 }
             }
         } else if (t > e || t <= f || (tt != 1 && !mx_std_rawequal(ls, 1, tt))) {
@@ -239,137 +248,295 @@ bool mx_std_sort_lt(mx_std_state_t *ls, mx_obj_t cmp, mx_obj_t a, mx_obj_t b) {
     }
 }
 
-bool mx_std_sort_lt_at(mx_std_state_t *ls, mx_obj_t cmp, uint32_t base, int64_t i, int64_t j) {
-    mx_obj_t *a = ls->vm->holds.ptr + base;
-    return mx_std_sort_lt(ls, cmp, a[i], a[j]);
+void mx_std_sort_hold(mx_std_state_t *ls, int64_t i) {
+    mx_t *vm = ls->vm;
+    if (vm->std_error.is_set) {
+        mx_vm_hold(vm, mx_obj_of_nil());
+    } else {
+        mx_std_geti(ls, 1, i);
+        mx_vm_hold(vm, *mx_std_at(ls, -1));
+        mx_std_pop(ls, 1);
+    }
 }
 
-void mx_std_sort_swap(mx_t *vm, uint32_t base, int64_t i, int64_t j) {
-    mx_obj_t *a = vm->holds.ptr + base;
+void mx_std_sort_put(mx_std_state_t *ls, int64_t i, uint32_t at) {
+    mx_t *vm = ls->vm;
+    if (!vm->std_error.is_set) {
+        mx_std_push(ls, vm->holds.ptr[at]);
+        mx_std_seti(ls, 1, i);
+    }
+}
+
+bool mx_std_sort_less(mx_std_state_t *ls, uint32_t a, uint32_t b) {
+    const mx_obj_t *held = ls->vm->holds.ptr;
+    return mx_std_sort_lt(ls, *mx_std_at(ls, 2), held[a], held[b]);
+}
+
+int64_t mx_std_sort_partition(mx_std_state_t *ls, int64_t lo, int64_t hi, uint32_t piv) {
+    mx_t *vm = ls->vm;
+    int64_t i = lo;
+    int64_t j = hi - 1;
+    while (!vm->std_error.is_set) {
+        i += 1;
+        mx_std_sort_hold(ls, i);
+        while (mx_std_sort_less(ls, piv + 1, piv)) {
+            if (i == hi - 1) {
+                mx_std_error(ls, "invalid order function for sorting");
+            } else {
+                i += 1;
+                vm->holds.len = piv + 1;
+                mx_std_sort_hold(ls, i);
+            }
+        }
+        j -= 1;
+        mx_std_sort_hold(ls, j);
+        while (mx_std_sort_less(ls, piv, piv + 2)) {
+            if (j < i) {
+                mx_std_error(ls, "invalid order function for sorting");
+            } else {
+                j -= 1;
+                vm->holds.len = piv + 2;
+                mx_std_sort_hold(ls, j);
+            }
+        }
+        if (j < i) {
+            mx_std_sort_put(ls, hi - 1, piv + 1);
+            mx_std_sort_put(ls, i, piv);
+            return i;
+        } else if (!vm->std_error.is_set) {
+            mx_std_sort_put(ls, i, piv + 2);
+            mx_std_sort_put(ls, j, piv + 1);
+            vm->holds.len = piv + 1;
+        }
+    }
+    return i;
+}
+
+uint32_t mx_std_sort_seed(void) {
+    return (uint32_t)clock() ^ (uint32_t)time(NULL);
+}
+
+void mx_ffi_table_sort_seed(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    args[0] = mx_obj_of_int(mx_std_sort_seed());
+    vm->rets.len = 1;
+}
+
+int64_t mx_std_sort_pivot(int64_t lo, int64_t hi, uint32_t seed) {
+    if (hi - lo < MX_STD_SORT_RANDOM_MIN || seed == 0) {
+        return (lo + hi) / 2;
+    } else {
+        int64_t quarter = (hi - lo) / 4;
+        return (int64_t)(seed ^ (uint32_t)lo ^ (uint32_t)hi) % (quarter * 2) + lo + quarter;
+    }
+}
+
+void mx_std_sort_range(mx_std_state_t *ls, int64_t lo, int64_t hi, uint32_t seed) {
+    mx_t *vm = ls->vm;
+    uint32_t at = vm->holds.len;
+    while (lo < hi && !vm->std_error.is_set) {
+        mx_std_sort_hold(ls, lo);
+        mx_std_sort_hold(ls, hi);
+        if (mx_std_sort_less(ls, at + 1, at)) {
+            mx_std_sort_put(ls, lo, at + 1);
+            mx_std_sort_put(ls, hi, at);
+        }
+        vm->holds.len = at;
+        if (hi - lo == 1) {
+            return;
+        }
+        int64_t p = mx_std_sort_pivot(lo, hi, seed);
+        mx_std_sort_hold(ls, p);
+        mx_std_sort_hold(ls, lo);
+        if (mx_std_sort_less(ls, at, at + 1)) {
+            mx_std_sort_put(ls, p, at + 1);
+            mx_std_sort_put(ls, lo, at);
+        } else {
+            vm->holds.len = at + 1;
+            mx_std_sort_hold(ls, hi);
+            if (mx_std_sort_less(ls, at + 1, at)) {
+                mx_std_sort_put(ls, p, at + 1);
+                mx_std_sort_put(ls, hi, at);
+            }
+        }
+        vm->holds.len = at;
+        if (hi - lo == 2) {
+            return;
+        }
+        mx_std_sort_hold(ls, p);
+        mx_std_sort_hold(ls, hi - 1);
+        mx_std_sort_put(ls, p, at + 1);
+        mx_std_sort_put(ls, hi - 1, at);
+        vm->holds.len = at + 1;
+        p = mx_std_sort_partition(ls, lo, hi, at);
+        vm->holds.len = at;
+        int64_t n;
+        if (p - lo < hi - p) {
+            mx_std_sort_range(ls, lo, p - 1, seed);
+            n = p - lo;
+            lo = p + 1;
+        } else {
+            mx_std_sort_range(ls, p + 1, hi, seed);
+            n = hi - p;
+            hi = p - 1;
+        }
+        if ((hi - lo) / MX_STD_SORT_SKEW > n) {
+            seed = mx_std_sort_seed();
+        }
+    }
+}
+
+bool mx_std_sort_raw_less(mx_obj_t a, mx_obj_t b) {
+    if (mx_obj_is_float(a) && mx_obj_is_float(b)) {
+        return mx_obj_get_float(a) < mx_obj_get_float(b);
+    } else if (mx_obj_is_string(a)) {
+        return mx_obj_str_cmp(mx_obj_get_string(a), mx_obj_get_string(b)) < 0;
+    } else {
+        return mx_obj_num_lt(a, b);
+    }
+}
+
+void mx_std_sort_raw_swap(mx_obj_t *a, int64_t i, int64_t j) {
     mx_obj_t tmp = a[i];
     a[i] = a[j];
     a[j] = tmp;
 }
 
-void mx_std_sort_range(mx_std_state_t *ls, mx_obj_t cmp, uint32_t base, int64_t lo, int64_t hi) {
-    mx_t *vm = ls->vm;
-    while (hi - lo >= 3 && !vm->std_error.is_set) {
-        int64_t mid = lo + (hi - lo) / 2;
-        if (mx_std_sort_lt_at(ls, cmp, base, mid, lo)) {
-            mx_std_sort_swap(vm, base, mid, lo);
+void mx_std_sort_raw(mx_obj_t *a, int64_t lo, int64_t hi, uint32_t seed) {
+    while (lo < hi) {
+        if (mx_std_sort_raw_less(a[hi], a[lo])) {
+            mx_std_sort_raw_swap(a, lo, hi);
         }
-        if (mx_std_sort_lt_at(ls, cmp, base, hi, mid)) {
-            mx_std_sort_swap(vm, base, hi, mid);
-            if (mx_std_sort_lt_at(ls, cmp, base, mid, lo)) {
-                mx_std_sort_swap(vm, base, mid, lo);
-            }
+        if (hi - lo == 1) {
+            return;
         }
-        int64_t piv = hi - 1;
-        mx_std_sort_swap(vm, base, mid, piv);
+        int64_t p = mx_std_sort_pivot(lo, hi, seed);
+        if (mx_std_sort_raw_less(a[p], a[lo])) {
+            mx_std_sort_raw_swap(a, p, lo);
+        } else if (mx_std_sort_raw_less(a[hi], a[p])) {
+            mx_std_sort_raw_swap(a, p, hi);
+        }
+        if (hi - lo == 2) {
+            return;
+        }
+        mx_obj_t piv = a[p];
+        mx_std_sort_raw_swap(a, p, hi - 1);
         int64_t i = lo;
-        int64_t j = piv;
-        bool is_partitioning = true;
-        while (is_partitioning && !vm->std_error.is_set) {
+        int64_t j = hi - 1;
+        while (true) {
             i += 1;
-            while (mx_std_sort_lt_at(ls, cmp, base, i, piv)) {
-                if (i >= piv) {
-                    mx_std_error(ls, "invalid order function for sorting");
-                } else {
-                    i += 1;
-                }
+            while (mx_std_sort_raw_less(a[i], piv)) {
+                i += 1;
             }
             j -= 1;
-            while (mx_std_sort_lt_at(ls, cmp, base, piv, j)) {
-                if (j <= lo) {
-                    mx_std_error(ls, "invalid order function for sorting");
-                } else {
-                    j -= 1;
-                }
+            while (mx_std_sort_raw_less(piv, a[j])) {
+                j -= 1;
             }
-            if (i >= j) {
-                is_partitioning = false;
-            } else if (!vm->std_error.is_set) {
-                mx_std_sort_swap(vm, base, i, j);
+            if (j < i) {
+                break;
             }
+            mx_std_sort_raw_swap(a, i, j);
         }
-        if (!vm->std_error.is_set) {
-            mx_std_sort_swap(vm, base, i, piv);
-            if (i - lo < hi - i) {
-                mx_std_sort_range(ls, cmp, base, lo, i - 1);
-                lo = i + 1;
-            } else {
-                mx_std_sort_range(ls, cmp, base, i + 1, hi);
-                hi = i - 1;
-            }
+        mx_std_sort_raw_swap(a, hi - 1, i);
+        int64_t n;
+        if (i - lo < hi - i) {
+            mx_std_sort_raw(a, lo, i - 1, seed);
+            n = i - lo;
+            lo = i + 1;
+        } else {
+            mx_std_sort_raw(a, i + 1, hi, seed);
+            n = hi - i;
+            hi = i - 1;
         }
-    }
-    for (int64_t k = lo + 1; k <= hi && !vm->std_error.is_set; k++) {
-        for (int64_t m = k; m > lo && mx_std_sort_lt_at(ls, cmp, base, m, m - 1); m--) {
-            mx_std_sort_swap(vm, base, m, m - 1);
+        if ((hi - lo) / MX_STD_SORT_SKEW > n) {
+            seed = mx_std_sort_seed();
         }
     }
 }
 
 const char mx_std_table_sort_src[] =
-    "local function sort(t, lt, lo, hi)\n"
-    "    while hi - lo >= 3 do\n"
-    "        local mid = lo + (hi - lo) // 2\n"
-    "        if lt(t[mid], t[lo]) then\n"
-    "            t[mid], t[lo] = t[lo], t[mid]\n"
+    "local function less(a, b)\n"
+    "    return a < b\n"
+    "end\n"
+    "local function sort(t, lt, lo, hi, rnd)\n"
+    "    while lo < hi do\n"
+    "        local a, b = t[lo], t[hi]\n"
+    "        if lt(b, a) then\n"
+    "            t[lo] = b\n"
+    "            t[hi] = a\n"
     "        end\n"
-    "        if lt(t[hi], t[mid]) then\n"
-    "            t[hi], t[mid] = t[mid], t[hi]\n"
-    "            if lt(t[mid], t[lo]) then\n"
-    "                t[mid], t[lo] = t[lo], t[mid]\n"
+    "        local span = hi - lo\n"
+    "        if span == 1 then\n"
+    "            return\n"
+    "        end\n"
+    "        local p\n"
+    "        if span < 100 or rnd == 0 then\n"
+    "            p = (lo + hi) // 2\n"
+    "        else\n"
+    "            p = (rnd ~ lo ~ hi) % (span // 4 * 2) + lo + span // 4\n"
+    "        end\n"
+    "        a = t[p]\n"
+    "        b = t[lo]\n"
+    "        if lt(a, b) then\n"
+    "            t[p] = b\n"
+    "            t[lo] = a\n"
+    "        else\n"
+    "            b = t[hi]\n"
+    "            if lt(b, a) then\n"
+    "                t[p] = b\n"
+    "                t[hi] = a\n"
     "            end\n"
     "        end\n"
-    "        local piv = hi - 1\n"
-    "        t[mid], t[piv] = t[piv], t[mid]\n"
-    "        local i, j = lo, piv\n"
+    "        if span == 2 then\n"
+    "            return\n"
+    "        end\n"
+    "        local last = hi - 1\n"
+    "        local piv = t[p]\n"
+    "        t[p] = t[last]\n"
+    "        t[last] = piv\n"
+    "        local i, j = lo, last\n"
     "        while true do\n"
     "            i = i + 1\n"
-    "            while lt(t[i], t[piv]) do\n"
-    "                if i >= piv then\n"
+    "            a = t[i]\n"
+    "            while lt(a, piv) do\n"
+    "                if i == last then\n"
     "                    error(\"invalid order function for sorting\", 0)\n"
     "                end\n"
     "                i = i + 1\n"
+    "                a = t[i]\n"
     "            end\n"
     "            j = j - 1\n"
-    "            while lt(t[piv], t[j]) do\n"
-    "                if j <= lo then\n"
+    "            b = t[j]\n"
+    "            while lt(piv, b) do\n"
+    "                if j < i then\n"
     "                    error(\"invalid order function for sorting\", 0)\n"
     "                end\n"
     "                j = j - 1\n"
+    "                b = t[j]\n"
     "            end\n"
-    "            if i >= j then\n"
+    "            if j < i then\n"
     "                break\n"
     "            end\n"
-    "            t[i], t[j] = t[j], t[i]\n"
+    "            t[i] = b\n"
+    "            t[j] = a\n"
     "        end\n"
-    "        t[i], t[piv] = t[piv], t[i]\n"
+    "        t[last] = a\n"
+    "        t[i] = piv\n"
+    "        local n\n"
     "        if i - lo < hi - i then\n"
-    "            sort(t, lt, lo, i - 1)\n"
+    "            sort(t, lt, lo, i - 1, rnd)\n"
+    "            n = i - lo\n"
     "            lo = i + 1\n"
     "        else\n"
-    "            sort(t, lt, i + 1, hi)\n"
+    "            sort(t, lt, i + 1, hi, rnd)\n"
+    "            n = hi - i\n"
     "            hi = i - 1\n"
     "        end\n"
-    "    end\n"
-    "    for k = lo + 1, hi do\n"
-    "        local v = t[k]\n"
-    "        local m = k\n"
-    "        while m > lo do\n"
-    "            local u = t[m - 1]\n"
-    "            if not lt(v, u) then\n"
-    "                break\n"
-    "            end\n"
-    "            t[m] = u\n"
-    "            t[m - 1] = v\n"
-    "            m = m - 1\n"
+    "        if (hi - lo) // 128 > n then\n"
+    "            rnd = seed()\n"
     "        end\n"
     "    end\n"
     "end\n"
-    "return sort\n";
+    "return sort, less\n";
 
 mx_obj_t mx_std_table_sorter(mx_std_state_t *ls) {
     mx_t *vm = ls->vm;
@@ -378,11 +545,15 @@ mx_obj_t mx_std_table_sorter(mx_std_state_t *ls) {
         mx_chunk_compiled_t got = mx_chunk_compile(vm, mx_std_table_sort_src, sizeof(mx_std_table_sort_src) - 1, "=table.sort");
         mx_obj_table_t *env = mx_table_new(vm);
         mx_table_set(vm, env, mx_obj_intern(vm, "error"), mx_obj_of_ffi(mx_ffi_base_error));
+        mx_table_set(vm, env, mx_obj_intern(vm, "seed"), mx_obj_of_ffi(mx_ffi_table_sort_seed));
         mx_obj_t main = mx_std_load_closure(vm, got.entry, mx_obj_of_table(env));
         mx_std_sync(ls);
         mx_vm_hold(vm, main);
         lua->sorter = mx_call(vm, main, 0, NULL);
+        lua->sort_less = vm->rets.vals[1];
         mx_vm_release(vm);
+        mx_obj_get_closure(lua->sorter)->block->func->is_hidden = true;
+        mx_obj_get_closure(lua->sort_less)->block->func->is_hidden = true;
     }
     return lua->sorter;
 }
@@ -396,24 +567,31 @@ int32_t mx_std_table_sort(mx_std_state_t *ls) {
     } else if (n >= INT32_MAX) {
         return mx_std_argerror(ls, 1, "array too big");
     }
-    mx_obj_t cmp;
     if (!mx_std_isnoneornil(ls, 2)) {
         mx_std_checktype(ls, 2, MX_LUA_TYPE_FUNCTION);
         if (vm->std_error.is_set) {
             return 0;
         }
-        cmp = *mx_std_at(ls, 2);
-    } else {
-        cmp = mx_obj_of_nil();
     }
     mx_std_settop(ls, 2);
-    if (!mx_obj_is_nil(cmp) && ls->can_pend && !vm->is_hooked) {
+    if (mx_std_isnil(ls, 2) && mx_std_table_is_raw(vm, *mx_std_at(ls, 1), n) && mx_std_table_is_ordered(mx_obj_get_table(*mx_std_at(ls, 1)), n)) {
+        mx_std_table_sort_raw(mx_obj_get_table(*mx_std_at(ls, 1)), n);
+    } else if (ls->can_pend && !vm->is_hooked) {
         mx_obj_t sorter = mx_std_table_sorter(ls);
-        mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, sorter, mx_obj_of_nil(), NULL, 4, (mx_obj_t[4]) { *mx_std_at(ls, 1), cmp, mx_obj_of_int(1), mx_obj_of_int(n) });
-        return 0;
+        mx_obj_t cmp;
+        if (mx_std_isnil(ls, 2)) {
+            cmp = mx_lua_of(vm)->sort_less;
+        } else {
+            cmp = *mx_std_at(ls, 2);
+        }
+        mx_coro_hold_yield(ls->th);
+        mx_call_pend(vm, MX_RUN_PENDING_KIND_OVER, sorter, mx_obj_of_nil(), NULL, 5, (mx_obj_t[5]) { *mx_std_at(ls, 1), cmp, mx_obj_of_int(1), mx_obj_of_int(n), mx_obj_of_int(0) });
     } else {
-        return mx_std_table_sort_held(ls, cmp, n);
+        uint32_t base = vm->holds.len;
+        mx_std_sort_range(ls, 1, n, 0);
+        vm->holds.len = base;
     }
+    return 0;
 }
 
 void mx_std_sort_ints(int64_t *a, int64_t lo, int64_t hi) {
@@ -480,15 +658,22 @@ bool mx_std_objs_all_int(const mx_obj_t *objs, int64_t n) {
     return true;
 }
 
-int32_t mx_std_table_sort_held(mx_std_state_t *ls, mx_obj_t cmp, int64_t n) {
-    mx_t *vm = ls->vm;
-    uint32_t base = vm->holds.len;
-    mx_obj_t t = *mx_std_at(ls, 1);
-    if (mx_obj_is_nil(cmp) && mx_std_table_is_raw(vm, t, n) && mx_obj_get_table(t)->akind == MX_KIND_INT) {
-        mx_std_sort_ints(&mx_table_vals(mx_obj_get_table(t))->i64, 0, n - 1);
-        return 0;
-    } else if (mx_obj_is_nil(cmp) && mx_std_table_is_raw(vm, t, n) && mx_table_is_mixed(mx_obj_get_table(t)) && mx_std_objs_all_int(mx_table_objs(mx_obj_get_table(t)), n)) {
-        mx_obj_t *objs = mx_table_objs(mx_obj_get_table(t));
+bool mx_std_table_is_ordered(const mx_obj_table_t *t, int64_t n) {
+    bool is_string = mx_obj_is_string(mx_table_at(t, 0));
+    for (int64_t i = 0; i < n; i++) {
+        mx_obj_t v = mx_table_at(t, (size_t)i);
+        if (mx_obj_is_string(v) != is_string || (!is_string && !mx_obj_is_number(v))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void mx_std_table_sort_raw(mx_obj_table_t *t, int64_t n) {
+    if (t->akind == MX_KIND_INT) {
+        mx_std_sort_ints(&mx_table_vals(t)->i64, 0, n - 1);
+    } else if (mx_table_is_mixed(t) && mx_std_objs_all_int(mx_table_objs(t), n)) {
+        mx_obj_t *objs = mx_table_objs(t);
         int64_t *ints = mx_mem_alloc(sizeof(int64_t) * (size_t)n);
         for (int64_t i = 0; i < n; i++) {
             ints[i] = objs[i].val.i64;
@@ -498,37 +683,20 @@ int32_t mx_std_table_sort_held(mx_std_state_t *ls, mx_obj_t cmp, int64_t n) {
             objs[i].val.i64 = ints[i];
         }
         mx_mem_free(ints);
-        return 0;
-    } else if (mx_std_table_is_raw(vm, t, n)) {
-        mx_obj_table_t *tbl = mx_obj_get_table(t);
-        for (int64_t i = 0; i < n; i++) {
-            mx_vm_hold(vm, mx_table_at(tbl, (size_t)i));
-        }
+    } else if (mx_table_is_mixed(t)) {
+        mx_std_sort_raw(mx_table_objs(t) - 1, 1, n, 0);
     } else {
-        for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
-            mx_std_geti(ls, 1, i);
-            mx_vm_hold(vm, *mx_std_at(ls, -1));
-            mx_std_pop(ls, 1);
-        }
-    }
-    if (!vm->std_error.is_set) {
-        mx_std_sort_range(ls, cmp, base, 0, n - 1);
-    }
-    if (!vm->std_error.is_set && mx_std_table_is_raw(vm, t, n)) {
-        mx_obj_table_t *tbl = mx_obj_get_table(t);
+        mx_obj_t *objs = mx_mem_alloc(sizeof(mx_obj_t) * (size_t)n);
+        mx_val_t *vals = mx_table_vals(t);
         for (int64_t i = 0; i < n; i++) {
-            mx_obj_t v = vm->holds.ptr[base + i];
-            mx_gc_write_barrier_slot(vm, tbl, v);
-            mx_table_put(vm, tbl, (size_t)i, v);
+            objs[i] = mx_obj_of_raw(t->akind, vals[i]);
         }
-    } else {
-        for (int64_t i = 1; i <= n && !vm->std_error.is_set; i++) {
-            mx_std_push(ls, vm->holds.ptr[base + i - 1]);
-            mx_std_seti(ls, 1, i);
+        mx_std_sort_raw(objs - 1, 1, n, 0);
+        for (int64_t i = 0; i < n; i++) {
+            vals[i] = objs[i].val;
         }
+        mx_mem_free(objs);
     }
-    vm->holds.len = base;
-    return 0;
 }
 
 void mx_ffi_table_sort(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -536,7 +704,7 @@ void mx_ffi_table_sort(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 bool mx_std_table_is_bare(mx_t *vm, mx_obj_t t) {
-    return t.kind == vm->kinds.table && mx_obj_get_table(t)->is_plain && mx_obj_get_table(t)->meta == NULL;
+    return t.kind == vm->kinds.table && mx_obj_get_table(t)->meta == NULL;
 }
 
 bool mx_std_table_is_raw(mx_t *vm, mx_obj_t t, int64_t n) {
@@ -544,7 +712,7 @@ bool mx_std_table_is_raw(mx_t *vm, mx_obj_t t, int64_t n) {
         return false;
     }
     mx_obj_table_t *tbl = mx_obj_get_table(t);
-    return tbl->is_plain && tbl->meta == NULL && n <= (int64_t)tbl->array_len;
+    return tbl->meta == NULL && n <= (int64_t)tbl->array_len;
 }
 
 int32_t mx_std_table_create(mx_std_state_t *ls) {
@@ -559,7 +727,7 @@ int32_t mx_std_table_create(mx_std_state_t *ls) {
     } else if (nhash > INT64_C(1) << 30) {
         return mx_std_error_noloc(ls, "table overflow");
     } else if (!mx_mem_fits((size_t)narr * sizeof(mx_obj_t) + (size_t)nhash * 3 * sizeof(mx_table_entry_t))) {
-        return mx_std_error_noloc(ls, "not enough memory");
+        return mx_std_error_memory(ls);
     } else {
         mx_std_createtable(ls, (uint32_t)narr, (uint32_t)nhash);
         return 1;
@@ -603,7 +771,7 @@ bool mx_ffi_table_append_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain || t->meta != NULL) {
+    if (!mx_table_is_plain(vm, t) || t->meta != NULL || !mx_run_set_fits(t, mx_obj_of_int((int64_t)t->len + 1), args[1].kind)) {
         return false;
     }
     mx_table_set(vm, t, mx_obj_of_int((int64_t)t->len + 1), args[1]);
@@ -620,7 +788,7 @@ bool mx_ffi_table_insert_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
     int64_t pos = mx_obj_get_int(args[1]);
-    if (!t->is_plain || t->meta != NULL || t->len != t->array_len || pos < 1 || pos > (int64_t)t->len + 1 || t->used != 0) {
+    if (!mx_table_is_plain(vm, t) || t->meta != NULL || t->len != t->array_len || pos < 1 || pos > (int64_t)t->len + 1 || t->used != 0 || !mx_run_set_fits(t, mx_obj_of_int((int64_t)t->len + 1), args[2].kind)) {
         return false;
     }
     mx_table_array_push(vm, t, args[2]);
@@ -651,7 +819,7 @@ bool mx_ffi_table_concat_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain || t->meta != NULL || t->len > t->array_len) {
+    if (!mx_table_is_plain(vm, t) || t->meta != NULL || t->len > t->array_len) {
         return false;
     }
     mx_str_t *sep;
@@ -723,7 +891,7 @@ bool mx_ffi_table_unpack_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain || t->meta != NULL) {
+    if (!mx_table_is_plain(vm, t) || t->meta != NULL) {
         return false;
     }
     int64_t i;
@@ -751,10 +919,8 @@ bool mx_ffi_table_unpack_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (mx_table_is_mixed(t)) {
         memmove(args, &mx_table_objs(t)[i - 1], sizeof(mx_obj_t) * (size_t)(e - i + 1));
     } else {
-        const mx_val_t *vals = mx_table_vals(t);
-        mx_kind_t kind = t->akind;
         for (int64_t k = i; k <= e; k++) {
-            args[k - i] = mx_obj_of_raw(kind, vals[k - 1]);
+            args[k - i] = mx_table_at(t, (size_t)(k - 1));
         }
     }
     vm->rets.len = (uint32_t)(e - i + 1);
@@ -772,7 +938,7 @@ bool mx_ffi_table_remove_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain || t->meta != NULL || t->len == 0 || t->len > t->array_len) {
+    if (!mx_table_is_plain(vm, t) || t->meta != NULL || t->len == 0 || t->len > t->array_len) {
         return false;
     }
     int64_t pos;
@@ -783,7 +949,7 @@ bool mx_ffi_table_remove_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
     } else {
         pos = (int64_t)t->len;
     }
-    if (pos < 1 || pos > (int64_t)t->len) {
+    if (pos < 1 || pos > (int64_t)t->len || !mx_run_set_fits(t, mx_obj_of_int((int64_t)t->len), MX_KIND_NIL)) {
         return false;
     }
     mx_obj_t removed = mx_table_at(t, (size_t)(pos - 1));
@@ -793,8 +959,12 @@ bool mx_ffi_table_remove_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         memmove(bytes + width * (size_t)(pos - 1), bytes + width * (size_t)pos, width * (size_t)(t->len - (uint32_t)pos));
     }
     args[0] = removed;
-    mx_table_put(vm, t, t->len - 1, mx_obj_of_nil());
-    t->len -= 1;
+    if (mx_table_is_pop(t, (uint64_t)t->len - 1, MX_KIND_NIL)) {
+        mx_table_pop(t);
+    } else {
+        mx_table_put(vm, t, t->len - 1, mx_obj_of_nil());
+        t->len -= 1;
+    }
     vm->rets.len = 1;
     return true;
 }

@@ -1,5 +1,5 @@
 
-#include "cc.h"
+#include "opt.h"
 
 mx_jit_bit_t mx_jit_probe(const void *zeroed, size_t size) {
     const uint8_t *bytes = zeroed;
@@ -32,9 +32,10 @@ mx_jit_bit_t mx_jit_probe_hooked(mx_t *vm) {
 mx_jit_layout_t mx_jit_layout(mx_t *vm) {
     mx_jit_bit_t vm_hooked = mx_jit_probe_hooked(vm);
     return (mx_jit_layout_t) {
-        .table_plain = mx_jit_probe(&(mx_obj_table_t) { .is_plain = true }, sizeof(mx_obj_table_t)),
-        .table_size = mx_jit_probe(&(mx_obj_table_t) { .size = 0x3f }, sizeof(mx_obj_table_t)),
+        .hash_room = mx_jit_probe(&(mx_obj_table_t) { .has_entries = true }, sizeof(mx_obj_table_t)),
+        .hash_size = mx_jit_probe(&(mx_obj_table_t) { .size = 0x3f }, sizeof(mx_obj_table_t)),
         .table_int_hash = mx_jit_probe(&(mx_obj_table_t) { .has_int_hash = true }, sizeof(mx_obj_table_t)),
+        .table_index_hash = mx_jit_probe(&(mx_obj_table_t) { .has_index_hash = true }, sizeof(mx_obj_table_t)),
         .head_barrier = mx_jit_probe(&(mx_obj_head_t) { .is_old = true, .is_black = true }, sizeof(mx_obj_head_t)),
         .head_black = mx_jit_probe(&(mx_obj_head_t) { .is_black = true }, sizeof(mx_obj_head_t)),
         .rec_cell_out = mx_jit_probe(&(mx_resume_t) { .has_cell_out = true }, sizeof(mx_resume_t)),
@@ -52,6 +53,18 @@ mx_jit_isa_t mx_jit_isa(void) {
     } else {
         return MX_JIT_ISA_SSE2;
     }
+}
+
+bool mx_jit_has_avx2(void) {
+    return __builtin_cpu_supports("avx2");
+}
+
+bool mx_jit_has_fma(void) {
+    return __builtin_cpu_supports("fma");
+}
+
+bool mx_jit_has_bmi(void) {
+    return __builtin_cpu_supports("bmi") && __builtin_cpu_supports("bmi2");
 }
 
 mx_jit_fpu_t mx_jit_fpu(void) {
@@ -105,6 +118,9 @@ void mx_jit_init(mx_t *vm, mx_vm_opts_t opts) {
         if (mem != MAP_FAILED) {
             vm->jit.mem = mem;
             vm->jit.threshold = opts.jit_threshold;
+            vm->jit.wait = opts.jit_threshold;
+            vm->jit.heat = 1;
+            vm->jit.far = MX_OPT_FAR;
             vm->jit.layout = mx_jit_layout(vm);
             vm->jit.labels = mx_mem_alloc(sizeof(mx_jit_label_t) * (MX_JIT_STITCH_MAX + 2));
             vm->jit.pend = mx_mem_alloc(sizeof(mx_jit_pend_t) * (MX_JIT_STITCH_MAX + 2));
@@ -139,6 +155,7 @@ void mx_jit_free(mx_t *vm) {
     }
 #endif
     if (vm->jit.mem != NULL) {
+        mx_opt_free(vm);
         mx_mem_free(vm->jit.labels);
         mx_mem_free(vm->jit.pend);
         mx_mem_free(vm->jit.refs.ptr);

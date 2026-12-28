@@ -108,15 +108,19 @@ void mx_fuzz_usage(const char *prog) {
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     mx_fuzz_cli_t cli = mx_fuzz_parse(argc, argv);
+    mx_fuzz_exit_t code;
     if (cli.error != NULL) {
         fprintf(stderr, "%s: %s\n", argv[0], cli.error);
         mx_fuzz_usage(argv[0]);
-        return MX_FUZZ_EXIT_USAGE;
+        code = MX_FUZZ_EXIT_USAGE;
     } else if (mx_proc_count_broken(&cli.opts.impls, cli.opts.timeout_us) > 0) {
-        return MX_FUZZ_EXIT_USAGE;
+        code = MX_FUZZ_EXIT_USAGE;
     } else if (cli.opts.mode == MX_FUZZ_MODE_PERF) {
-        return mx_fuzz_perf(&cli.opts);
+        code = mx_fuzz_perf(&cli.opts);
     } else {
-        return mx_fuzz_diff(&cli.opts);
+        code = mx_fuzz_diff(&cli.opts);
     }
+    free(cli.error);
+    mx_proc_impls_free(&cli.opts.impls);
+    return code;
 }

@@ -59,6 +59,8 @@ mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key);
 mx_obj_t mx_meta_newindex(mx_t *vm, mx_obj_t v, mx_obj_t key, mx_obj_t value);
 mx_obj_t mx_meta_len(mx_t *vm, mx_obj_t v);
 mx_obj_t mx_meta_concat(mx_t *vm, mx_obj_t a, mx_obj_t b);
+mx_obj_t mx_meta_unm(mx_t *vm, mx_obj_t v);
+mx_obj_t mx_meta_bnot(mx_t *vm, mx_obj_t v);
 void mx_meta_result(mx_t *vm, mx_obj_t v);
 
 void mx_meta_op_add(mx_t *vm, size_t nargs, mx_obj_t *args);

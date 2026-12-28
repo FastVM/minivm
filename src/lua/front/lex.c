@@ -676,7 +676,11 @@ mx_lex_type_t mx_lex_keyword(const char *src, uint32_t start, uint32_t stop) {
         }
     }
     const char *word = mx_lex_type_names[type];
-    if (strlen(word) == len && memcmp(word, s, len) == 0) {
+    uint32_t same = 0;
+    while (same < len && word[same] == s[same]) {
+        same += 1;
+    }
+    if (same == len && word[len] == '\0') {
         return type;
     } else {
         return MX_LEX_TYPE_NAME;
@@ -794,10 +798,24 @@ mx_lex_scan_t mx_lex_operator(mx_lex_t *lex, uint32_t start, uint8_t c) {
 }
 
 uint32_t mx_lex_type_len(mx_lex_type_t type) {
-    if (type == MX_LEX_TYPE_OTHER) {
-        return 1;
-    } else {
-        return (uint32_t)strlen(mx_lex_type_names[type]);
+    switch (type) {
+        case MX_LEX_TYPE_DOTS: {
+            return 3;
+        }
+        case MX_LEX_TYPE_SLASH2:
+        case MX_LEX_TYPE_SHL:
+        case MX_LEX_TYPE_SHR:
+        case MX_LEX_TYPE_EQ2:
+        case MX_LEX_TYPE_NE:
+        case MX_LEX_TYPE_LE:
+        case MX_LEX_TYPE_GE:
+        case MX_LEX_TYPE_LABEL:
+        case MX_LEX_TYPE_CONCAT: {
+            return 2;
+        }
+        default: {
+            return 1;
+        }
     }
 }
 

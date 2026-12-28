@@ -20,7 +20,9 @@ struct mx_trace_name_t {
 };
 
 bool mx_trace_is_close_call(const mx_resume_t *site);
-mx_trace_name_t mx_trace_namewhat(const mx_frame_t *f);
+bool mx_trace_is_hook(const mx_frame_t *f);
+bool mx_trace_is_finalizer(mx_t *vm, const mx_frame_t *f);
+mx_trace_name_t mx_trace_namewhat(mx_t *vm, const mx_frame_t *f);
 bool mx_trace_global_name(mx_t *vm, mx_obj_t fn, mx_str_t *out);
 void mx_trace_short_src(const mx_frame_t *f, mx_str_t *out);
 void mx_trace_funcname(mx_t *vm, mx_str_t *out, const mx_frame_t *f);

@@ -1,5 +1,5 @@
 
-#include "cc.h"
+#include "opt.h"
 
 mx_jit_plan_t mx_jit_plan(const mx_jit_cc_t *cc) {
     const mx_code_br_t *op = (const void *)cc->ip;
@@ -36,6 +36,7 @@ void mx_jit_flush_plan(mx_jit_cc_t *cc, mx_jit_plan_t plan) {
 uint8_t *mx_jit_side(mx_jit_cc_t *cc, mx_code_edge_t *edge) {
     uint8_t *side = cc->cold.p;
     const uint64_t *live = mx_jit_live(cc, edge->block);
+    mx_jit_frames_cold(cc, &cc->cold);
     mx_jit_flush_live(cc, &cc->cold, UINT32_MAX, live, live);
     uint8_t *site = mx_jit_label_jmp(&cc->cold);
     mx_jit_edge_stub(cc, site, edge, MX_JIT_EDGE_SIDE);
@@ -145,6 +146,9 @@ bool mx_jit_invert(mx_jit_cc_t *cc, mx_x64_reg_t ra, mx_jit_form_t form) {
         return false;
     }
     uint8_t *back = jump->edge.code;
+    if (back != NULL && mx_opt_can(cc->vm, mx_code_version(back))) {
+        return false;
+    }
     mx_jit_cache_t saved[16];
     memcpy(saved, cc->g, sizeof(saved));
     if (form == MX_JIT_FORM_RR) {
@@ -180,7 +184,94 @@ bool mx_jit_invert(mx_jit_cc_t *cc, mx_x64_reg_t ra, mx_jit_form_t form) {
     return true;
 }
 
+bool mx_jit_is_int_at(const mx_version_t *rb, mx_ir_arg_t arg) {
+    if (arg.type == MX_IR_ARG_TYPE_REG) {
+        return arg.reg < rb->nkinds && rb->kinds[arg.reg] == MX_KIND_INT;
+    } else {
+        return arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_int(arg.lit);
+    }
+}
+
+mx_jit_pick_t mx_jit_pick_of(uint8_t *body, uint8_t *join, uint64_t skew) {
+    if (body == NULL || join == NULL) {
+        return (mx_jit_pick_t) {};
+    }
+    const mx_version_t *from = mx_code_version(body);
+    const mx_version_t *to = mx_code_version(join);
+    const mx_ir_block_t *block = from->block;
+    bool is_flow = block->branch_op == MX_IR_BRANCH_OPCODE_FALL || block->branch_op == MX_IR_BRANCH_OPCODE_JUMP;
+    uint64_t few = mx_code_entry(body)->count;
+    uint64_t many = mx_code_entry(join)->count;
+    if (few > many) {
+        uint64_t swap = few;
+        few = many;
+        many = swap;
+    }
+    if (!is_flow || block->branch_targets[0] != to->block || from->start_at != 0 || to->start_at != 0 || from->is_hooked || block->func->has_cells || few * skew < many) {
+        return (mx_jit_pick_t) {};
+    }
+    mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
+    mx_ir_step_t step = mx_ir_block_next(block, block->code_len, &cur);
+    if (!step.is_valid || cur.off != block->code_len || step.instr.out.type != MX_IR_ARG_TYPE_REG) {
+        return (mx_jit_pick_t) {};
+    }
+    const mx_ir_op_t *in = &step.instr;
+    const mx_ir_arg_t *args = in->args;
+    if (!mx_jit_is_int_at(to, in->out) || !mx_jit_is_int_at(from, args[0])) {
+        return (mx_jit_pick_t) {};
+    } else if (in->op == MX_IR_INSTR_OPCODE_MOVE && args[0].type == MX_IR_ARG_TYPE_REG) {
+        return (mx_jit_pick_t) { .out = (uint32_t)in->out.reg, .src = (uint32_t)args[0].reg, .is_reg = true, .is_valid = true };
+    } else if (in->op == MX_IR_INSTR_OPCODE_MOVE) {
+        return (mx_jit_pick_t) { .out = (uint32_t)in->out.reg, .imm = args[0].lit.val.bits, .is_valid = true };
+    } else if (in->op == MX_IR_INSTR_OPCODE_ADD && args[0].type == MX_IR_ARG_TYPE_REG && args[0].reg == in->out.reg && args[1].type == MX_IR_ARG_TYPE_LIT && mx_obj_is_int(args[1].lit) && mx_jit_fits32(args[1].lit.val.bits)) {
+        return (mx_jit_pick_t) { .out = (uint32_t)in->out.reg, .imm = args[1].lit.val.bits, .is_add = true, .is_valid = true };
+    } else {
+        return (mx_jit_pick_t) {};
+    }
+}
+
+uint32_t mx_jit_br_pick(mx_jit_cc_t *cc, const mx_jit_pick_t *pick, mx_x64_cc_t cond, mx_jit_form_t form, mx_code_edge_t *join) {
+    const mx_code_br_rr_t *rr = (const void *)cc->ip;
+    const mx_code_br_ri_t *ri = (const void *)cc->ip;
+    mx_x64_reg_t d = mx_jit_target_g(cc, pick->out, pick->out, mx_jit_use_g(cc, pick->out));
+    mx_x64_reg_t s;
+    if (pick->is_reg) {
+        s = mx_jit_use_g(cc, pick->src);
+    } else if (pick->is_add) {
+        s = MX_X64_RDX;
+        mx_x64_lea(&cc->hot, s, d, (int32_t)pick->imm);
+    } else {
+        s = MX_X64_RDX;
+        mx_x64_mov_ri(&cc->hot, s, pick->imm);
+    }
+    mx_x64_reg_t ra = mx_jit_use_g(cc, rr->a);
+    if (form == MX_JIT_FORM_RR) {
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, ra, mx_jit_use_g(cc, rr->b));
+    } else if (mx_jit_fits32(ri->imm)) {
+        mx_x64_alu_ri(&cc->hot, MX_X64_ALU_CMP, ra, (int32_t)ri->imm);
+    } else {
+        mx_x64_mov_ri(&cc->hot, MX_X64_RAX, ri->imm);
+        mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, ra, MX_X64_RAX);
+    }
+    mx_x64_cmov(&cc->hot, cond, d, s);
+    mx_jit_unpin(cc);
+    return mx_jit_goto_side(cc, join);
+}
+
 uint32_t mx_jit_br_i(mx_jit_cc_t *cc, mx_x64_cc_t rel, mx_x64_cc_t swapped, mx_jit_form_t form) {
+    mx_code_br_t *br = (void *)cc->ip;
+    mx_x64_cc_t cond;
+    if (form == MX_JIT_FORM_IR) {
+        cond = swapped;
+    } else {
+        cond = rel;
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        mx_jit_pick_t pick = mx_jit_pick_of(br->edges[i].code, br->edges[1 - i].code, MX_JIT_PICK_SKEW);
+        if (pick.is_valid) {
+            return mx_jit_br_pick(cc, &pick, cond ^ (mx_x64_cc_t)i, form, &br->edges[1 - i]);
+        }
+    }
     mx_jit_plan_t plan;
     if (form == MX_JIT_FORM_RR) {
         plan = mx_jit_loop_plan(cc);
@@ -430,6 +521,7 @@ uint32_t mx_jit_goto_side(mx_jit_cc_t *cc, mx_code_edge_t *edge) {
         return mx_jit_continue(cc, code);
     } else {
         const uint64_t *live = mx_jit_live(cc, edge->block);
+        mx_jit_frames_flush(cc);
         mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
         mx_jit_edge_jmp(cc, edge, 0);
         return 0;
@@ -448,83 +540,71 @@ uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code
 }
 
 uint32_t mx_jit_br_eq_str(mx_jit_cc_t *cc) {
-    for (uint32_t i = 0; i < 16; i++) {
-        if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
-            cc->g[i] = (mx_jit_cache_t) {};
-        }
-    }
-    const mx_jit_bit_t *interned = &cc->vm->jit.layout.str_interned;
     mx_code_br_rr_t *op = (void *)cc->ip;
     const mx_jit_cache_t *ca = mx_jit_const_of(cc, op->a);
     const mx_jit_cache_t *cb = mx_jit_const_of(cc, op->b);
-    const mx_str_t *sa;
-    const mx_str_t *sb;
-    if (ca != NULL && cb != NULL) {
-        sa = (const mx_str_t *)(uintptr_t)ca->bits;
-        sb = (const mx_str_t *)(uintptr_t)cb->bits;
-    } else {
-        sa = NULL;
-        sb = NULL;
-    }
-    if (sa != NULL && sa == sb) {
+    bool is_known_a = ca != NULL && ((const mx_str_t *)(uintptr_t)ca->bits)->is_interned;
+    bool is_known_b = cb != NULL && ((const mx_str_t *)(uintptr_t)cb->bits)->is_interned;
+    if (ca != NULL && cb != NULL && ca->bits == cb->bits) {
         return mx_jit_goto_side(cc, &op->edges[0]);
-    } else if (sa != NULL && sa->is_interned && sb->is_interned) {
+    } else if (is_known_a && is_known_b) {
         return mx_jit_goto_side(cc, &op->edges[1]);
     } else {
-        uint8_t *taken = op->edges[0].code;
-        uint8_t *other = op->edges[1].code;
-        bool can_taken = mx_jit_can_stitch(cc, taken);
-        bool can_other = mx_jit_can_stitch(cc, other);
+        mx_jit_plan_t plan = mx_jit_plan(cc);
         mx_x64_reg_t a = mx_jit_use_g(cc, op->a);
         mx_x64_reg_t b = mx_jit_use_g(cc, op->b);
-        if (!can_taken && !can_other) {
-            mx_jit_flush_plan(cc, MX_JIT_PLAN_NONE);
+        mx_jit_flush_plan(cc, plan);
+        uint32_t away_to;
+        if (plan == MX_JIT_PLAN_TAKEN) {
+            away_to = 1;
+        } else {
+            away_to = 0;
+        }
+        uint8_t *away;
+        if (plan != MX_JIT_PLAN_NONE && mx_jit_can_stitch(cc, op->edges[away_to].code)) {
+            away = cc->cold.p;
+            uint8_t *site = mx_jit_label_jmp(&cc->cold);
+            mx_jit_push_pend(cc, op->edges[away_to].code, site);
+        } else {
+            away = mx_jit_side(cc, &op->edges[away_to]);
         }
         uint8_t *slow = cc->cold.p;
-        mx_jit_spill_regs(cc, &cc->cold);
-        mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
-        mx_x64_mov_rr(&cc->cold, MX_X64_RSI, MX_X64_RBX);
-        mx_x64_mov_ri(&cc->cold, MX_X64_RDX, (uint64_t)(uintptr_t)cc->ip);
-        mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_EQ_STR]);
-        for (uint32_t i = 0; i < 16; i++) {
-            if (cc->g[i].is_used && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
-                mx_x64_load(&cc->cold, (mx_x64_reg_t)i, MX_X64_RBX, mx_jit_home_disp(cc, cc->g[i].reg));
-            }
-        }
-        for (uint32_t i = 0; i < MX_JIT_NXMM; i++) {
-            if (cc->x[i].is_used) {
-                mx_x64_movsd_load(&cc->cold, i, MX_X64_RBX, mx_jit_home_disp(cc, cc->x[i].reg));
-            }
-        }
+        mx_x64_mov_rr(&cc->cold, MX_X64_RAX, a);
+        mx_x64_mov_rr(&cc->cold, MX_X64_RDX, b);
+        mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_T_EQ_STR]);
         mx_x64_test8_al(&cc->cold);
-        uint8_t *yes = mx_jit_label(&cc->cold, MX_X64_CC_NE);
-        uint8_t *no = mx_jit_label_jmp(&cc->cold);
         mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, a, b);
-        uint8_t *same = mx_jit_label(&cc->hot, MX_X64_CC_E);
-        mx_x64_test8_mi(&cc->hot, a, (int32_t)interned->off, interned->mask);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_E, slow);
-        mx_x64_test8_mi(&cc->hot, b, (int32_t)interned->off, interned->mask);
-        mx_x64_jcc(&cc->hot, MX_X64_CC_E, slow);
-        mx_x64_patch(no, cc->hot.p);
-        if (can_other) {
-            uint8_t *site = mx_jit_label_jmp(&cc->hot);
-            mx_jit_push_pend(cc, other, site);
-        } else if (can_taken) {
-            mx_x64_jmp(&cc->hot, mx_jit_side(cc, &op->edges[1]));
+        if (plan == MX_JIT_PLAN_TAKEN) {
+            mx_x64_jcc(&cc->cold, MX_X64_CC_E, away);
+            uint8_t *equal = mx_jit_label_jmp(&cc->cold);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_NE, cc->cold.p);
+            mx_jit_check_interned(cc, &cc->cold, a, is_known_a, slow);
+            mx_jit_check_interned(cc, &cc->cold, b, is_known_b, slow);
+            mx_x64_jmp(&cc->cold, away);
+            mx_x64_patch(equal, cc->hot.p);
+            return mx_jit_continue(cc, op->edges[0].code);
         } else {
-            mx_jit_edge_jmp(cc, &op->edges[1], 0);
+            mx_x64_jcc(&cc->cold, MX_X64_CC_NE, away);
+            uint8_t *differ = mx_jit_label_jmp(&cc->cold);
+            mx_x64_jcc(&cc->hot, MX_X64_CC_E, away);
+            mx_jit_check_interned(cc, &cc->hot, a, is_known_a, slow);
+            mx_jit_check_interned(cc, &cc->hot, b, is_known_b, slow);
+            mx_x64_patch(differ, cc->hot.p);
+            if (plan == MX_JIT_PLAN_OTHER) {
+                return mx_jit_continue(cc, op->edges[1].code);
+            } else {
+                mx_jit_edge_jmp(cc, &op->edges[1], 0);
+                return 0;
+            }
         }
-        mx_x64_patch(same, cc->hot.p);
-        mx_x64_patch(yes, cc->hot.p);
-        if (can_taken) {
-            return mx_jit_continue(cc, taken);
-        } else if (can_other) {
-            mx_x64_jmp(&cc->hot, mx_jit_side(cc, &op->edges[0]));
-            return 0;
-        } else {
-            mx_jit_edge_jmp(cc, &op->edges[0], 0);
-            return 0;
-        }
+    }
+}
+
+void mx_jit_check_interned(const mx_jit_cc_t *cc, mx_x64_t *a, mx_x64_reg_t s, bool is_known, uint8_t *slow) {
+    if (!is_known) {
+        const mx_jit_bit_t *interned = &cc->vm->jit.layout.str_interned;
+        mx_x64_test8_mi(a, s, (int32_t)interned->off, interned->mask);
+        mx_x64_jcc(a, MX_X64_CC_E, slow);
     }
 }
 

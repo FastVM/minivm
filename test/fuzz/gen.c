@@ -66,6 +66,80 @@ const char *const mx_fuzz_object_steps[MX_FUZZ_OBJECT_STEPS] = {
     "local t = setmetatable({x = k, y = 1}, k % 4 == 0 and P or M); s = s + t.k",
     "local t = {x = k, y = 1}; t.x = nil; for _, v in pairs(t) do s = s + v end",
     "s = s + (a - b):sum() + (a * 1).x",
+    "s = s + a.zero",
+    "if a.off == false then s = s + 1 end",
+    "if b.none == nil then s = s + 1 end",
+    "if a.zero then s = s + 2 end",
+    "b = a",
+    "last = a",
+    "local c = a + b; a = c; b = c",
+    "local c = a; a = a + b; if rawequal(c, last) then s = s + 1 end",
+    "if rawequal(a, b) then s = s + 5 end",
+    "a.x = a.x + 1",
+    "local c = b; c.y = k",
+    "if k % 4 == 0 then a, b = a + b, a end",
+    "if k % 3 == 0 then a = N(k, s) end",
+    "if k % 7 == 0 then b = a else b = b * 1 end",
+    "local c = a; for i = 1, 3 do c = c + b end; s = s + c.x",
+    "if k == 19 then P.zero = 0.5 end",
+    "local t = {x = k, y = 1, z = s}; s = t.z + t.x",
+    "local t = {x = k, y = 2, z = 3}; t.w = s; s = s + t.w + t.z - t.w",
+    "local t = {x = k, y = 2, z = s}; if k % 5 == 0 then last = t end; s = s + t.y",
+    "local t = setmetatable({x = k, y = 2, z = 1}, M); a = t + b; s = s + t.z",
+    "local t = {x = k, y = nil, z = 4}; s = s + t.z + (t.y or 2)",
+    "local t = {x = k, y = 1, z = 2}; t.y = nil; for _, v in pairs(t) do s = s + v end",
+    "s = s + (a.z or 3)",
+    "local t = {x = a, y = b, z = k}; b = t.x; s = s + t.z",
+};
+const char *const mx_fuzz_array_loops[MX_FUZZ_ARRAY_LOOPS] = {
+    "for j = 1, n do",
+    "for j = 1, n do",
+    "for j = 2, n - 1 do",
+    "for j = n, 1, -1 do",
+    "for j = i, n do",
+    "for j = 1, i do",
+    "for j = 1, 8 do",
+    "for j = 0, n do",
+    "for j = 1, n + 1 do",
+    "for j = 1, n, 2 do",
+    "for j = math.maxinteger - 6, math.maxinteger do",
+    "local j = 0; while j < n do j = j + 1",
+};
+const char *const mx_fuzz_array_indexes[MX_FUZZ_ARRAY_INDEXES] = {
+    "j", "j", "i", "j - 1", "j + 1", "n - j + 1", "i + j", "i + j - 1", "j - i", "(x & 7) + 1", "x % n + 1", "j * 2", "c", "c + j", "3", "n + 1",
+};
+const char *const mx_fuzz_array_values[MX_FUZZ_ARRAY_VALUES] = {
+    "x", "x + y", "x - y", "x * 3", "x * y", "x & 0xffffffff", "x ~ y", "x | y", "~x & y", "x << 3", "x >> 5", "x >> c", "y << (j & 31)", "1 << j", "x // 7", "x % 10", "x // -3", "y % (j | 1)", "x // y", "-x", "math.abs(y)", "math.max(x, y)", "math.min(x, 50)", "((x >> 7) | (x << 25)) & 0xffffffff", "(((x & 0xffffffff) >> 11) | ((x & 0xffffffff) << 21)) ~ y", "i * w + j",
+};
+const char *const mx_fuzz_array_steps[MX_FUZZ_ARRAY_STEPS] = {
+    "if x < y then y = x end",
+    "if x > y then c = c + 1 end",
+    "if j == 5 then x = 0 end",
+    "if x % 3 == 0 then y = y + 1 else x = x - 1 end",
+    "c = c + 1",
+    "O.x = O.x + 1",
+    "x = x + O.x",
+    "O.y = O.y + 0.5",
+    "f = f * 0.5 + O.y",
+    "f = f + x",
+    "f = f - (F[j] or 1.5)",
+    "F[j] = f",
+    "if F[j] and F[j] < f then f = F[j] end",
+    "f = math.sqrt(f * f + 1)",
+    "x, y = y, x",
+    "u = u + x",
+    "x = x ~ u",
+    "x = x + (string.byte(T, j) or 1)",
+    "x = x + #T + #A",
+    "if x == 77 then break end",
+    "if i == 9 and j == 3 then A[2] = 0.5 end",
+    "if i == 11 and j == 2 then A[4] = 'z' end",
+    "if i == 13 and j == 4 then A[#A] = nil end",
+    "if i == 7 and j == 1 then A = {5, 4, 3, 2, 1} end",
+    "if i == 15 and j == 6 then O.x = 1.5 end",
+    "if i == 6 and j == 2 then O = {y = 2.0, x = 3} end",
+    "if i == 10 and j == 5 then n = n + 2 end",
+    "if i == 12 and j == 3 then setmetatable(A, {__index = function(_, k) return k end}) end",
 };
 const char mx_fuzz_show_print[] = "local function show(...) local n = select('#', ...); local t = {}; for i = 1, n do local v = select(i, ...); local k = type(v); if k == 'string' or k == 'number' or k == 'boolean' or k == 'nil' then t[i] = tostring(v) else t[i] = k end end; print(n, table.concat(t, ' ')) end";
 const char mx_fuzz_show_sum[] = "local function show(...) local n = select('#', ...); acc = acc + n; for i = 1, n do local v = select(i, ...); if math.type(v) == 'integer' then acc = acc ~ v elseif type(v) == 'string' then acc = acc + #v end end end";
@@ -1034,8 +1108,12 @@ void mx_fuzz_gen_coro(mx_fuzz_gen_t *g, int32_t d) {
 }
 
 void mx_fuzz_gen_objects(mx_fuzz_gen_t *g) {
-    mx_fuzz_put(g, "do local P, M, s, last = {k = 1}, {}, 0, {x = 0, y = 0}; P.__index = P; M.__index = M; setmetatable(M, P); ");
-    mx_fuzz_put(g, "local function N(x, y) return setmetatable({x = x, y = y}, M) end; ");
+    mx_fuzz_put(g, "do local P, M, s, last = {k = 1, zero = 0, off = false}, {}, 0, {x = 0, y = 0}; P.__index = P; M.__index = M; setmetatable(M, P); ");
+    if (mx_fuzz_chance(g, 50)) {
+        mx_fuzz_put(g, "local function N(x, y) return setmetatable({x = x, y = y}, M) end; ");
+    } else {
+        mx_fuzz_put(g, "local function N(x, y) return setmetatable({x = x, y = y, z = 1}, M) end; ");
+    }
     mx_fuzz_putf(g, "M.__add = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_pairs, MX_FUZZ_OBJECT_PAIRS));
     mx_fuzz_putf(g, "M.__sub = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_pairs, MX_FUZZ_OBJECT_PAIRS));
     mx_fuzz_putf(g, "M.__mul = function(p, q) %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_scales, MX_FUZZ_OBJECT_SCALES));
@@ -1044,16 +1122,66 @@ void mx_fuzz_gen_objects(mx_fuzz_gen_t *g) {
     mx_fuzz_put(g, "M.__eq = function(p, q) return p.x == q.x end; M.__len = function(p) return p.y end; M.__unm = function(p) return N(-p.x, p.y) end; ");
     mx_fuzz_put(g, "function P.sum(p) return p.x + p.y end; ");
     mx_fuzz_putf(g, "local a, b = N(%zu, %zu), N(%zu, %zu); ", mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9), mx_fuzz_pick(g, 9));
-    mx_fuzz_putf(g, "show(pcall(function() for k = 1, %zu do ", 10 + mx_fuzz_pick(g, 150));
+    bool is_local = mx_fuzz_chance(g, 70);
+    size_t limit = 10 + mx_fuzz_pick(g, 150);
+    if (is_local) {
+        mx_fuzz_putf(g, "local function run(a, b, s, last) for k = 1, %zu do ", limit);
+    } else {
+        mx_fuzz_putf(g, "show(pcall(function() for k = 1, %zu do ", limit);
+    }
     size_t n = 1 + mx_fuzz_pick(g, 5);
     for (size_t i = 0; i < n; i++) {
         mx_fuzz_putf(g, "do %s end; ", mx_fuzz_oneof(g, mx_fuzz_object_steps, MX_FUZZ_OBJECT_STEPS));
     }
-    mx_fuzz_put(g, "end end)); show(s, a.x, a.y, b.x, b.y, last.x, last.y) end");
+    if (is_local) {
+        mx_fuzz_put(g, "end; return s, a, b, last end; for i = 1, 24 do local ok, t, c, d, e = pcall(run, a, b, s, last); show(ok, t, c == a, rawequal(c, d), rawequal(c, a), rawequal(d, b), rawequal(e, c), rawequal(e, d)); ");
+        mx_fuzz_put(g, "if ok then show(c.x, c.y, c.z, d.x, d.y, d.z, e.x, e.y, e.z, getmetatable(c) == M, getmetatable(d) == M) end; show(a.x, a.y, b.x, b.y) end end");
+    } else {
+        mx_fuzz_put(g, "end end)); show(s, a.x, a.y, b.x, b.y, last.x, last.y) end");
+    }
+}
+
+void mx_fuzz_gen_array_step(mx_fuzz_gen_t *g, int32_t d) {
+    size_t kind = mx_fuzz_pick(g, 10);
+    const char *index = mx_fuzz_oneof(g, mx_fuzz_array_indexes, MX_FUZZ_ARRAY_INDEXES);
+    const char *value = mx_fuzz_oneof(g, mx_fuzz_array_values, MX_FUZZ_ARRAY_VALUES);
+    char array = 'A' + (char)mx_fuzz_pick(g, 2);
+    if (kind < 2 && mx_fuzz_chance(g, 50)) {
+        mx_fuzz_putf(g, "x = %c[%s] or y; ", array, index);
+    } else if (kind < 2) {
+        mx_fuzz_putf(g, "x = x + %c[%s]; ", array, index);
+    } else if (kind < 4) {
+        mx_fuzz_putf(g, "if %s >= 1 and %s <= #%c + 1 then %c[%s] = %s end; ", index, index, array, array, index, value);
+    } else if (kind == 4) {
+        mx_fuzz_putf(g, "if j <= #%c and j >= 1 then %c[j] = %s end; ", array, array, value);
+    } else if (kind < 7) {
+        mx_fuzz_putf(g, "y = %s; ", value);
+    } else if (kind == 7 && d > 0) {
+        mx_fuzz_putf(g, "for k = 1, %s do c = c + k; ", mx_fuzz_oneof(g, (const char *const[4]) { "3", "n", "j & 7", "#B" }, 4));
+        mx_fuzz_gen_array_step(g, 0);
+        mx_fuzz_put(g, "end; ");
+    } else {
+        mx_fuzz_putf(g, "%s; ", mx_fuzz_oneof(g, mx_fuzz_array_steps, MX_FUZZ_ARRAY_STEPS));
+    }
+}
+
+void mx_fuzz_gen_arrays(mx_fuzz_gen_t *g) {
+    size_t len = 4 + mx_fuzz_pick(g, 24);
+    mx_fuzz_putf(g, "do local n, w, u, A, B, F, O, T = %zu, %zu, 0, {}, {}, {}, {x = 1, y = 0.25}, 'fuzzing the loops'; ", len, 1 + mx_fuzz_pick(g, 40));
+    mx_fuzz_putf(g, "for i = 1, n do A[i] = i * %zu %% 101; B[i] = i * i - 40; F[i] = i / 4 end; ", 1 + mx_fuzz_pick(g, 90));
+    mx_fuzz_put(g, "local function run(i) local x, y, c, f = i, 3, 1, 1.5; ");
+    mx_fuzz_putf(g, "%s ", mx_fuzz_oneof(g, mx_fuzz_array_loops, MX_FUZZ_ARRAY_LOOPS));
+    size_t steps = 1 + mx_fuzz_pick(g, 6);
+    for (size_t i = 0; i < steps; i++) {
+        mx_fuzz_gen_array_step(g, 1);
+    }
+    mx_fuzz_put(g, "end; return x, y, c, f end; ");
+    mx_fuzz_putf(g, "for i = 1, %zu do local ok, x, y, c, f = pcall(run, i); if i %% 5 == 0 or not ok then show(ok, ok and x, y, c, f) end end; ", 10 + mx_fuzz_pick(g, 30));
+    mx_fuzz_put(g, "local h = 0; for i = 1, #A do h = h * 31 + (math.tointeger(A[i]) or 7) end; for i = 1, #B do h = h * 31 + (math.tointeger(B[i]) or 9) end; show(h, u, #A, #B, O.x, O.y, F[1], F[#F]) end");
 }
 
 void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d) {
-    size_t kind = mx_fuzz_pick(g, 28);
+    size_t kind = mx_fuzz_pick(g, 31);
     if (d == 0 && kind >= 12) {
         kind = mx_fuzz_pick(g, 12);
     }
@@ -1315,6 +1443,12 @@ void mx_fuzz_gen_stmt(mx_fuzz_gen_t *g, int32_t d) {
         case 25:
         case 26: {
             mx_fuzz_gen_objects(g);
+            break;
+        }
+        case 27:
+        case 28:
+        case 29: {
+            mx_fuzz_gen_arrays(g);
             break;
         }
         default: {

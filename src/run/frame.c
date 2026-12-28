@@ -10,6 +10,21 @@ mx_frame_iter_t mx_frame_iter(mx_thread_t *th) {
     };
 }
 
+bool mx_frame_is_hidden(const mx_thread_t *th, uint32_t p) {
+    return mx_link_is_lua(mx_link_tag(th->slots[p].bits)) && ((const mx_obj_closure_t *)mx_ref_obj(th->slots[p + 2].ref))->block->func->is_hidden;
+}
+
+bool mx_frame_has_hidden(const mx_thread_t *th) {
+    uint32_t p = th->frame;
+    while (p != MX_THREAD_NONE && mx_link_tag(th->slots[p].bits) != MX_LINK_ENTRY) {
+        if (mx_frame_is_hidden(th, p)) {
+            return true;
+        }
+        p = mx_link_caller(th->slots[p].bits);
+    }
+    return false;
+}
+
 mx_frame_t mx_frame_next(mx_frame_iter_t *it) {
     while (it->p != MX_THREAD_NONE && it->th->slots != NULL) {
         mx_thread_t *th = it->th;
@@ -17,13 +32,16 @@ mx_frame_t mx_frame_next(mx_frame_iter_t *it) {
         uintptr_t link = th->slots[p].bits;
         mx_link_tag_t tag = mx_link_tag(link);
         uint32_t rec_at = it->rec_at;
+        const mx_version_t *rb = it->rb;
         if (tag == MX_LINK_SAFEPOINT) {
             it->rec_at = MX_THREAD_NONE;
+            it->rb = (const mx_version_t *)th->slots[p + 1].bits;
         } else {
             it->rec_at = p + 1;
+            it->rb = NULL;
         }
         it->p = mx_link_caller(link);
-        if (tag != MX_LINK_HOOK && tag != MX_LINK_META && tag != MX_LINK_SAFEPOINT) {
+        if (tag != MX_LINK_HOOK && tag != MX_LINK_META && tag != MX_LINK_SAFEPOINT && !mx_frame_is_hidden(th, p)) {
             const mx_resume_t *at;
             if (rec_at != MX_THREAD_NONE) {
                 at = (const mx_resume_t *)th->slots[rec_at].bits;
@@ -33,6 +51,7 @@ mx_frame_t mx_frame_next(mx_frame_iter_t *it) {
             return (mx_frame_t) {
                 .th = th,
                 .at = at,
+                .rb = rb,
                 .p = p,
                 .rec_at = rec_at,
                 .tag = tag,
@@ -79,11 +98,16 @@ mx_ir_block_t *mx_frame_func(const mx_frame_t *f) {
 }
 
 int64_t mx_frame_line(const mx_frame_t *f) {
-    if (!f->is_lua || f->at == NULL) {
+    if (!f->is_lua || (f->at == NULL && f->rb == NULL)) {
         return -1;
     } else {
-        mx_location_range_t range = mx_resume_range(f->at);
-        if (range.source == NULL || range.source->nlines == 0) {
+        mx_location_range_t range;
+        if (f->at != NULL) {
+            range = mx_resume_range(f->at);
+        } else {
+            range = mx_ir_block_range(f->rb->block, f->rb->start_at);
+        }
+        if (range.source == NULL || range.source->nlines == 0 || range.start == MX_IR_POS_NONE) {
             return -1;
         } else {
             return (int64_t)mx_source_line(range.source, range.start);
@@ -108,7 +132,11 @@ mx_obj_t mx_frame_reg(const mx_frame_t *f, uint32_t reg) {
         } else {
             kind = mx_kind_plain(known);
         }
-        return mx_obj_of_raw(kind, mx_frame_base(f)[reg]);
+        if (kind == MX_KIND_VARARGS) {
+            return mx_obj_of_nil();
+        } else {
+            return mx_obj_of_raw(kind, mx_frame_base(f)[reg]);
+        }
     }
 }
 
@@ -171,6 +199,42 @@ void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind
     };
     mx_mem_free(kinds);
     f->th->slots[f->rec_at].bits = (uintptr_t)over;
+}
+
+uint32_t mx_frame_top(const mx_frame_t *f) {
+    const mx_ir_func_t *func = mx_frame_func(f)->func;
+    if (f->at->site_at < f->at->site->code_len || f->at->site->branch_op != MX_IR_BRANCH_OPCODE_CALL || f->at->kind == MX_RESUME_ENTRY) {
+        return func->nregs;
+    } else {
+        mx_ir_term_t br = mx_ir_block_branch(f->at->site);
+        if (br.out.type == MX_IR_ARG_TYPE_REG) {
+            return (uint32_t)br.out.reg;
+        } else {
+            uint32_t top = f->at->nkinds;
+            while (top > 1 && f->at->kinds[top - 1] == MX_KIND_NIL) {
+                top -= 1;
+            }
+            return top;
+        }
+    }
+}
+
+uint32_t mx_frame_temp(const mx_frame_t *f, int64_t n) {
+    if (!f->is_lua || f->at == NULL || n < 1) {
+        return 0;
+    } else {
+        int64_t reg;
+        if (mx_frame_func(f)->is_main) {
+            reg = n + 1;
+        } else {
+            reg = n;
+        }
+        if (reg < (int64_t)mx_frame_top(f)) {
+            return (uint32_t)reg;
+        } else {
+            return 0;
+        }
+    }
 }
 
 const mx_ir_local_t *mx_frame_local(const mx_frame_t *f, int64_t n) {

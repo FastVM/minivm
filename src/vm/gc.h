@@ -11,6 +11,7 @@
 #define MX_GC_LINES_PER_BLOCK (MX_GC_BLOCK_SIZE / MX_GC_LINE_SIZE)
 #define MX_GC_BLOCK_HEADER_LINES 8
 #define MX_GC_USABLE_LINES (MX_GC_LINES_PER_BLOCK - MX_GC_BLOCK_HEADER_LINES)
+#define MX_GC_SMALL_MAX 160
 #define MX_GC_MEDIUM_MAX 2048
 #define MX_GC_BLOCK_MAGIC 0x47434D56
 
@@ -60,6 +61,7 @@
 
 #define MX_GC_IDENT_KEYS_INITIAL 64
 #define MX_GC_TENURE_AGE 2
+#define MX_GC_SCAN_AHEAD 8
 #define MX_GC_POOL_CLASSES 47
 #define MX_GC_POOL_MIN_SHIFT 5
 #define MX_GC_POOL_SLAB_CLASSES 7
@@ -258,6 +260,7 @@ struct mx_gc_cycle_t {
     size_t blocks_after_major;
     size_t major_growth_factor;
     size_t bytes_since_gc;
+    size_t pressure_since_gc;
     size_t bytes_since_major;
     size_t threshold;
     size_t live_line_bytes;
@@ -342,8 +345,12 @@ bool mx_gc_obj_start_test(mx_gc_block_t *block, void *ptr);
 uint8_t *mx_gc_block_data(mx_gc_block_t *block);
 size_t mx_gc_line_of(mx_gc_block_t *block, void *ptr);
 bool mx_gc_slab_is_huge(size_t index);
-uint8_t *mx_gc_map_huge(size_t slab);
-void mx_gc_unmap_huge(uint8_t *slab);
+uint8_t *mx_gc_map_huge(size_t bytes);
+uint8_t *mx_gc_remap_huge(uint8_t *ptr, size_t old_bytes, size_t bytes);
+void mx_gc_unmap_huge(uint8_t *ptr, size_t bytes);
+size_t mx_gc_huge_bytes(size_t bytes);
+size_t mx_gc_pool_want(size_t bytes);
+void mx_gc_pool_drop(void *ptr, size_t bytes);
 void mx_gc_advise_huge(void *ptr, size_t bytes);
 mx_gc_block_t *mx_gc_map_aligned_block(mx_gc_t *gc);
 mx_gc_block_t *mx_gc_new_block(mx_gc_t *gc);
@@ -406,12 +413,13 @@ static inline void mx_gc_head_clear_flags(void *obj) {
 
 void *mx_gc_alloc_slow(mx_t *vm, size_t size) __attribute__((noinline));
 void mx_gc_note_bytes(mx_t *vm, size_t bytes);
+void mx_gc_note_pressure(mx_t *vm, size_t bytes);
 
 static inline void *mx_gc_alloc(mx_t *vm, size_t size) {
     mx_gc_t *gc = vm->gc;
     size_t bytes = (size + 7) & ~(size_t)7;
     uint8_t *ret = gc->small.cursor;
-    if (bytes <= MX_GC_LINE_SIZE && ret != NULL && bytes <= (size_t)(gc->small.limit - ret)) {
+    if (bytes <= MX_GC_SMALL_MAX && ret != NULL && bytes <= (size_t)(gc->small.limit - ret)) {
         gc->small.cursor = ret + bytes;
         mx_gc_obj_start_set(gc->small.block, ret);
         *(mx_obj_head_t *)ret = (mx_obj_head_t) {};
@@ -496,6 +504,7 @@ mx_val_t mx_gc_stack_val(mx_gc_t *gc, mx_kind_t kind, mx_val_t val, bool is_pin)
 void mx_gc_stack_objs(mx_gc_t *gc, mx_val_t *from, mx_val_t *to, bool is_pin);
 void mx_gc_scan_lua_frame(mx_gc_t *gc, mx_val_t *base, const mx_kind_t *kinds, uint32_t nkinds, const mx_version_t *rb, bool is_pin);
 void mx_gc_scan_stack(mx_gc_t *gc, mx_thread_t *th, bool is_pin);
+void mx_gc_scan_kept(mx_gc_t *gc, mx_thread_t *th, bool is_pin);
 void mx_gc_scan_obj(mx_gc_t *gc, mx_obj_head_t *head, bool is_old_scan);
 mx_obj_t mx_gc_mark_slot_slow(mx_gc_t *gc, mx_obj_t slot);
 mx_val_t mx_gc_mark_val(mx_gc_t *gc, mx_kind_t kind, mx_val_t val);
@@ -531,6 +540,7 @@ static inline __attribute__((always_inline)) mx_obj_t mx_gc_visit_slot(mx_gc_t *
     }
 }
 
+bool mx_gc_mark_flat(mx_gc_t *gc, mx_obj_t slot);
 mx_gc_weak_t mx_gc_table_weak_mode(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_weak_note(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan);
@@ -540,6 +550,7 @@ void mx_gc_tbc_prune(mx_gc_t *gc);
 bool mx_gc_slot_collectable(mx_gc_t *gc, mx_obj_t slot);
 mx_gc_fate_t mx_gc_slot_fate(const mx_gc_t *gc, mx_obj_t slot);
 void mx_gc_weak_clear_table(mx_gc_t *gc, mx_obj_table_t *table, bool weak_keys, bool weak_vals);
+void mx_gc_weak_clear_vals(mx_gc_t *gc);
 void mx_gc_weak_clear(mx_gc_t *gc);
 bool mx_gc_thread_is_live(const mx_gc_t *gc, const mx_thread_t *th);
 void mx_gc_threads_sweep(mx_gc_t *gc);

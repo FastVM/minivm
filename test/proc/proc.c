@@ -120,6 +120,15 @@ mx_proc_impl_t *mx_proc_impls_add(mx_proc_impls_t *impls, const char *name, cons
     return impl;
 }
 
+void mx_proc_impls_free(mx_proc_impls_t *impls) {
+    for (size_t i = 0; i < impls->len; i++) {
+        mx_proc_args_free(&impls->ptr[i].argv);
+        free(impls->ptr[i].command);
+    }
+    free(impls->ptr);
+    *impls = (mx_proc_impls_t) {};
+}
+
 int64_t mx_proc_now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

@@ -1,5 +1,6 @@
 
 #include "std.h"
+#include "../trace.h"
 #include "../../../value/error.h"
 #include "../../../value/obj.h"
 #include "../../../value/string.h"
@@ -27,23 +28,41 @@ int32_t mx_std_error_noloc(mx_std_state_t *ls, const char *fmt, ...) {
     return 0;
 }
 
+int32_t mx_std_error_memory(mx_std_state_t *ls) {
+    ls->error = mx_error_memory(ls->vm);
+    mx_std_raise(ls);
+    return 0;
+}
+
+const mx_std_lib_t mx_std_libs[MX_STD_LIB_COUNT] = {
+    (mx_std_lib_t) { .name = "string", .regs = mx_std_string_regs },
+    (mx_std_lib_t) { .name = "utf8", .regs = mx_std_utf8_regs },
+    (mx_std_lib_t) { .name = "table", .regs = mx_std_table_regs },
+    (mx_std_lib_t) { .name = "math", .regs = mx_std_math_regs },
+    (mx_std_lib_t) { .name = "io", .regs = mx_std_io_regs },
+    (mx_std_lib_t) { .name = "os", .regs = mx_std_os_regs },
+    (mx_std_lib_t) { .name = "debug", .regs = mx_std_debug_regs },
+    (mx_std_lib_t) { .name = "package", .regs = mx_std_package_regs },
+    (mx_std_lib_t) { .name = "coroutine", .regs = mx_std_coroutine_regs },
+    (mx_std_lib_t) { .name = NULL, .regs = mx_std_base_regs },
+};
+
 const char *mx_std_libname(mx_std_fn_t *fn) {
-    const mx_std_reg_t *const regs[] = {
-        mx_std_string_regs,
-        mx_std_utf8_regs,
-        mx_std_table_regs,
-        mx_std_math_regs,
-        mx_std_io_regs,
-        mx_std_os_regs,
-        mx_std_debug_regs,
-        mx_std_package_regs,
-        mx_std_coroutine_regs,
-    };
-    const char *const names[] = {"string", "utf8", "table", "math", "io", "os", "debug", "package", "coroutine"};
-    for (size_t lib = 0; lib < sizeof(regs) / sizeof(regs[0]); lib++) {
-        for (size_t i = 0; regs[lib][i].name != NULL; i++) {
-            if (regs[lib][i].fn == fn) {
-                return names[lib];
+    for (size_t lib = 0; lib < MX_STD_LIB_COUNT; lib++) {
+        for (const mx_std_reg_t *reg = mx_std_libs[lib].regs; reg->name != NULL; reg++) {
+            if (reg->fn == fn) {
+                return mx_std_libs[lib].name;
+            }
+        }
+    }
+    return NULL;
+}
+
+mx_std_fn_t *mx_std_fn_of_ffi(mx_ffi_t *ffi) {
+    for (size_t lib = 0; lib < MX_STD_LIB_COUNT; lib++) {
+        for (const mx_std_reg_t *reg = mx_std_libs[lib].regs; reg->name != NULL; reg++) {
+            if (reg->ffi == ffi) {
+                return reg->fn;
             }
         }
     }
@@ -67,20 +86,49 @@ mx_std_qualname_t mx_std_qualname(mx_std_state_t *ls) {
     } else if (ls->fnname != NULL) {
         snprintf(out.name, sizeof(out.name), "%s", ls->fnname);
     } else {
-        snprintf(out.name, sizeof(out.name), "?");
+        mx_str_t *global = mx_str_new();
+        if (ls->upvals != NULL && mx_trace_global_name(ls->vm, mx_obj_of_data(ls->upvals), global)) {
+            snprintf(out.name, sizeof(out.name), "%s", global->buf);
+        } else {
+            snprintf(out.name, sizeof(out.name), "?");
+        }
+        mx_str_free(global);
     }
     return out;
 }
 
+int32_t mx_std_extra_args(mx_std_state_t *ls) {
+    const mx_resume_t *site = mx_std_site(ls);
+    if (site == NULL || site->is_meta || site->site_at < site->site->code_len || site->site->branch_op != MX_IR_BRANCH_OPCODE_CALL) {
+        return 0;
+    } else {
+        mx_ir_term_t br = mx_ir_block_branch(site->site);
+        mx_ir_branch_args_t args;
+        mx_ir_branch_args(&br, &args);
+        int32_t given = (int32_t)args.n - 1;
+        if (args.args[args.n - 1].type == MX_IR_ARG_TYPE_SPREAD || given > ls->nargs) {
+            return 0;
+        } else {
+            return ls->nargs - given;
+        }
+    }
+}
+
 int32_t mx_std_argerror(mx_std_state_t *ls, mx_std_slot_t arg, const char *msg) {
+    if (ls->th->frame == MX_THREAD_NONE) {
+        return mx_std_error(ls, "bad argument #%d (%s)", (int32_t)arg, msg);
+    }
     mx_std_qualname_t qual = mx_std_qualname(ls);
+    int32_t extra = mx_std_extra_args(ls);
     int32_t shown;
     if (qual.is_method) {
-        shown = (int32_t)arg - 1;
+        shown = (int32_t)arg - extra - 1;
     } else {
-        shown = (int32_t)arg;
+        shown = (int32_t)arg - extra;
     }
-    if (qual.is_method && shown == 0) {
+    if (arg <= extra) {
+        return mx_std_error(ls, "bad extra argument #%d to '%s' (%s)", (int32_t)arg, qual.name, msg);
+    } else if (qual.is_method && shown == 0) {
         return mx_std_error(ls, "calling '%s' on bad self (%s)", qual.name, msg);
     } else {
         return mx_std_error(ls, "bad argument #%d to '%s' (%s)", shown, qual.name, msg);
@@ -103,18 +151,11 @@ int32_t mx_std_typeerror(mx_std_state_t *ls, mx_std_slot_t arg, const char *expe
     } else {
         got = mx_std_typename(ls, mx_std_type(ls, arg));
     }
-    mx_std_qualname_t qual = mx_std_qualname(ls);
-    int32_t shown;
-    if (qual.is_method) {
-        shown = (int32_t)arg - 1;
-    } else {
-        shown = (int32_t)arg;
-    }
-    if (qual.is_method && shown == 0) {
-        return mx_std_error(ls, "calling '%s' on bad self (%s expected, got %s)", qual.name, expected, got);
-    } else {
-        return mx_std_error(ls, "bad argument #%d to '%s' (%s expected, got %s)", shown, qual.name, expected, got);
-    }
+    mx_str_t *msg = mx_str_new();
+    mx_str_format(msg, "%s expected, got %s", expected, got);
+    mx_std_argerror(ls, arg, msg->buf);
+    mx_str_free(msg);
+    return 0;
 }
 
 int64_t mx_std_checkinteger(mx_std_state_t *ls, mx_std_slot_t arg) {
@@ -364,7 +405,7 @@ char *mx_std_buf_prep(mx_std_buf_t *buf, size_t need) {
         if (is_large) {
             mx_std_error(buf->ls, "resulting string too large");
         } else {
-            mx_std_error_noloc(buf->ls, "not enough memory");
+            mx_std_error_memory(buf->ls);
         }
         return NULL;
     } else {

@@ -3,6 +3,7 @@
 #include "../rt/lua.h"
 #include "../rt/prim.h"
 #include "../../ir/scratch.h"
+#include "../../run/thread.h"
 #include "../../value/obj.h"
 
 mx_error_t *mx_parse_semerror(mx_parse_t *d, const char *fmt, ...) {
@@ -24,10 +25,26 @@ mx_error_t *mx_parse_limit(mx_parse_t *d, uint32_t limit, const char *what) {
 
 mx_error_t *mx_parse_depth_enter(mx_parse_t *d) {
     d->depth += 1;
-    if (d->depth > 1000) {
-        return mx_lex_error_near(&d->lex, "chunk has too many syntax levels");
+    if (d->depth >= MX_PARSE_DEPTH_MAX) {
+        return mx_obj_get_error(mx_error_value(d->vm, mx_obj_new_string(d->vm, "C stack overflow")));
     } else {
         return NULL;
+    }
+}
+
+mx_error_t *mx_parse_regs_check(mx_parse_t *d, uint32_t nregs) {
+    if (nregs > MX_PARSE_REGS_MAX) {
+        return mx_parse_limit(d, MX_PARSE_REGS_MAX, "registers");
+    } else {
+        return NULL;
+    }
+}
+
+uint32_t mx_parse_regs_used(const mx_parse_t *d) {
+    if (d->fn->prev == NULL) {
+        return d->fn->free_reg - 2;
+    } else {
+        return d->fn->free_reg - 1;
     }
 }
 
@@ -65,8 +82,11 @@ uint32_t mx_parse_line(mx_parse_t *d, uint32_t at) {
 }
 
 void mx_parse_fn_open(mx_parse_t *d, mx_parse_fn_t *fn, uint32_t line, uint32_t start) {
+    d->nfns += 1;
     *fn = (mx_parse_fn_t) {
+        .id = d->nfns,
         .prev = d->fn,
+        .mark = mx_arena_mark(&d->vm->arenas.scratch),
         .first_var = d->vars.len,
         .first_label = d->labels.len,
         .first_block = d->blocks.len,
@@ -74,6 +94,8 @@ void mx_parse_fn_open(mx_parse_t *d, mx_parse_fn_t *fn, uint32_t line, uint32_t 
         .nregs = 1,
         .reg_floor = 1,
         .pack_reg = UINT32_MAX,
+        .self_var = UINT32_MAX,
+        .self_upval = UINT32_MAX,
         .line = line,
         .last_out = UINT32_MAX,
     };
@@ -112,6 +134,7 @@ mx_ir_block_t *mx_parse_fn_close(mx_parse_t *d, uint32_t stop) {
     func->nparams = fn->nparams;
     func->is_vararg = fn->is_vararg;
     func->has_cells = fn->has_cells;
+    func->keeps_varargs = fn->is_vararg && (fn->has_pack_name || !fn->has_pack_index) && !fn->has_pack_escape && !mx_lua_of(vm)->is_ext;
     mx_parse_fn_upvals(d, fn);
     if (fn->locals.len != 0) {
         mx_ir_local_t *locals = mx_ir_alloc(vm, sizeof(mx_ir_local_t) * fn->locals.len);
@@ -120,6 +143,7 @@ mx_ir_block_t *mx_parse_fn_close(mx_parse_t *d, uint32_t stop) {
     }
     func->stop = stop;
     mx_ir_blocks_seal(vm, &d->blocks, fn->first_block);
+    mx_arena_release(&vm->arenas.scratch, fn->mark);
     d->fn = fn->prev;
     return head;
 }
@@ -268,57 +292,15 @@ mx_error_t *mx_parse_gotos_solve(mx_parse_t *d, mx_parse_scope_t *scope) {
     return NULL;
 }
 
-uint32_t mx_parse_bind_home(const mx_parse_binds_t *binds, const char *name) {
-    return (uint32_t)mx_vm_hash_slot((uintptr_t)name, binds->cap);
-}
-
-uint32_t mx_parse_bind_slot(mx_parse_t *d, const char *name) {
-    mx_parse_binds_t *binds = &d->binds;
-    if ((binds->used + 1) * 2 > binds->cap) {
-        uint32_t ocap = binds->cap;
-        const char **okeys = binds->keys;
-        uint32_t *ovals = binds->vals;
-        if (ocap == 0) {
-            binds->cap = 64;
-        } else {
-            binds->cap = ocap * 2;
-        }
-        binds->keys = mx_scratch_take(d->vm, sizeof(const char *) * binds->cap);
-        memset(binds->keys, 0, sizeof(const char *) * binds->cap);
-        binds->vals = mx_scratch_take(d->vm, sizeof(uint32_t) * binds->cap);
-        for (uint32_t i = 0; i < ocap; i++) {
-            if (okeys[i] != NULL) {
-                uint32_t at = mx_parse_bind_home(binds, okeys[i]);
-                while (binds->keys[at] != NULL) {
-                    at = (at + 1) & (binds->cap - 1);
-                }
-                binds->keys[at] = okeys[i];
-                binds->vals[at] = ovals[i];
-            }
-        }
-    }
-    uint32_t at = mx_parse_bind_home(binds, name);
-    while (binds->keys[at] != NULL && binds->keys[at] != name) {
-        at = (at + 1) & (binds->cap - 1);
-    }
-    if (binds->keys[at] == NULL) {
-        binds->keys[at] = name;
-        binds->vals[at] = UINT32_MAX;
-        binds->used += 1;
-    }
-    return at;
-}
-
 void mx_parse_vars_pop(mx_parse_t *d, uint32_t to) {
     mx_parse_fn_t *fn = d->fn;
     while (d->vars.len > to) {
         d->vars.len -= 1;
         mx_parse_var_t *var = &d->vars.ptr[d->vars.len];
-        uint32_t slot = mx_parse_bind_slot(d, var->name);
-        d->binds.vals[slot] = var->shadow;
+        mx_scratch_name_of(var->name)->bound = var->shadow;
         if (var->is_global) {
             d->nglobals -= 1;
-        } else if (var->name != d->pack_name || fn->prev != NULL) {
+        } else if (!var->is_uncounted && (var->name != d->pack_name || fn->prev != NULL)) {
             fn->nlocals -= 1;
         }
         if (var->local != UINT32_MAX) {
@@ -365,12 +347,12 @@ mx_error_t *mx_parse_var_push(mx_parse_t *d, mx_parse_var_t var) {
         d->vars.cap = d->vars.cap * 2 + 32;
         d->vars.ptr = mx_scratch_resize(d->vm, d->vars.ptr, sizeof(mx_parse_var_t) * d->vars.len, sizeof(mx_parse_var_t) * d->vars.cap);
     }
-    uint32_t slot = mx_parse_bind_slot(d, var.name);
-    var.shadow = d->binds.vals[slot];
-    d->binds.vals[slot] = d->vars.len;
+    mx_scratch_name_t *info = mx_scratch_name_of(var.name);
+    var.shadow = info->bound;
+    info->bound = d->vars.len;
     if (var.is_global) {
         d->nglobals += 1;
-    } else if (var.name != d->pack_name || d->fn->prev != NULL) {
+    } else if (!var.is_uncounted && (var.name != d->pack_name || d->fn->prev != NULL)) {
         d->fn->nlocals += 1;
     }
     d->vars.ptr[d->vars.len] = var;
@@ -380,8 +362,8 @@ mx_error_t *mx_parse_var_push(mx_parse_t *d, mx_parse_var_t var) {
 
 mx_error_t *mx_parse_var_new(mx_parse_t *d, const char *name, uint32_t reg, bool is_const, bool is_close, uint32_t start) {
     mx_parse_fn_t *fn = d->fn;
-    if (fn->nlocals >= 200) {
-        return mx_parse_limit(d, 200, "local variables");
+    if (fn->nlocals >= MX_PARSE_LOCALS_MAX) {
+        return mx_parse_limit(d, MX_PARSE_LOCALS_MAX, "local variables");
     }
     if (fn->locals.len == fn->locals.cap) {
         fn->locals.cap = fn->locals.cap * 2 + 8;
@@ -403,6 +385,7 @@ mx_error_t *mx_parse_var_new(mx_parse_t *d, const char *name, uint32_t reg, bool
             .local = local,
             .is_const = is_const,
             .is_close = is_close,
+            .start = start,
         }
     );
 }
@@ -443,7 +426,15 @@ void mx_parse_mark_capture(mx_parse_fn_t *fn, uint32_t index) {
     fn->has_cells = true;
 }
 
-mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char *name, uint32_t index, bool is_local, bool is_const) {
+mx_ir_var_t *mx_parse_captured(mx_parse_t *d, mx_parse_var_t *var) {
+    if (var->captured == NULL) {
+        var->captured = mx_ir_alloc(d->vm, sizeof(mx_ir_var_t));
+        *var->captured = (mx_ir_var_t) { .is_assigned = var->is_assigned };
+    }
+    return var->captured;
+}
+
+mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char *name, mx_ir_var_t *var, uint32_t index, bool is_local, bool is_const) {
     if (fn->upvals.len >= 255) {
         mx_parse_fn_t *saved = d->fn;
         d->fn = fn;
@@ -459,6 +450,7 @@ mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char
     uint32_t at = fn->upvals.len;
     fn->upvals.ptr[at] = (mx_ir_upval_t) {
         .name = name,
+        .var = var,
         .index = index,
         .is_local = is_local,
     };
@@ -470,8 +462,7 @@ mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char
 mx_error_t *mx_parse_resolve(mx_parse_t *d, mx_parse_fn_t *fn, const char *name, bool is_base, int64_t *coll, mx_parse_found_t *out) {
     uint32_t scan_from = d->vars.len;
     if (d->nglobals == 0) {
-        uint32_t slot = mx_parse_bind_slot(d, name);
-        uint32_t bound = d->binds.vals[slot];
+        uint32_t bound = mx_scratch_name_of(name)->bound;
         if (bound != UINT32_MAX && bound >= fn->first_var) {
             scan_from = bound + 1;
         } else {
@@ -497,6 +488,7 @@ mx_error_t *mx_parse_resolve(mx_parse_t *d, mx_parse_fn_t *fn, const char *name,
             } else {
                 if (!is_base) {
                     mx_parse_mark_capture(fn, i - 1);
+                    fn->has_pack_escape = fn->has_pack_escape || var->reg == fn->pack_reg;
                 }
                 *out = (mx_parse_found_t) { .kind = MX_PARSE_FOUND_LOCAL, .index = i - 1, .is_const = var->is_const };
             }
@@ -518,11 +510,15 @@ mx_error_t *mx_parse_resolve(mx_parse_t *d, mx_parse_fn_t *fn, const char *name,
     if (error != NULL) {
         return error;
     } else if (up.kind == MX_PARSE_FOUND_LOCAL) {
-        mx_parse_upval_t got = mx_parse_upval_new(d, fn, name, d->vars.ptr[up.index].reg, true, up.is_const);
+        mx_parse_var_t *var = &d->vars.ptr[up.index];
+        mx_parse_upval_t got = mx_parse_upval_new(d, fn, name, mx_parse_captured(d, var), var->reg, true, up.is_const);
+        if (up.index == fn->self_var) {
+            fn->self_upval = got.index;
+        }
         *out = (mx_parse_found_t) { .kind = MX_PARSE_FOUND_UPVAL, .index = got.index, .is_const = up.is_const };
         return got.error;
     } else if (up.kind == MX_PARSE_FOUND_UPVAL) {
-        mx_parse_upval_t got = mx_parse_upval_new(d, fn, name, up.index, false, up.is_const);
+        mx_parse_upval_t got = mx_parse_upval_new(d, fn, name, fn->prev->upvals.ptr[up.index].var, up.index, false, up.is_const);
         *out = (mx_parse_found_t) { .kind = MX_PARSE_FOUND_UPVAL, .index = got.index, .is_const = up.is_const };
         return got.error;
     } else {
@@ -565,14 +561,8 @@ mx_error_t *mx_parse_env_exp(mx_parse_t *d, const char *name, uint32_t start, mx
     } else if (found.kind == MX_PARSE_FOUND_GLOBAL) {
         return mx_parse_semerror(d, "_ENV is global when accessing variable '%s'", name);
     }
-    mx_parse_exp_t env;
-    mx_parse_var_exp(d, d->env_name, start, found, &env);
-    mx_gen_to_arg(d, &env);
-    *e = mx_gen_exp(MX_PARSE_EXP_INDEX, start);
-    e->arg = env.arg;
-    e->key = mx_gen_lit(mx_obj_intern(d->vm, name));
-    e->base = env.name;
-    e->name = mx_gen_varname(d, name, MX_VARHINT_GLOBAL);
+    mx_parse_var_exp(d, d->env_name, start, found, e);
+    mx_parse_indexed(d, e, mx_gen_name_lit(d, name), name, mx_gen_varname(d, name, MX_VARHINT_GLOBAL), start);
     return NULL;
 }
 
@@ -582,6 +572,13 @@ mx_error_t *mx_parse_name_exp(mx_parse_t *d, const char *name, uint32_t start, m
     mx_error_t *error = mx_parse_resolve(d, d->fn, name, true, &coll, &found);
     if (error != NULL) {
         return error;
+    } else if (found.kind == MX_PARSE_FOUND_UPVAL && found.index == d->fn->self_upval && !d->vars.ptr[d->fn->self_var].is_assigned) {
+        d->vars.ptr[d->fn->self_var].is_self_used = true;
+        *e = mx_gen_exp_arg(mx_gen_reg_arg(0), start);
+        e->name = mx_gen_varname(d, name, MX_VARHINT_UPVALUE);
+        e->is_var = true;
+        e->is_self = true;
+        return NULL;
     } else if (found.kind != MX_PARSE_FOUND_GLOBAL) {
         return mx_parse_var_exp(d, name, start, found, e);
     } else if (found.index == UINT32_MAX && coll == -2) {
@@ -598,12 +595,73 @@ mx_error_t *mx_parse_name_exp(mx_parse_t *d, const char *name, uint32_t start, m
     return error;
 }
 
+mx_parse_var_t *mx_parse_target_var(mx_parse_t *d, const mx_parse_exp_t *e) {
+    const mx_parse_fn_t *fn = d->fn;
+    uint32_t to = d->vars.len;
+    uint32_t reg;
+    if (e->is_self) {
+        return &d->vars.ptr[fn->self_var];
+    } else if (e->kind == MX_PARSE_EXP_LOCAL) {
+        reg = (uint32_t)e->arg.reg;
+    } else if (e->kind == MX_PARSE_EXP_UPVAL) {
+        uint32_t index = e->index;
+        while (!fn->upvals.ptr[index].is_local && fn->prev != NULL) {
+            index = fn->upvals.ptr[index].index;
+            fn = fn->prev;
+        }
+        if (fn->prev == NULL) {
+            return NULL;
+        }
+        reg = fn->upvals.ptr[index].index;
+        to = fn->first_var;
+        fn = fn->prev;
+    } else {
+        return NULL;
+    }
+    for (uint32_t i = to; i > fn->first_var; i--) {
+        if (d->vars.ptr[i - 1].reg == reg) {
+            return &d->vars.ptr[i - 1];
+        }
+    }
+    return NULL;
+}
+
+void mx_parse_note_assigned(mx_parse_t *d, const mx_parse_exp_t *e) {
+    mx_parse_var_t *var = mx_parse_target_var(d, e);
+    if (var != NULL && var->is_self_used && !var->is_assigned) {
+        mx_parse_starts_t *starts = &d->assigned;
+        if (starts->len == starts->cap) {
+            starts->cap = starts->cap * 2 + 8;
+            starts->ptr = mx_scratch_resize(d->vm, starts->ptr, sizeof(uint32_t) * starts->len, sizeof(uint32_t) * starts->cap);
+        }
+        starts->ptr[starts->len] = var->start;
+        starts->len += 1;
+        d->has_self_set = true;
+    }
+    if (var != NULL) {
+        var->is_assigned = true;
+    }
+    if (var != NULL && var->captured != NULL) {
+        var->captured->is_assigned = true;
+    }
+}
+
+uint32_t mx_parse_self_var(const mx_parse_t *d, uint32_t start) {
+    for (uint32_t i = 0; i < d->assigned.len; i++) {
+        if (d->assigned.ptr[i] == start) {
+            return UINT32_MAX;
+        }
+    }
+    return d->vars.len - 1;
+}
+
 mx_error_t *mx_parse_check_readonly(mx_parse_t *d, const mx_parse_exp_t *e) {
     if (e->is_const && e->name.name != NULL) {
         return mx_parse_semerror(d, "attempt to assign to const variable '%s'", e->name.name);
     } else if (e->is_const) {
         return mx_parse_semerror(d, "attempt to assign to const variable '%s'", "?");
     } else {
+        mx_parse_note_assigned(d, e);
         return NULL;
     }
 }
@@ -627,6 +685,8 @@ mx_varname_t mx_parse_operand_name(mx_parse_t *d, const mx_parse_exp_t *e) {
 
 mx_error_t *mx_parse_funcargs(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t self, uint32_t call_at) {
     mx_varname_t callee = e->name;
+    uint32_t callee_at = mx_gen_here(d);
+    bool is_silent = mx_gen_is_silent(d, e);
     mx_gen_to_arg(d, e);
     mx_ir_arg_t fn_arg = e->arg;
     mx_ir_arg_t fixed[256];
@@ -641,14 +701,18 @@ mx_error_t *mx_parse_funcargs(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t self
         case MX_LEX_TYPE_LPAREN: {
             uint32_t open_at = d->lex.tok.start;
             error = mx_lex_next(&d->lex);
+            if (is_silent && error == NULL && mx_gen_is_split(d, callee_at, d->lex.tok.start)) {
+                mx_gen_line(d, callee_at);
+            }
             if (error == NULL && d->lex.tok.type != MX_LEX_TYPE_RPAREN) {
                 error = mx_parse_expr(d, &last);
                 while (error == NULL && d->lex.tok.type == MX_LEX_TYPE_COMMA) {
                     error = mx_lex_next(&d->lex);
                     if (error == NULL) {
-                        if (nfixed >= 250) {
-                            return mx_lex_error_near(&d->lex, "function or expression needs too many registers");
-                        }
+                        error = mx_parse_regs_check(d, d->fn->nlocals + nfixed + 2);
+                    }
+                    if (error == NULL) {
+                        mx_gen_line_load(d, &last);
                         mx_gen_to_arg(d, &last);
                         fixed[nfixed] = last.arg;
                         nfixed += 1;
@@ -667,6 +731,7 @@ mx_error_t *mx_parse_funcargs(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t self
         }
         case MX_LEX_TYPE_STRING: {
             last = mx_gen_exp_arg(mx_gen_lit(mx_lex_tok_value(&d->lex.tok)), d->lex.tok.start);
+            d->fn->nconsts += 1;
             error = mx_lex_next(&d->lex);
             break;
         }
@@ -675,12 +740,18 @@ mx_error_t *mx_parse_funcargs(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t self
             break;
         }
     }
+    if (error == NULL && last.kind != MX_PARSE_EXP_VOID) {
+        error = mx_parse_regs_check(d, d->fn->nlocals + nfixed + 2);
+    }
     if (error != NULL) {
         return error;
     }
     if (mx_gen_is_multi(&last)) {
         mx_gen_to_spread(d, &last);
     } else if (last.kind != MX_PARSE_EXP_VOID) {
+        if (mx_gen_is_split(d, call_at, mx_gen_here(d)) && mx_gen_is_silent(d, &last)) {
+            mx_gen_line(d, mx_gen_here(d));
+        }
         mx_gen_to_arg(d, &last);
     }
     uint32_t nargs;
@@ -753,15 +824,38 @@ mx_error_t *mx_parse_index_key(mx_parse_t *d, mx_parse_exp_t *key) {
     return error;
 }
 
-void mx_parse_indexed(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t key, mx_varname_t name, uint32_t at) {
+void mx_parse_index_base(mx_parse_t *d, mx_parse_exp_t *e) {
+    if (e->kind == MX_PARSE_EXP_LOCAL && e->arg.reg == d->fn->pack_reg) {
+        e->kind = MX_PARSE_EXP_VALUE;
+    } else if (e->kind != MX_PARSE_EXP_UPVAL) {
+        mx_gen_to_arg(d, e);
+    }
+}
+
+void mx_parse_indexed(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t key, const char *key_name, mx_varname_t name, uint32_t at) {
     mx_varname_t base = mx_parse_operand_name(d, e);
-    mx_gen_to_arg(d, e);
+    bool is_up = e->kind == MX_PARSE_EXP_UPVAL && key_name != NULL && mx_gen_is_short_key(key_name);
+    if (!is_up) {
+        mx_gen_to_arg(d, e);
+    }
     mx_ir_arg_t table = e->arg;
+    uint32_t index = e->index;
     *e = mx_gen_exp(MX_PARSE_EXP_INDEX, at);
     e->arg = table;
+    e->index = index;
+    e->is_up = is_up;
     e->key = key;
     e->base = base;
     e->name = name;
+}
+
+mx_varname_t mx_parse_key_name(mx_parse_t *d, const mx_parse_exp_t *key) {
+    bool is_index = key->arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_int(key->arg.lit) && (uint64_t)mx_obj_get_int(key->arg.lit) <= MX_PARSE_INDEX_MAX;
+    if (is_index) {
+        return mx_gen_varname(d, d->index_name, MX_VARHINT_FIELD);
+    } else {
+        return mx_gen_varname(d, d->unknown_name, MX_VARHINT_FIELD);
+    }
 }
 
 mx_error_t *mx_parse_suffixed(mx_parse_t *d, mx_parse_exp_t *e) {
@@ -769,28 +863,28 @@ mx_error_t *mx_parse_suffixed(mx_parse_t *d, mx_parse_exp_t *e) {
     while (error == NULL) {
         switch (d->lex.tok.type) {
             case MX_LEX_TYPE_DOT: {
+                mx_parse_index_base(d, e);
                 error = mx_lex_next(&d->lex);
                 if (error == NULL) {
                     uint32_t at = d->lex.tok.start;
                     mx_lex_name_t field = mx_parse_field_name(d);
                     error = field.error;
                     if (error == NULL) {
-                        mx_parse_indexed(d, e, mx_gen_lit(mx_obj_intern(d->vm, field.name)), mx_gen_varname(d, field.name, MX_VARHINT_FIELD), at);
+                        mx_parse_indexed(d, e, mx_gen_name_lit(d, field.name), field.name, mx_gen_varname(d, field.name, MX_VARHINT_FIELD), at);
                     }
                 }
                 break;
             }
             case MX_LEX_TYPE_LBRACKET: {
-                mx_gen_to_arg(d, e);
+                mx_parse_index_base(d, e);
                 mx_parse_exp_t key = mx_gen_exp(MX_PARSE_EXP_VOID, d->lex.tok.start);
                 error = mx_parse_index_key(d, &key);
-                if (error == NULL) {
-                    mx_varname_t name = (mx_varname_t) {};
-                    if (key.arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_string(key.arg.lit)) {
-                        name = mx_parse_operand_name(d, &key);
-                        name.kind = MX_VARHINT_FIELD;
-                    }
-                    mx_parse_indexed(d, e, key.arg, name, mx_gen_here(d));
+                if (error == NULL && key.arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_string(key.arg.lit)) {
+                    const mx_str_t *text = mx_obj_get_string(key.arg.lit);
+                    const char *key_name = mx_scratch_intern_range(d->vm, text->buf, text->len);
+                    mx_parse_indexed(d, e, mx_gen_name_lit(d, key_name), key_name, mx_gen_varname(d, key_name, MX_VARHINT_FIELD), mx_gen_here(d));
+                } else if (error == NULL) {
+                    mx_parse_indexed(d, e, key.arg, NULL, mx_parse_key_name(d, &key), mx_gen_here(d));
                 }
                 break;
             }
@@ -807,17 +901,21 @@ mx_error_t *mx_parse_suffixed(mx_parse_t *d, mx_parse_exp_t *e) {
                     mx_gen_to_any(d, e);
                     mx_ir_arg_t self = e->arg;
                     mx_ir_arg_t func = mx_gen_reg_arg(mx_gen_reg(d));
-                    mx_gen_table_get_into(d, self, mx_gen_lit(mx_obj_intern(d->vm, method.name)), mx_gen_range(d, at, base, (mx_varname_t) {}), (uint32_t)func.reg);
+                    mx_gen_table_get_into(d, self, mx_gen_name_lit(d, method.name), mx_gen_range(d, at, base, (mx_varname_t) {}), (uint32_t)func.reg);
                     *e = mx_gen_exp_arg(func, at);
-                    e->name = mx_gen_varname(d, method.name, MX_VARHINT_METHOD);
-                    error = mx_parse_funcargs(d, e, self, d->lex.tok.start);
+                    if (mx_gen_is_short_key(method.name)) {
+                        e->name = mx_gen_varname(d, method.name, MX_VARHINT_METHOD);
+                    } else {
+                        e->name = mx_gen_varname(d, method.name, MX_VARHINT_FIELD);
+                    }
+                    error = mx_parse_funcargs(d, e, self, d->lex.tok.stop - 1);
                 }
                 break;
             }
             case MX_LEX_TYPE_LPAREN:
             case MX_LEX_TYPE_STRING:
             case MX_LEX_TYPE_LBRACE: {
-                error = mx_parse_funcargs(d, e, mx_gen_none(), d->lex.tok.start);
+                error = mx_parse_funcargs(d, e, mx_gen_none(), d->lex.tok.stop - 1);
                 break;
             }
             default: {
@@ -834,6 +932,9 @@ mx_error_t *mx_parse_simple(mx_parse_t *d, mx_parse_exp_t *e) {
         case MX_LEX_TYPE_NUMBER:
         case MX_LEX_TYPE_STRING: {
             *e = mx_gen_exp_arg(mx_gen_lit(mx_lex_tok_value(&d->lex.tok)), start);
+            if (!mx_obj_is_int(e->arg.lit)) {
+                d->fn->nconsts += 1;
+            }
             return mx_lex_next(&d->lex);
         }
         case MX_LEX_TYPE_NIL: {
@@ -861,7 +962,7 @@ mx_error_t *mx_parse_simple(mx_parse_t *d, mx_parse_exp_t *e) {
         case MX_LEX_TYPE_FUNCTION: {
             mx_error_t *error = mx_lex_next(&d->lex);
             if (error == NULL) {
-                error = mx_parse_body(d, e, false, mx_parse_line(d, start), start);
+                error = mx_parse_body(d, e, false, UINT32_MAX, mx_parse_line(d, start), start);
             }
             return error;
         }
@@ -994,14 +1095,18 @@ void mx_parse_infix(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e) {
         mx_gen_go_if_true(d, e);
     } else if (op == MX_LEX_TYPE_OR) {
         mx_gen_go_if_false(d, e);
+    } else if (op == MX_LEX_TYPE_CONCAT) {
+        mx_gen_line_load(d, e);
+        mx_gen_to_arg(d, e);
     } else if (!mx_gen_is_numeral(e)) {
         mx_gen_to_arg(d, e);
     }
 }
 
-void mx_parse_compare(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e1, mx_parse_exp_t *e2, uint32_t at) {
+void mx_parse_compare(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e1, mx_parse_exp_t *e2) {
     mx_gen_to_arg(d, e1);
     mx_gen_to_arg(d, e2);
+    uint32_t at = mx_gen_here(d);
     mx_gen_free_arg(d, e2->arg);
     mx_gen_free_arg(d, e1->arg);
     mx_ir_branch_opcode_t bop;
@@ -1074,14 +1179,16 @@ void mx_parse_posfix(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e1, mx_par
         mx_gen_discharge(d, e2);
         e2->f = mx_gen_concat(d, e2->f, e1->f);
         *e1 = *e2;
+        e1->is_concat = false;
         e1->name = (mx_varname_t) {};
     } else if (op == MX_LEX_TYPE_OR) {
         mx_gen_discharge(d, e2);
         e2->t = mx_gen_concat(d, e2->t, e1->t);
         *e1 = *e2;
+        e1->is_concat = false;
         e1->name = (mx_varname_t) {};
     } else if (mx_parse_is_cmp(op)) {
-        mx_parse_compare(d, op, e1, e2, at);
+        mx_parse_compare(d, op, e1, e2);
     } else {
         mx_ir_instr_opcode_t iop = mx_parse_arith_op(op);
         mx_parse_fold_t folded;
@@ -1103,8 +1210,15 @@ void mx_parse_posfix(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e1, mx_par
             mx_ir_arg_t *args = mx_gen_args(d, 2);
             args[0] = e1->arg;
             args[1] = e2->arg;
-            mx_gen_instr(d, iop, mx_gen_reg_arg(reg), args, mx_gen_range(d, at, lhs, rhs));
-            *e1 = mx_gen_exp_arg(mx_gen_reg_arg(reg), at);
+            uint32_t op_at;
+            if (iop == MX_IR_INSTR_OPCODE_CONCAT && e2->is_concat) {
+                op_at = e2->start;
+            } else {
+                op_at = at;
+            }
+            mx_gen_instr(d, iop, mx_gen_reg_arg(reg), args, mx_gen_range(d, op_at, lhs, rhs));
+            *e1 = mx_gen_exp_arg(mx_gen_reg_arg(reg), op_at);
+            e1->is_concat = iop == MX_IR_INSTR_OPCODE_CONCAT;
         }
     }
 }
@@ -1132,6 +1246,9 @@ mx_error_t *mx_parse_prefix(mx_parse_t *d, mx_lex_type_t op, mx_parse_exp_t *e, 
     if (folded.is_folded) {
         *e = mx_gen_exp_arg(mx_gen_lit(folded.value), at);
     } else {
+        if (mx_gen_is_lit(e) && mx_gen_is_split(d, at, mx_gen_here(d))) {
+            mx_gen_line(d, mx_gen_here(d));
+        }
         mx_gen_to_arg(d, e);
         mx_varname_t name = mx_parse_operand_name(d, e);
         mx_gen_free_arg(d, e->arg);
@@ -1186,6 +1303,9 @@ mx_error_t *mx_parse_subexpr(mx_parse_t *d, mx_parse_exp_t *e, mx_parse_prio_t l
     if (error == NULL) {
         error = mx_parse_binops(d, e, limit);
     }
+    if (error == NULL) {
+        error = mx_parse_regs_check(d, mx_parse_regs_used(d));
+    }
     mx_parse_depth_exit(d);
     return error;
 }
@@ -1202,7 +1322,7 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
     mx_ir_arg_t *args = mx_gen_args(d, 1);
     args[0] = mx_gen_int(0);
     mx_ir_block_t *new_block = mx_gen_cur(d);
-    uint32_t new_at = mx_gen_instr(d, MX_IR_INSTR_OPCODE_TABLE_NEW, mx_gen_reg_arg(treg), args, mx_gen_range(d, open_at, (mx_varname_t) {}, (mx_varname_t) {}));
+    uint32_t new_at = mx_gen_instr(d, MX_IR_INSTR_OPCODE_TABLE_NEW, mx_gen_reg_arg(treg), args, mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}));
     mx_ir_arg_t table = mx_gen_reg_arg(treg);
     mx_error_t *error = mx_lex_next(&d->lex);
     uint32_t npos = 0;
@@ -1219,7 +1339,7 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
             d->fn->free_reg = treg + 1;
         }
         if (d->lex.tok.type == MX_LEX_TYPE_NAME && mx_lex_peek(&d->lex) == MX_LEX_TYPE_ASSIGN) {
-            target.key = mx_gen_lit(mx_obj_intern(d->vm, d->lex.tok.name));
+            target.key = mx_gen_name_lit(d, d->lex.tok.name);
             error = mx_lex_next(&d->lex);
             if (error == NULL) {
                 error = mx_lex_next(&d->lex);
@@ -1262,17 +1382,30 @@ mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e) {
             }
         }
     }
+    uint32_t last_at = mx_gen_here(d);
     if (error == NULL) {
         error = mx_parse_check_match(d, MX_LEX_TYPE_RBRACE, MX_LEX_TYPE_LBRACE, open_at);
     }
     if (error != NULL) {
         d->fn->reg_floor = floor;
         return error;
+    } else if (npos > 0 && pending.kind == MX_PARSE_EXP_VOID && mx_gen_is_split(d, last_at, mx_gen_here(d))) {
+        mx_gen_line(d, mx_gen_here(d));
+    }
+    if (pending.kind == MX_PARSE_EXP_VARARG && npos == 1 && nhash == 0) {
+        new_block->code_len = new_at;
+        d->fn->last_block = NULL;
+        d->fn->reg_floor = floor;
+        d->fn->free_reg = treg;
+        mx_gen_to_spread(d, &pending);
+        mx_ir_arg_t largs[1] = {pending.arg};
+        *e = mx_gen_exp_arg(mx_gen_call_prim(d, mx_prim_list, largs, 1, mx_gen_here(d)), open_at);
+        return NULL;
     }
     if (mx_gen_is_multi(&pending)) {
         mx_gen_to_spread(d, &pending);
         mx_ir_arg_t pargs[3] = {table, mx_gen_int((int64_t)npos), pending.arg};
-        mx_gen_call_prim(d, mx_prim_table_append, pargs, 3, open_at);
+        mx_gen_call_prim(d, mx_prim_table_append, pargs, 3, mx_gen_here(d));
     } else if (pending.kind != MX_PARSE_EXP_VOID) {
         target.key = mx_gen_int((int64_t)npos);
         mx_gen_store(d, &target, &pending);
@@ -1313,9 +1446,10 @@ void mx_parse_return(mx_parse_t *d, mx_ir_arg_t *args) {
     );
 }
 
-mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint32_t line, uint32_t start) {
+mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint32_t self_var, uint32_t line, uint32_t start) {
     mx_parse_fn_t fn;
     mx_parse_fn_open(d, &fn, line, start);
+    fn.self_var = self_var;
     mx_parse_stopped_t body = mx_parse_func_body(d, &fn, is_method, start);
     if (body.error != NULL) {
         mx_parse_fn_abandon(d);
@@ -1325,7 +1459,7 @@ mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint
     uint32_t reg = mx_gen_reg(d);
     mx_ir_arg_t *args = mx_gen_args(d, 1);
     args[0] = mx_gen_lit(mx_obj_of_block(head));
-    mx_gen_instr(d, MX_IR_INSTR_OPCODE_CLOSURE, mx_gen_reg_arg(reg), args, mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}));
+    mx_gen_instr(d, MX_IR_INSTR_OPCODE_CLOSURE, mx_gen_reg_arg(reg), args, mx_gen_range(d, body.stop - 1, (mx_varname_t) {}, (mx_varname_t) {}));
     *e = mx_gen_exp_arg(mx_gen_reg_arg(reg), start);
     return NULL;
 }
@@ -1366,19 +1500,21 @@ mx_parse_stopped_t mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_
         }
         is_more = is_more && error == NULL;
     }
-    if (error == NULL) {
-        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_RPAREN);
-    }
     if (error == NULL && fn->is_vararg) {
         fn->pack_reg = mx_gen_reg(d);
         mx_gen_instr(d, MX_IR_INSTR_OPCODE_VARARGS, mx_gen_reg_arg(fn->pack_reg), NULL, mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}));
         if (pack_name == NULL) {
             pack_name = d->pack_name;
+        } else {
+            fn->has_pack_name = true;
         }
         error = mx_parse_var_new(d, pack_name, fn->pack_reg, true, false, start);
         if (error == NULL) {
             fn->locals.ptr[fn->locals.len - 1].is_pack = true;
         }
+    }
+    if (error == NULL) {
+        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_RPAREN);
     }
     for (uint32_t i = 0; i < fn->locals.len && i < fn->nparams; i++) {
         fn->locals.ptr[i].is_param = true;
@@ -1455,23 +1591,28 @@ mx_error_t *mx_parse_retstat(mx_parse_t *d) {
         mx_parse_exp_t e;
         error = mx_parse_expr(d, &e);
         while (error == NULL && d->lex.tok.type == MX_LEX_TYPE_COMMA) {
-            if (nvals >= 250) {
-                return mx_parse_limit(d, 250, "returns");
-            }
             error = mx_lex_next(&d->lex);
             if (error == NULL) {
-                if (is_close) {
-                    mx_gen_to_next(d, &e);
-                } else {
-                    mx_gen_to_arg(d, &e);
+                error = mx_parse_regs_check(d, d->fn->nlocals + nvals + 1);
+            }
+            if (error == NULL) {
+                if (nvals < MX_PARSE_RETURN_MAX) {
+                    if (is_close) {
+                        mx_gen_to_next(d, &e);
+                    } else {
+                        mx_gen_line_load(d, &e);
+                        mx_gen_to_arg(d, &e);
+                    }
+                    vals[nvals] = e.arg;
                 }
-                vals[nvals] = e.arg;
                 nvals += 1;
                 error = mx_parse_expr(d, &e);
             }
         }
         if (error != NULL) {
             return error;
+        } else if (nvals >= MX_PARSE_RETURN_MAX) {
+            return mx_parse_limit(d, MX_PARSE_RETURN_MAX + 1, "returns");
         }
         if (e.kind == MX_PARSE_EXP_CALL && nvals == 0 && !is_close) {
             mx_gen_branch(
@@ -1536,9 +1677,24 @@ void mx_parse_check_conflict(mx_parse_t *d, mx_parse_exp_t *targets, uint32_t nt
     }
 }
 
+void mx_parse_check_up_conflict(mx_parse_t *d, mx_parse_exp_t *targets, uint32_t ntargets, const mx_parse_exp_t *v) {
+    mx_ir_arg_t held = mx_gen_none();
+    for (uint32_t i = 0; i < ntargets; i++) {
+        mx_parse_exp_t *t = &targets[i];
+        if (t->kind == MX_PARSE_EXP_INDEX && t->is_up && t->index == v->index) {
+            if (held.type == MX_IR_ARG_TYPE_NONE) {
+                held = mx_gen_upval_get(d, v->index);
+            }
+            t->arg = held;
+            t->is_up = false;
+        }
+    }
+}
+
 mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
-    mx_parse_exp_t targets[200];
+    mx_parse_exp_t targets[MX_PARSE_DEPTH_MAX];
     uint32_t ntargets = 1;
+    uint32_t depth = d->depth;
     targets[0] = *first;
     if (!mx_parse_is_var(first)) {
         return mx_lex_error_near(&d->lex, "syntax error");
@@ -1556,12 +1712,14 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
         if (error == NULL) {
             error = mx_parse_check_readonly(d, &v);
         }
-        if (error == NULL && ntargets >= 200) {
-            error = mx_parse_limit(d, 200, "variables in assignment");
+        if (error == NULL) {
+            error = mx_parse_depth_enter(d);
         }
         if (error == NULL) {
             if (v.kind == MX_PARSE_EXP_LOCAL) {
                 mx_parse_check_conflict(d, targets, ntargets, &v);
+            } else if (v.kind == MX_PARSE_EXP_UPVAL) {
+                mx_parse_check_up_conflict(d, targets, ntargets, &v);
             }
             targets[ntargets] = v;
             ntargets += 1;
@@ -1577,6 +1735,7 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
     mx_parse_exp_t e;
     mx_parse_counted_t list = mx_parse_explist(d, &e);
     uint32_t nexps = list.count;
+    d->depth = depth;
     if (list.error != NULL) {
         return list.error;
     } else if (nexps == 1 && ntargets == 1) {
@@ -1584,6 +1743,10 @@ mx_error_t *mx_parse_restassign(mx_parse_t *d, mx_parse_exp_t *first) {
         return NULL;
     }
     mx_parse_adjust(d, base, ntargets, nexps, &e);
+    error = mx_parse_regs_check(d, mx_parse_regs_used(d));
+    if (error != NULL) {
+        return error;
+    }
     for (uint32_t i = ntargets; i > 0; i--) {
         mx_parse_exp_t value = mx_gen_exp_arg(mx_gen_reg_arg(base + i - 1), e.start);
         mx_gen_store(d, &targets[i - 1], &value);
@@ -1662,7 +1825,7 @@ mx_error_t *mx_parse_localfunc(mx_parse_t *d, uint32_t start) {
     error = mx_parse_var_new(d, name, reg, false, false, start);
     mx_parse_exp_t b;
     if (error == NULL) {
-        error = mx_parse_body(d, &b, false, mx_parse_line(d, start), start);
+        error = mx_parse_body(d, &b, false, mx_parse_self_var(d, start), mx_parse_line(d, start), start);
     }
     if (error == NULL) {
         mx_gen_to_reg(d, &b, reg);
@@ -1672,30 +1835,33 @@ mx_error_t *mx_parse_localfunc(mx_parse_t *d, uint32_t start) {
 }
 
 mx_error_t *mx_parse_localstat(mx_parse_t *d) {
-    const char *names[200];
-    bool consts[200];
-    bool closes[200];
+    const char *names[MX_PARSE_REGS_MAX + 1];
+    bool consts[MX_PARSE_REGS_MAX + 1];
+    bool closes[MX_PARSE_REGS_MAX + 1];
     uint32_t nvars = 0;
     uint32_t nclose = 0;
     mx_parse_attr_t def = mx_parse_attrib(d, false, false);
     mx_error_t *error = def.error;
     bool is_more = error == NULL;
     while (is_more) {
-        if (nvars >= 200) {
-            return mx_parse_limit(d, 200, "local variables");
+        uint32_t at;
+        if (nvars < MX_PARSE_REGS_MAX) {
+            at = nvars;
+        } else {
+            at = MX_PARSE_REGS_MAX;
         }
         mx_lex_name_t got = mx_parse_field_name(d);
         error = got.error;
-        names[nvars] = got.name;
-        consts[nvars] = def.is_const;
-        closes[nvars] = def.is_close;
+        names[at] = got.name;
+        consts[at] = def.is_const;
+        closes[at] = def.is_close;
         if (error == NULL) {
-            mx_parse_attr_t attr = mx_parse_attrib(d, consts[nvars], closes[nvars]);
+            mx_parse_attr_t attr = mx_parse_attrib(d, consts[at], closes[at]);
             error = attr.error;
-            consts[nvars] = attr.is_const;
-            closes[nvars] = attr.is_close;
+            consts[at] = attr.is_const;
+            closes[at] = attr.is_close;
         }
-        if (error == NULL && closes[nvars]) {
+        if (error == NULL && closes[at]) {
             nclose += 1;
             if (nclose > 1) {
                 error = mx_parse_semerror(d, "multiple to-be-closed variables in local list");
@@ -1725,6 +1891,10 @@ mx_error_t *mx_parse_localstat(mx_parse_t *d) {
     if (error != NULL) {
         return error;
     }
+    error = mx_parse_regs_check(d, mx_parse_regs_used(d) - (d->fn->free_reg - base) + nvars);
+    if (error != NULL) {
+        return error;
+    }
     bool is_ctc = nvars == nexps && consts[nvars - 1] && !closes[nvars - 1] && mx_gen_is_lit(&e);
     uint32_t nregs;
     if (is_ctc) {
@@ -1743,7 +1913,7 @@ mx_error_t *mx_parse_localstat(mx_parse_t *d) {
     }
     for (uint32_t i = 0; i < nregs && error == NULL; i++) {
         if (closes[i]) {
-            mx_ir_arg_t args[2] = {mx_gen_reg_arg(base + i), mx_gen_lit(mx_obj_intern(d->vm, names[i]))};
+            mx_ir_arg_t args[2] = {mx_gen_reg_arg(base + i), mx_gen_name_lit(d, names[i])};
             mx_gen_call_prim(d, mx_prim_close_check, args, 2, at);
         }
     }
@@ -1756,13 +1926,14 @@ mx_error_t *mx_parse_test_then(mx_parse_t *d, uint32_t value_reg, uint32_t *esca
     if (error == NULL) {
         error = mx_parse_expr(d, &cond);
     }
+    uint32_t jf = MX_PARSE_NO_HOLE;
     if (error == NULL) {
+        jf = mx_gen_cond(d, &cond);
         error = mx_lex_expect(&d->lex, MX_LEX_TYPE_THEN);
     }
     if (error != NULL) {
         return error;
     }
-    uint32_t jf = mx_gen_cond(d, &cond);
     if (value_reg == UINT32_MAX) {
         error = mx_parse_block(d);
     } else {
@@ -1961,25 +2132,31 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         error = mx_parse_expr(d, &first);
     }
     if (error == NULL) {
+        uint32_t at = mx_gen_here(d);
         mx_gen_to_arg(d, &first);
         error = mx_lex_expect(&d->lex, MX_LEX_TYPE_COMMA);
+        if (error == NULL && mx_gen_is_split(d, at, d->lex.tok.start) && mx_gen_is_silent(d, &first)) {
+            mx_gen_line(d, at);
+        }
     }
     if (error == NULL) {
         error = mx_parse_expr(d, &limit);
     }
     if (error == NULL) {
+        uint32_t at = mx_gen_here(d);
         mx_gen_to_arg(d, &limit);
         mx_lex_check_t comma = mx_lex_check(&d->lex, MX_LEX_TYPE_COMMA);
         error = comma.error;
+        if (error == NULL && mx_gen_is_split(d, at, d->lex.tok.start) && mx_gen_is_silent(d, &limit)) {
+            mx_gen_line(d, at);
+        }
         if (error == NULL && comma.is_match) {
             error = mx_parse_expr(d, &step);
             if (error == NULL) {
+                mx_gen_line_load(d, &step);
                 mx_gen_to_arg(d, &step);
             }
         }
-    }
-    if (error == NULL) {
-        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_DO);
     }
     if (error != NULL) {
         return error;
@@ -1993,12 +2170,16 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         d->fn->nregs = base + 3;
     }
     const char *state = mx_scratch_intern(d->vm, "(for state)");
-    error = mx_parse_var_new(d, state, base, false, false, d->lex.last_stop);
+    uint32_t body_at = d->lex.tok.stop;
+    error = mx_parse_var_new(d, state, base, false, false, body_at);
     if (error == NULL) {
-        error = mx_parse_var_new(d, state, base + 1, false, false, d->lex.last_stop);
+        error = mx_parse_var_new(d, state, base + 1, false, false, body_at);
     }
     if (error == NULL) {
-        error = mx_parse_var_push(d, (mx_parse_var_t) { .name = state, .reg = base + 2, .local = UINT32_MAX });
+        error = mx_parse_var_push(d, (mx_parse_var_t) { .name = state, .reg = base + 2, .local = UINT32_MAX, .is_uncounted = true });
+    }
+    if (error == NULL) {
+        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_DO);
     }
     if (error != NULL) {
         return error;
@@ -2010,7 +2191,7 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         step_arg = step.arg;
     } else {
         mx_ir_arg_t args[1] = {step.arg};
-        mx_gen_move(d, (uint32_t)step_reg.reg, mx_gen_call_prim(d, mx_prim_forprep_step, args, 1, start));
+        mx_gen_move(d, (uint32_t)step_reg.reg, mx_gen_call_prim(d, mx_prim_forprep_step, args, 1, mx_gen_here(d)));
         step_arg = step_reg;
     }
     if (is_step_lit && mx_parse_is_nonzero_lit(&first)) {
@@ -2023,7 +2204,7 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         mx_gen_move(d, (uint32_t)iter.reg, mx_gen_lit(v));
     } else {
         mx_ir_arg_t args[2] = {first.arg, step_arg};
-        mx_gen_move(d, (uint32_t)iter.reg, mx_gen_call_prim(d, mx_prim_forprep_initial, args, 2, start));
+        mx_gen_move(d, (uint32_t)iter.reg, mx_gen_call_prim(d, mx_prim_forprep_initial, args, 2, mx_gen_here(d)));
     }
     bool is_int_loop = is_step_lit && mx_obj_is_int(step.arg.lit) && mx_gen_is_numeral(&first) && mx_obj_is_int(first.arg.lit);
     bool is_unit = is_step_lit && mx_obj_is_int(step.arg.lit) && (mx_obj_get_int(step.arg.lit) == 1 || mx_obj_get_int(step.arg.lit) == -1);
@@ -2033,13 +2214,13 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         mx_gen_move(d, (uint32_t)stop_reg.reg, stop_arg);
     } else {
         mx_ir_arg_t args[3] = {limit.arg, iter, step_arg};
-        mx_gen_move(d, (uint32_t)stop_reg.reg, mx_gen_call_prim(d, mx_prim_forprep_limit, args, 3, start));
+        mx_gen_move(d, (uint32_t)stop_reg.reg, mx_gen_call_prim(d, mx_prim_forprep_limit, args, 3, mx_gen_here(d)));
         stop_arg = stop_reg;
     }
     d->fn->free_reg = base + 3;
     mx_ir_block_t *body = mx_gen_block(d);
     mx_ir_block_t *exit = mx_gen_block(d);
-    mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, start);
+    mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, mx_gen_here(d));
     d->fn->cur = body;
     mx_parse_scope_t scope;
     mx_parse_scope_open(d, &scope, false);
@@ -2063,11 +2244,16 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
         mx_ir_arg_t *aargs = mx_gen_args(d, 2);
         aargs[0] = iter;
         aargs[1] = step_arg;
-        mx_gen_instr(d, MX_IR_INSTR_OPCODE_ADD, iter, aargs, mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}));
+        mx_gen_instr(d, MX_IR_INSTR_OPCODE_ADD, iter, aargs, mx_gen_range(d, MX_IR_POS_NONE, (mx_varname_t) {}, (mx_varname_t) {}));
         if (is_int_loop) {
-            mx_gen_jump(d, body);
+            mx_gen_fall(d, body);
         } else {
-            mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, start);
+            mx_ir_block_t *test = mx_gen_block(d);
+            mx_ir_arg_t *iargs = mx_gen_args(d, 1);
+            iargs[0] = iter;
+            mx_gen_branch(d, (mx_ir_branch_t) { .op = MX_IR_BRANCH_OPCODE_IF_INT, .args = iargs, .targets = {body, test}, .range = mx_gen_range(d, MX_IR_POS_NONE, (mx_varname_t) {}, (mx_varname_t) {}) });
+            d->fn->cur = test;
+            mx_parse_for_test(d, iter, stop_arg, step_arg, body, exit, MX_IR_POS_NONE);
         }
     }
     d->fn->cur = exit;
@@ -2075,25 +2261,25 @@ mx_error_t *mx_parse_fornum(mx_parse_t *d, const char *name, uint32_t start) {
 }
 
 mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
-    const char *names[200];
+    const char *names[MX_PARSE_LOCALS_MAX + 1];
     uint32_t nnames = 1;
     names[0] = first;
     mx_error_t *error = NULL;
     while (error == NULL && d->lex.tok.type == MX_LEX_TYPE_COMMA) {
         error = mx_lex_next(&d->lex);
-        if (error == NULL && nnames >= 200) {
-            error = mx_parse_limit(d, 200, "local variables");
-        }
         if (error == NULL) {
             mx_lex_name_t got = mx_parse_field_name(d);
             error = got.error;
-            names[nnames] = got.name;
-            nnames += 1;
+            if (nnames <= MX_PARSE_LOCALS_MAX) {
+                names[nnames] = got.name;
+                nnames += 1;
+            }
         }
     }
     if (error == NULL) {
         error = mx_lex_expect(&d->lex, MX_LEX_TYPE_IN);
     }
+    uint32_t call_at = d->lex.tok.stop - 1;
     uint32_t base = d->fn->free_reg;
     mx_parse_exp_t e;
     uint32_t nexps = 0;
@@ -2103,14 +2289,13 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
         nexps = list.count;
     }
     if (error == NULL) {
-        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_DO);
+        mx_parse_adjust(d, base, 4, nexps, &e);
     }
     if (error != NULL) {
         return error;
     }
-    mx_parse_adjust(d, base, 4, nexps, &e);
     const char *state = mx_scratch_intern(d->vm, "(for state)");
-    uint32_t at = d->lex.last_stop;
+    uint32_t at = d->lex.tok.stop;
     error = mx_parse_var_new(d, state, base, false, false, at);
     if (error == NULL) {
         error = mx_parse_var_new(d, state, base + 1, false, false, at);
@@ -2119,13 +2304,16 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
         error = mx_parse_var_new(d, state, base + 3, false, true, at);
     }
     if (error == NULL) {
-        error = mx_parse_var_push(d, (mx_parse_var_t) { .name = state, .reg = base + 2, .local = UINT32_MAX });
+        error = mx_parse_var_push(d, (mx_parse_var_t) { .name = state, .reg = base + 2, .local = UINT32_MAX, .is_uncounted = true });
+    }
+    if (error == NULL) {
+        error = mx_lex_expect(&d->lex, MX_LEX_TYPE_DO);
     }
     if (error != NULL) {
         return error;
     }
-    mx_ir_arg_t cargs[2] = {mx_gen_reg_arg(base + 3), mx_gen_lit(mx_obj_intern(d->vm, "(for state)"))};
-    mx_gen_call_prim(d, mx_prim_close_check, cargs, 2, start);
+    mx_ir_arg_t cargs[2] = {mx_gen_reg_arg(base + 3), mx_gen_name_lit(d, state)};
+    mx_gen_call_prim(d, mx_prim_close_check, cargs, 2, mx_gen_here(d));
     d->fn->free_reg = base + 4;
     uint32_t first_reg = base + 4;
     mx_gen_move(d, first_reg, mx_gen_reg_arg(base + 2));
@@ -2135,7 +2323,7 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     mx_parse_call_t *call = mx_scratch_alloc(d->vm, sizeof(mx_parse_call_t));
     *call = (mx_parse_call_t) {
         .args = mx_gen_args(d, 3),
-        .range = mx_gen_range(d, start, mx_gen_varname(d, mx_scratch_intern(d->vm, "for iterator"), MX_VARHINT_FOR_ITERATOR), (mx_varname_t) {}),
+        .range = mx_gen_range(d, call_at, mx_gen_varname(d, mx_scratch_intern(d->vm, "for iterator"), MX_VARHINT_FOR_ITERATOR), (mx_varname_t) {}),
         .nargs = 2,
     };
     call->args[0] = mx_gen_reg_arg(base);
@@ -2157,7 +2345,7 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
     mx_ir_arg_t *eargs = mx_gen_args(d, 2);
     eargs[0] = mx_gen_reg_arg(first_reg);
     eargs[1] = mx_gen_lit(mx_obj_of_nil());
-    mx_gen_branch(d, (mx_ir_branch_t) { .op = MX_IR_BRANCH_OPCODE_IF_EQ, .args = eargs, .targets = {exit, cont}, .range = mx_gen_range(d, start, (mx_varname_t) {}, (mx_varname_t) {}) });
+    mx_gen_branch(d, (mx_ir_branch_t) { .op = MX_IR_BRANCH_OPCODE_IF_EQ, .args = eargs, .targets = {exit, cont}, .range = mx_gen_range(d, MX_IR_POS_NONE, (mx_varname_t) {}, (mx_varname_t) {}) });
     d->fn->cur = cont;
     error = mx_parse_block(d);
     if (error == NULL) {
@@ -2167,7 +2355,8 @@ mx_error_t *mx_parse_forlist(mx_parse_t *d, const char *first, uint32_t start) {
         return error;
     }
     if (d->fn->cur != NULL) {
-        mx_gen_jump(d, top);
+        mx_gen_line(d, call_at);
+        mx_gen_fall(d, top);
     }
     d->fn->cur = exit;
     return NULL;
@@ -2231,7 +2420,7 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
             } else {
                 kind = MX_VARHINT_FIELD;
             }
-            mx_parse_indexed(d, &v, mx_gen_lit(mx_obj_intern(d->vm, field.name)), mx_gen_varname(d, field.name, kind), at);
+            mx_parse_indexed(d, &v, mx_gen_name_lit(d, field.name), field.name, mx_gen_varname(d, field.name, kind), at);
         }
     }
     if (error == NULL) {
@@ -2239,10 +2428,10 @@ mx_error_t *mx_parse_funcstat(mx_parse_t *d, uint32_t start) {
     }
     mx_parse_exp_t b;
     if (error == NULL) {
-        error = mx_parse_body(d, &b, is_method, mx_parse_line(d, start), start);
+        error = mx_parse_body(d, &b, is_method, UINT32_MAX, mx_parse_line(d, start), start);
     }
     if (error == NULL) {
-        mx_gen_store(d, &v, &b);
+        mx_gen_store_at(d, &v, &b, start);
     }
     return error;
 }
@@ -2286,7 +2475,7 @@ void mx_parse_goto_push(mx_parse_t *d, const char *name, uint32_t start) {
     mx_ir_block_t *tramp = mx_gen_block(d);
     if (d->fn->cur != NULL) {
         mx_parse_keep(d, 1, mx_gen_nactive_regs(d));
-        mx_gen_jump(d, tramp);
+        mx_gen_fall(d, tramp);
     }
     if (d->gotos.len == d->gotos.cap) {
         d->gotos.cap = d->gotos.cap * 2 + 16;
@@ -2327,8 +2516,14 @@ mx_error_t *mx_parse_gotostat(mx_parse_t *d, uint32_t start) {
 }
 
 mx_error_t *mx_parse_checkglobal(mx_parse_t *d, mx_parse_exp_t *target, const char *name, uint32_t at) {
-    mx_ir_arg_t value = mx_gen_table_get(d, target->arg, target->key, mx_gen_range(d, at, target->base, (mx_varname_t) {}));
-    mx_ir_arg_t args[2] = {value, mx_gen_lit(mx_obj_intern(d->vm, name))};
+    mx_ir_arg_t table;
+    if (target->is_up) {
+        table = mx_gen_upval_get(d, target->index);
+    } else {
+        table = target->arg;
+    }
+    mx_ir_arg_t value = mx_gen_table_get(d, table, target->key, mx_gen_range(d, at, target->base, (mx_varname_t) {}));
+    mx_ir_arg_t args[2] = {value, mx_gen_name_lit(d, name)};
     mx_gen_call_prim(d, mx_prim_global_fresh, args, 2, at);
     return NULL;
 }
@@ -2364,13 +2559,13 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
         }
         mx_parse_exp_t b;
         if (error == NULL) {
-            error = mx_parse_body(d, &b, false, mx_parse_line(d, start), start);
+            error = mx_parse_body(d, &b, false, UINT32_MAX, mx_parse_line(d, start), start);
         }
         if (error == NULL) {
             error = mx_parse_checkglobal(d, &target, name, start);
         }
         if (error == NULL) {
-            mx_gen_store(d, &target, &b);
+            mx_gen_store_at(d, &target, &b, start);
         }
         return error;
     }
@@ -2385,13 +2580,17 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
     } else if (star.is_match) {
         return mx_parse_var_global(d, d->gall, def_const);
     }
-    const char *names[200];
-    bool consts[200];
+    const char **names = NULL;
+    bool *consts = NULL;
+    uint32_t cap = 0;
     uint32_t nnames = 0;
     bool is_more = true;
     while (is_more) {
-        if (nnames >= 200) {
-            return mx_parse_limit(d, 200, "global variables");
+        if (nnames == cap) {
+            uint32_t want = cap * 2 + 8;
+            names = mx_scratch_resize(d->vm, names, sizeof(const char *) * cap, sizeof(const char *) * want);
+            consts = mx_scratch_resize(d->vm, consts, sizeof(bool) * cap, sizeof(bool) * want);
+            cap = want;
         }
         mx_lex_name_t got = mx_parse_field_name(d);
         error = got.error;
@@ -2417,7 +2616,7 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
     if (assign.error != NULL) {
         return assign.error;
     } else if (assign.is_match) {
-        mx_parse_exp_t targets[200];
+        mx_parse_exp_t *targets = mx_scratch_alloc(d->vm, sizeof(mx_parse_exp_t) * nnames);
         for (uint32_t i = 0; i < nnames && error == NULL; i++) {
             error = mx_parse_env_exp(d, names[i], start, &targets[i]);
         }
@@ -2432,6 +2631,7 @@ mx_error_t *mx_parse_globalstat(mx_parse_t *d, uint32_t start) {
             return error;
         }
         mx_parse_adjust(d, base, nnames, list.count, &e);
+        error = mx_parse_regs_check(d, mx_parse_regs_used(d));
         for (uint32_t i = nnames; i > 0 && error == NULL; i--) {
             error = mx_parse_checkglobal(d, &targets[i - 1], names[i - 1], start);
             mx_parse_exp_t value = mx_gen_exp_arg(mx_gen_reg_arg(base + i - 1), start);
@@ -2570,11 +2770,16 @@ void mx_parse_init(mx_parse_t *d, mx_t *vm, const mx_source_t *source, const cha
         .vm = vm,
         .source = source,
     };
+    if (vm->thread != NULL) {
+        d->depth = vm->call_depth + vm->thread->nest + vm->thread->protects + 1;
+    }
     d->lex = mx_lex_init(vm, source, src);
     d->env_name = mx_scratch_intern(vm, "_ENV");
     d->break_name = mx_scratch_intern(vm, "break");
     d->self_name = mx_scratch_intern(vm, "self");
     d->pack_name = mx_scratch_intern(vm, MX_IR_HIDDEN_PACK_NAME);
+    d->index_name = mx_scratch_intern(vm, "integer index");
+    d->unknown_name = mx_scratch_intern(vm, "?");
     d->gall = mx_scratch_intern(vm, "*");
 }
 
@@ -2586,44 +2791,58 @@ void mx_parse_free(mx_parse_t *d) {
     mx_lex_free(&d->lex);
 }
 
-mx_parse_compiled_t mx_parse_chunk(mx_t *vm, const char *src, uint32_t len, const char *file) {
-    mx_parse_t d;
-    mx_parse_init(&d, vm, mx_source_new(vm, file, src, len), src);
+mx_parse_compiled_t mx_parse_main(mx_parse_t *d) {
     mx_parse_fn_t fn;
     mx_parse_scope_t scope;
-    mx_parse_fn_open(&d, &fn, 0, 0);
-    mx_parse_upval_new(&d, &fn, d.env_name, 0, false, false);
-    mx_parse_scope_open(&d, &scope, false);
+    mx_parse_fn_open(d, &fn, 0, 0);
+    mx_parse_upval_new(d, &fn, d->env_name, NULL, 0, false, false);
+    mx_parse_scope_open(d, &scope, false);
     fn.is_vararg = true;
-    fn.pack_reg = mx_gen_reg(&d);
-    mx_gen_instr(&d, MX_IR_INSTR_OPCODE_VARARGS, mx_gen_reg_arg(fn.pack_reg), NULL, mx_gen_range(&d, 0, (mx_varname_t) {}, (mx_varname_t) {}));
-    mx_error_t *error = mx_parse_var_new(&d, d.pack_name, fn.pack_reg, false, false, 0);
+    fn.pack_reg = mx_gen_reg(d);
+    mx_gen_instr(d, MX_IR_INSTR_OPCODE_VARARGS, mx_gen_reg_arg(fn.pack_reg), NULL, mx_gen_range(d, 0, (mx_varname_t) {}, (mx_varname_t) {}));
+    mx_error_t *error = mx_parse_var_new(d, d->pack_name, fn.pack_reg, false, false, 0);
     if (error == NULL) {
         fn.locals.ptr[0].is_pack = true;
-        error = mx_lex_next(&d.lex);
+        error = mx_lex_next(&d->lex);
     }
     if (error == NULL) {
-        error = mx_parse_statlist(&d, UINT32_MAX);
+        error = mx_parse_statlist(d, UINT32_MAX);
     }
-    if (error == NULL && d.lex.tok.type != MX_LEX_TYPE_EOF) {
-        error = mx_lex_error_expected(&d.lex, MX_LEX_TYPE_EOF);
+    if (error == NULL && d->lex.tok.type != MX_LEX_TYPE_EOF) {
+        error = mx_lex_error_expected(&d->lex, MX_LEX_TYPE_EOF);
     }
     if (error == NULL) {
-        error = mx_parse_scope_close(&d);
+        error = mx_parse_scope_close(d);
     }
     mx_ir_block_t *entry;
     if (error == NULL) {
         if (fn.cur != NULL) {
-            mx_parse_return(&d, NULL);
+            mx_parse_return(d, NULL);
         }
-        entry = mx_parse_fn_close(&d, len);
+        entry = mx_parse_fn_close(d, d->lex.last_stop);
         entry->is_main = true;
     } else {
-        while (d.fn != NULL) {
-            mx_parse_fn_abandon(&d);
+        while (d->fn != NULL) {
+            mx_parse_fn_abandon(d);
         }
         entry = NULL;
     }
-    mx_parse_free(&d);
+    mx_parse_free(d);
     return (mx_parse_compiled_t) { .entry = entry, .error = error };
+}
+
+mx_parse_compiled_t mx_parse_chunk(mx_t *vm, const char *src, uint32_t len, const char *file) {
+    const mx_source_t *source = mx_source_new(vm, file, src, len);
+    mx_parse_t d;
+    mx_parse_init(&d, vm, source, src);
+    mx_parse_compiled_t got = mx_parse_main(&d);
+    if (got.error == NULL && d.has_self_set) {
+        uint32_t nfns = d.nfns;
+        mx_parse_starts_t assigned = d.assigned;
+        mx_parse_init(&d, vm, source, src);
+        d.nfns = nfns;
+        d.assigned = assigned;
+        got = mx_parse_main(&d);
+    }
+    return got;
 }

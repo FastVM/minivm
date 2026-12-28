@@ -20,6 +20,7 @@
 #define MX_IR_FRAME_WORDS 2
 #define MX_IR_WANT_MULTI UINT32_MAX
 #define MX_IR_HIDDEN_PACK_NAME "(vararg table)"
+#define MX_IR_POS_NONE UINT32_MAX
 
 typedef uint8_t mx_ir_arg_type_t;
 enum {
@@ -41,6 +42,7 @@ enum {
     MX_IR_BRANCH_OPCODE_UPVAL_GET,
     MX_IR_BRANCH_OPCODE_TABLE_GET,
     MX_IR_BRANCH_OPCODE_CALL,
+    MX_IR_BRANCH_OPCODE_IF_INT,
 };
 
 typedef uint8_t mx_ir_instr_opcode_t;
@@ -70,12 +72,20 @@ enum {
     MX_IR_INSTR_OPCODE_UPVAL_SET,
     MX_IR_INSTR_OPCODE_CLOSE,
     MX_IR_INSTR_OPCODE_KEEP,
+    MX_IR_INSTR_OPCODE_LINE,
+};
+
+typedef uint8_t mx_ir_closures_t;
+enum {
+    MX_IR_CLOSURES_NONE,
+    MX_IR_CLOSURES_ONE,
+    MX_IR_CLOSURES_MANY,
 };
 
 typedef struct mx_ir_local_t mx_ir_local_t;
 typedef struct mx_ir_locals_t mx_ir_locals_t;
+typedef struct mx_ir_var_t mx_ir_var_t;
 typedef struct mx_ir_upval_t mx_ir_upval_t;
-typedef struct mx_ir_func_t mx_ir_func_t;
 typedef struct mx_ir_arg_t mx_ir_arg_t;
 typedef struct mx_ir_branch_t mx_ir_branch_t;
 typedef struct mx_ir_term_t mx_ir_term_t;
@@ -103,8 +113,13 @@ struct mx_ir_locals_t {
     uint32_t len;
 };
 
+struct mx_ir_var_t {
+    bool is_assigned: 1;
+};
+
 struct mx_ir_upval_t {
     const char *name;
+    mx_ir_var_t *var;
     uint32_t index;
     bool is_local: 1;
 };
@@ -119,6 +134,8 @@ struct mx_ir_func_t {
     uint64_t *live;
     mx_version_t *entry1;
     uint64_t entry1_key;
+    mx_obj_closure_t *only;
+    mx_ir_func_t *next_only;
     mx_ir_locals_t locals;
     uint32_t nblocks;
     uint32_t start;
@@ -126,9 +143,12 @@ struct mx_ir_func_t {
     uint32_t nupvals;
     uint32_t nregs;
     uint32_t nparams;
+    mx_ir_closures_t closures;
     bool is_vararg: 1;
     bool has_cells: 1;
     bool has_upval_set: 1;
+    bool is_hidden: 1;
+    bool keeps_varargs: 1;
 };
 
 struct mx_ir_arg_t {
@@ -239,6 +259,18 @@ static inline void mx_ir_func_note_upval(mx_ir_func_t *func, uint32_t index, mx_
     mx_ir_note_seen(&func->upval_seen[index], kind);
 }
 
+static inline void mx_ir_func_note_closure(mx_ir_func_t *func, mx_obj_closure_t *closure) {
+    if (func->closures == MX_IR_CLOSURES_NONE) {
+        func->closures = MX_IR_CLOSURES_ONE;
+        func->only = closure;
+        func->next_only = func->unit->onlys;
+        func->unit->onlys = func;
+        func->unit->has_young_ref = true;
+    } else {
+        func->closures = MX_IR_CLOSURES_MANY;
+    }
+}
+
 static inline bool mx_ir_local_is_hidden_pack(const mx_ir_local_t *local) {
     return local->is_pack && local->name != NULL && strcmp(local->name, MX_IR_HIDDEN_PACK_NAME) == 0;
 }
@@ -268,7 +300,8 @@ static inline uint32_t mx_ir_block_cap(const mx_ir_block_t *block) {
 }
 
 static inline void mx_ir_block_grow(mx_t *vm, mx_ir_block_t *block, size_t need) {
-    if (need > mx_ir_block_cap(block)) {
+    uint32_t cap = mx_ir_block_cap(block);
+    if (need > cap && !mx_arena_extend(&vm->arenas.scratch, block->code, cap, mx_ir_cap_for(need))) {
         uint8_t *code = mx_arena_alloc_bytes(&vm->arenas.scratch, mx_ir_cap_for(need));
         if (block->code != NULL) {
             memcpy(code, block->code, block->code_len + block->branch_len);
@@ -328,6 +361,17 @@ uint8_t *mx_ir_arg_write(uint8_t *p, mx_ir_arg_t arg);
 mx_ir_arg_read_t mx_ir_arg_read(const uint8_t *p);
 uint32_t mx_ir_args_count(const mx_ir_arg_t *args);
 
+static inline const uint8_t *mx_ir_arg_take(mx_ir_arg_t *out, const uint8_t *p) {
+    if (p[0] == MX_IR_ARG_TYPE_REG && p[1] < 0x80) {
+        *out = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_REG, .reg = p[1] };
+        return p + 2;
+    } else {
+        mx_ir_arg_read_t got = mx_ir_arg_read(p);
+        *out = got.arg;
+        return got.next;
+    }
+}
+
 void mx_ir_keep_lits(mx_t *vm, const mx_ir_arg_t *args);
 uint32_t mx_ir_block_emit(mx_t *vm, mx_ir_block_t *block, const mx_ir_instr_t *instr);
 uint8_t *mx_ir_block_operands(mx_ir_block_t *block, uint32_t at);
@@ -336,6 +380,7 @@ void mx_ir_block_retarget(mx_ir_block_t *block, uint32_t at, uint32_t reg);
 mx_ir_step_t mx_ir_block_next(const mx_ir_block_t *block, uint32_t limit, mx_ir_cursor_t *cur);
 void mx_ir_block_set_branch(mx_t *vm, mx_ir_block_t *block, const mx_ir_branch_t *branch);
 mx_ir_term_t mx_ir_block_branch(const mx_ir_block_t *block);
+const uint8_t *mx_ir_block_branch_args(const mx_ir_block_t *block);
 mx_location_range_t mx_ir_block_range(const mx_ir_block_t *block, uint32_t at);
 void mx_ir_branch_args(const mx_ir_term_t *br, mx_ir_branch_args_t *out);
 void mx_ir_blocks_seal(mx_t *vm, mx_ir_blocks_t *blocks, uint32_t from);

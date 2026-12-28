@@ -55,9 +55,19 @@ mx_obj_t mx_std_load_closure(mx_t *vm, mx_ir_block_t *entry, mx_obj_t env) {
     return mx_obj_of_closure(cl);
 }
 
-int32_t mx_std_load_chunk(mx_std_state_t *ls, const char *src, size_t len, const char *name, const char *mode, mx_obj_t env) {
+int32_t mx_std_load_result(mx_std_state_t *ls, mx_std_status_t status) {
+    if (status == MX_STD_OK) {
+        return 1;
+    } else {
+        mx_std_pushnil(ls);
+        mx_std_insert(ls, -2);
+        return 2;
+    }
+}
+
+mx_std_status_t mx_std_load_chunk(mx_std_state_t *ls, const char *src, size_t len, const char *name, const char *mode, mx_obj_t env) {
     mx_t *vm = ls->vm;
-    bool is_binary = len > 0 && src[0] == MX_DUMP_MAGIC[0];
+    bool is_binary = len > 0 && src[0] == MX_DUMP_SIGNATURE[0];
     const char *kind;
     if (is_binary) {
         kind = "binary";
@@ -65,45 +75,66 @@ int32_t mx_std_load_chunk(mx_std_state_t *ls, const char *src, size_t len, const
         kind = "text";
     }
     if (strchr(mode, kind[0]) == NULL) {
-        mx_std_pushnil(ls);
         mx_std_pushfstring(ls, "attempt to load a %s chunk (mode is '%s')", kind, mode);
-        return 2;
+        return MX_STD_ERR_SYNTAX;
     } else if (len > UINT32_MAX - 1) {
-        mx_std_pushnil(ls);
         mx_std_pushstring(ls, "chunk too large");
-        return 2;
+        return MX_STD_ERR_SYNTAX;
     }
-    mx_ir_block_t *entry;
-    if (is_binary) {
-        mx_dump_loaded_t got = mx_dump_load(vm, src, len);
-        if (got.error != NULL) {
-            const char *shown;
-            if (name[0] == '@' || name[0] == '=') {
-                shown = name + 1;
-            } else if (name[0] == MX_DUMP_MAGIC[0]) {
-                shown = "binary string";
-            } else {
-                shown = name;
-            }
-            mx_std_pushnil(ls);
-            mx_std_pushfstring(ls, "%s: bad binary format (%s)", shown, got.error);
-            return 2;
-        }
-        entry = got.entry;
+    mx_chunk_compiled_t got = mx_std_load_any(vm, src, (uint32_t)len, name);
+    if (got.error != NULL) {
+        mx_std_push(ls, mx_error_payload(mx_obj_of_error(got.error)));
+        return MX_STD_ERR_SYNTAX;
     } else {
-        mx_chunk_compiled_t got = mx_chunk_compile(vm, src, (uint32_t)len, name);
-        if (got.error != NULL) {
-            mx_std_pushnil(ls);
-            mx_std_push(ls, mx_error_payload(mx_obj_of_error(got.error)));
-            return 2;
-        }
-        entry = got.entry;
+        mx_std_push(ls, mx_std_load_closure(vm, got.entry, env));
+        return MX_STD_OK;
     }
-    mx_std_push(ls, mx_std_load_closure(vm, entry, env));
-    return 1;
 }
 
-int32_t mx_std_load_file(mx_std_state_t *ls, const char *fname, const char *mode, mx_obj_t env) {
+mx_chunk_compiled_t mx_std_load_any(mx_t *vm, const char *src, uint32_t len, const char *name) {
+    if (len == 0 || src[0] != MX_DUMP_SIGNATURE[0]) {
+        return mx_chunk_compile(vm, src, len, name);
+    }
+    mx_dump_loaded_t got = mx_dump_load(vm, src, len);
+    if (got.error == NULL) {
+        return (mx_chunk_compiled_t) { .entry = got.entry };
+    } else {
+        const char *shown;
+        if (name[0] == '@' || name[0] == '=') {
+            shown = name + 1;
+        } else if (name[0] == MX_DUMP_SIGNATURE[0]) {
+            shown = "binary string";
+        } else {
+            shown = name;
+        }
+        mx_str_t *msg = mx_str_new_gc(vm);
+        mx_str_format(msg, "%s: bad binary format (%s)", shown, got.error);
+        return (mx_chunk_compiled_t) { .error = mx_obj_get_error(mx_error_value(vm, mx_obj_of_string(msg))) };
+    }
+}
+
+mx_std_text_t mx_std_text_body(mx_std_text_t text) {
+    mx_std_text_t body = text;
+    if (body.len >= 3 && memcmp(body.ptr, "\xEF\xBB\xBF", 3) == 0) {
+        body.ptr += 3;
+        body.len -= 3;
+    }
+    if (body.len > 0 && body.ptr[0] == '#') {
+        size_t eol = 0;
+        while (eol < body.len && body.ptr[eol] != '\n') {
+            eol += 1;
+        }
+        if (eol + 1 < body.len && body.ptr[eol + 1] == MX_DUMP_SIGNATURE[0]) {
+            body.ptr += eol + 1;
+            body.len -= eol + 1;
+        } else {
+            memset(body.ptr, ' ', eol);
+        }
+    }
+    return body;
+}
+
+mx_std_status_t mx_std_load_file(mx_std_state_t *ls, const char *fname, const char *mode, mx_obj_t env) {
     mx_std_text_t text;
     mx_str_t *name = mx_str_new();
     if (fname == NULL) {
@@ -115,47 +146,19 @@ int32_t mx_std_load_file(mx_std_state_t *ls, const char *fname, const char *mode
     }
     if (text.ptr == NULL) {
         int32_t err = errno;
-        mx_std_pushnil(ls);
         if (fname == NULL) {
             mx_std_pushfstring(ls, "cannot read stdin: %s", strerror(err));
         } else {
             mx_std_pushfstring(ls, "cannot open %s: %s", fname, strerror(err));
         }
         mx_str_free(name);
-        return 2;
+        return MX_STD_ERR_FILE;
     }
-    char *start;
-    size_t avail;
-    if (text.len >= 3 && memcmp(text.ptr, "\xEF\xBB\xBF", 3) == 0) {
-        start = text.ptr + 3;
-        avail = text.len - 3;
-    } else {
-        start = text.ptr;
-        avail = text.len;
-    }
-    char *body;
-    size_t len;
-    if (avail > 0 && start[0] == '#') {
-        size_t eol = 0;
-        while (eol < avail && start[eol] != '\n') {
-            eol += 1;
-        }
-        if (eol + 1 < avail && start[eol + 1] == MX_DUMP_MAGIC[0]) {
-            body = start + eol + 1;
-            len = avail - eol - 1;
-        } else {
-            memset(start, ' ', eol);
-            body = start;
-            len = avail;
-        }
-    } else {
-        body = start;
-        len = avail;
-    }
-    int32_t n = mx_std_load_chunk(ls, body, len, name->buf, mode, env);
+    mx_std_text_t body = mx_std_text_body(text);
+    mx_std_status_t status = mx_std_load_chunk(ls, body.ptr, body.len, name->buf, mode, env);
     mx_mem_free(text.ptr);
     mx_str_free(name);
-    return n;
+    return status;
 }
 
 int32_t mx_std_base_load(mx_std_state_t *ls) {
@@ -175,7 +178,7 @@ int32_t mx_std_base_load(mx_std_state_t *ls) {
         if (vm->std_error.is_set) {
             return 0;
         }
-        return mx_std_load_chunk(ls, s.ptr, s.len, name, mode, env);
+        return mx_std_load_result(ls, mx_std_load_chunk(ls, s.ptr, s.len, name, mode, env));
     }
     mx_std_checktype(ls, 1, MX_LUA_TYPE_FUNCTION);
     const char *name = mx_std_optstring(ls, 2, "=(load)").ptr;
@@ -206,9 +209,9 @@ int32_t mx_std_base_load(mx_std_state_t *ls) {
             is_reading = piece.len != 0;
         }
     }
-    int32_t n = mx_std_load_chunk(ls, buf->buf, buf->len, name, mode, env);
+    mx_std_status_t status = mx_std_load_chunk(ls, buf->buf, buf->len, name, mode, env);
     mx_str_free(buf);
-    return n;
+    return mx_std_load_result(ls, status);
 }
 
 int32_t mx_std_base_loadfile(mx_std_state_t *ls) {
@@ -223,7 +226,7 @@ int32_t mx_std_base_loadfile(mx_std_state_t *ls) {
     if (ls->vm->std_error.is_set) {
         return 0;
     }
-    return mx_std_load_file(ls, fname, mode, env);
+    return mx_std_load_result(ls, mx_std_load_file(ls, fname, mode, env));
 }
 
 int32_t mx_std_base_dofile(mx_std_state_t *ls) {
@@ -233,12 +236,12 @@ int32_t mx_std_base_dofile(mx_std_state_t *ls) {
         return 0;
     }
     mx_std_settop(ls, 1);
-    if (mx_std_load_file(ls, fname, "bt", mx_lua_of(vm)->std) != 1) {
+    if (mx_std_load_file(ls, fname, "bt", mx_lua_of(vm)->std) != MX_STD_OK) {
         ls->error = mx_error_value(vm, *mx_std_at(ls, -1));
         mx_std_raise(ls);
         return 0;
     } else if (ls->can_pend) {
-        mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, *mx_std_at(ls, -1), mx_obj_of_nil(), NULL, 0, NULL);
+        mx_call_pend(vm, MX_RUN_PENDING_KIND_OVER, *mx_std_at(ls, -1), mx_obj_of_nil(), NULL, 0, NULL);
         return 0;
     }
     mx_std_call(ls, 0, MX_STD_MULTRET);
@@ -376,7 +379,7 @@ int32_t mx_std_package_searcher_lua(mx_std_state_t *ls) {
         return 1;
     }
     const char *filename = mx_std_tostring(ls, -1).ptr;
-    if (mx_std_load_file(ls, filename, "bt", mx_lua_of(ls->vm)->std) != 1) {
+    if (mx_std_load_file(ls, filename, "bt", mx_lua_of(ls->vm)->std) != MX_STD_OK) {
         return mx_std_error(ls, "error loading module '%s' from file '%s':\n\t%s", name, filename, mx_std_tostring(ls, -1).ptr);
     }
     mx_std_pushstring(ls, filename);
@@ -392,17 +395,24 @@ const char *const mx_std_cmod_names[MX_STD_CMOD_COUNT] = {
 
 mx_std_cmod_t mx_std_package_cload(mx_std_state_t *ls, const char *path, const char *sym) {
 #if MX_CMOD_SUPPORTED
-    int flags;
-    if (sym[0] == '*') {
-        flags = RTLD_NOW | RTLD_GLOBAL;
+    mx_obj_table_t *libs = mx_obj_get_table(mx_table_get(mx_obj_get_table(mx_lua_of(ls->vm)->registry), mx_obj_intern(ls->vm, "_CLIBS")));
+    mx_obj_t key = mx_obj_new_string(ls->vm, path);
+    mx_obj_t known = mx_table_get(libs, key);
+    void *lib;
+    if (mx_obj_is_lightuserdata(known)) {
+        lib = mx_obj_get_lightuserdata(known);
+    } else if (sym[0] == '*') {
+        lib = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
     } else {
-        flags = RTLD_NOW | RTLD_LOCAL;
+        lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     }
-    void *lib = dlopen(path, flags);
     if (lib == NULL) {
         mx_std_pushstring(ls, dlerror());
         return MX_STD_CMOD_OPEN;
-    } else if (sym[0] == '*') {
+    } else if (mx_obj_is_nil(known)) {
+        mx_table_set(ls->vm, libs, key, mx_obj_of_lightuserdata(lib));
+    }
+    if (sym[0] == '*') {
         mx_std_pushboolean(ls, true);
         return MX_STD_CMOD_OK;
     }
@@ -623,6 +633,8 @@ void mx_std_package_setpath(mx_std_state_t *ls, const char *field, const char *e
 }
 
 void mx_std_open_package(mx_std_state_t *ls) {
+    mx_std_newtable(ls);
+    mx_std_setfield(ls, MX_STD_REGISTRYINDEX, "_CLIBS");
     mx_std_newlib(ls, "package", mx_std_package_regs);
     mx_std_fn_t *const *searchers = (mx_std_fn_t *const[]) {
         mx_std_package_searcher_preload,

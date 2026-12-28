@@ -6,7 +6,7 @@
 
 #include "../vm/vm.h"
 
-#define MX_MAIN_BANNER "MiniVM " MX_VERSION " for Lua 5.5  Copyright (C) 2020-2026 Shaw Summa"
+#define MX_MAIN_BANNER "MiniVM " MX_VERSION " for Lua 5.5.1"
 #define MX_MAIN_CHUNK_COMMAND "=(command line)"
 
 typedef uint8_t mx_main_exit_t;
@@ -62,6 +62,8 @@ void mx_main_usage(const char *prog, const mx_main_cmd_t *cmd);
 mx_main_count_t mx_main_count_of(const char *text);
 mx_main_cmd_t mx_main_parse(int32_t argc, char **argv);
 void mx_main_report(mx_t *vm, const char *prog, mx_obj_t err);
+mx_obj_t mx_main_halt(mx_t *vm);
+void mx_main_signal(int sig);
 mx_obj_t mx_main_msgh_meta(mx_t *vm, mx_obj_t v);
 void mx_main_msgh_trace(mx_t *vm, mx_str_t *out, mx_obj_t *args);
 void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args);

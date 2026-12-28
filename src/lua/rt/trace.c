@@ -18,12 +18,27 @@ bool mx_trace_is_close_call(const mx_resume_t *site) {
     return fn.type == MX_IR_ARG_TYPE_LIT && fn.lit.kind == MX_KIND_FFI && mx_obj_get_ffi(fn.lit) == mx_prim_close_call;
 }
 
-mx_trace_name_t mx_trace_namewhat(const mx_frame_t *f) {
-    if ((f->tag != MX_LINK_LUA && f->tag != MX_LINK_C) || mx_link_is_tail(f->th->slots[f->p].bits)) {
+bool mx_trace_is_hook(const mx_frame_t *f) {
+    const mx_lua_hook_t *hook = f->th->hook;
+    return hook != NULL && hook->is_in_hook && (f->p == hook->called_at || f->p == hook->called_at + 2);
+}
+
+bool mx_trace_is_finalizer(mx_t *vm, const mx_frame_t *f) {
+    const mx_lua_t *lua = mx_lua_of(vm);
+    return f->th == lua->gc_thread && (f->p == lua->gc_at || f->p == lua->gc_at + 2);
+}
+
+mx_trace_name_t mx_trace_namewhat(mx_t *vm, const mx_frame_t *f) {
+    bool is_called = (f->tag == MX_LINK_LUA || f->tag == MX_LINK_C || f->tag == MX_LINK_ENTRY) && !mx_link_is_tail(f->th->slots[f->p].bits);
+    if (is_called && mx_trace_is_hook(f)) {
+        return (mx_trace_name_t) { .what = "hook", .name = "?" };
+    } else if (is_called && mx_trace_is_finalizer(vm, f)) {
+        return (mx_trace_name_t) { .what = "metamethod", .name = "__gc" };
+    } else if (!is_called || f->tag == MX_LINK_ENTRY) {
         return (mx_trace_name_t) { .what = NULL, .name = NULL };
     }
     const mx_resume_t *site = (const mx_resume_t *)f->th->slots[f->p + 1].bits;
-    if (site == NULL) {
+    if (site == NULL || site->site->func->is_hidden) {
         return (mx_trace_name_t) { .what = NULL, .name = NULL };
     } else if (site->is_meta) {
         return (mx_trace_name_t) { .what = "metamethod", .name = mx_op_names[site->meta] };
@@ -83,7 +98,7 @@ void mx_trace_short_src(const mx_frame_t *f, mx_str_t *out) {
 
 void mx_trace_funcname(mx_t *vm, mx_str_t *out, const mx_frame_t *f) {
     mx_str_t *global = mx_str_new();
-    mx_trace_name_t named = mx_trace_namewhat(f);
+    mx_trace_name_t named = mx_trace_namewhat(vm, f);
     if (named.what != NULL) {
         mx_str_format(out, "%s '%s'", named.what, named.name);
     } else if (f->is_lua && mx_frame_func(f)->is_main) {
@@ -115,7 +130,7 @@ void mx_trace_line(mx_t *vm, mx_str_t *out, const mx_frame_t *f) {
 void mx_trace_append(mx_t *vm, mx_str_t *out, mx_thread_t *th, uint32_t level) {
     uint32_t total = mx_frame_count(th);
     mx_frame_t last = mx_frame_at_level(th, total - 1);
-    bool has_host = total > 0 && (last.tag == MX_LINK_ENTRY || (last.tag == MX_LINK_C && th == vm->main)) && mx_link_caller(th->slots[last.p].bits) == MX_THREAD_NONE;
+    bool has_host = mx_lua_of(vm)->is_hosted && total > 0 && (last.tag == MX_LINK_ENTRY || (last.tag == MX_LINK_C && th == vm->main)) && mx_link_caller(th->slots[last.p].bits) == MX_THREAD_NONE;
     uint32_t count;
     if (has_host) {
         count = total + 1;
@@ -131,9 +146,9 @@ void mx_trace_append(mx_t *vm, mx_str_t *out, mx_thread_t *th, uint32_t level) {
             f = mx_frame_next(&it);
         }
         for (uint32_t i = 0; i < n; i++) {
-            bool is_skipped = n > MX_TRACE_LEVELS_HEAD + MX_TRACE_LEVELS_TAIL && i >= MX_TRACE_LEVELS_HEAD && i < n - MX_TRACE_LEVELS_TAIL;
+            bool is_skipped = n > MX_TRACE_LEVELS_HEAD + MX_TRACE_LEVELS_TAIL + 1 && i >= MX_TRACE_LEVELS_HEAD && i < n - MX_TRACE_LEVELS_TAIL;
             if (is_skipped && i == MX_TRACE_LEVELS_HEAD) {
-                mx_str_format(out, "\n\t...\t(skipping %u levels)", n - MX_TRACE_LEVELS_HEAD - MX_TRACE_LEVELS_TAIL);
+                mx_str_format(out, "\n\t...\t(skipping %u levels)", n - MX_TRACE_LEVELS_HEAD - MX_TRACE_LEVELS_TAIL - 1);
             } else if (!is_skipped && f.is_valid && mx_link_is_tail(th->slots[f.p].bits)) {
                 mx_trace_line(vm, out, &f);
                 mx_str_format(out, "\n\t(...tail calls...)");

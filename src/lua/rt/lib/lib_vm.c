@@ -30,8 +30,39 @@ int32_t mx_std_vm_typename(mx_std_state_t *ls) {
     return 1;
 }
 
+const char *const mx_std_vm_phases[MX_OPT_PHASE_COUNT] = {
+    [MX_OPT_PHASE_BUILD] = "opt_build_ns",
+    [MX_OPT_PHASE_OPTIMIZE] = "opt_optimize_ns",
+    [MX_OPT_PHASE_SCHEDULE] = "opt_schedule_ns",
+    [MX_OPT_PHASE_ALLOC] = "opt_alloc_ns",
+    [MX_OPT_PHASE_EMIT] = "opt_emit_ns",
+};
+
 int32_t mx_std_vm_stats(mx_std_state_t *ls) {
+    const mx_stats_t *stats = &ls->vm->stats;
     mx_std_newtable(ls);
+    for (mx_opt_phase_t phase = 0; phase < MX_OPT_PHASE_COUNT; phase++) {
+        mx_std_pushinteger(ls, (int64_t)stats->opt_ns[phase]);
+        mx_std_setfield(ls, -2, mx_std_vm_phases[phase]);
+    }
+    mx_std_pushinteger(ls, (int64_t)stats->opt_compiles);
+    mx_std_setfield(ls, -2, "opt_compiles");
+    mx_std_pushinteger(ls, (int64_t)stats->opt_fails);
+    mx_std_setfield(ls, -2, "opt_fails");
+    mx_std_pushinteger(ls, (int64_t)stats->opt_nodes);
+    mx_std_setfield(ls, -2, "opt_nodes");
+    mx_std_pushinteger(ls, (int64_t)stats->opt_hops);
+    mx_std_setfield(ls, -2, "opt_hops");
+    mx_std_pushinteger(ls, (int64_t)stats->opt_bytes);
+    mx_std_setfield(ls, -2, "opt_bytes");
+    mx_std_pushinteger(ls, (int64_t)stats->jit_versions);
+    mx_std_setfield(ls, -2, "jit_compiles");
+    mx_std_pushinteger(ls, (int64_t)stats->jit_again);
+    mx_std_setfield(ls, -2, "jit_recompiles");
+    mx_std_pushinteger(ls, (int64_t)stats->jit_bytes);
+    mx_std_setfield(ls, -2, "jit_bytes");
+    mx_std_pushinteger(ls, (int64_t)stats->jit_ns);
+    mx_std_setfield(ls, -2, "jit_ns");
     mx_std_pushinteger(ls, (int64_t)ls->vm->stats.versions);
     mx_std_setfield(ls, -2, "versions");
     mx_std_pushinteger(ls, (int64_t)ls->vm->stats.version_bytes);

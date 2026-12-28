@@ -1,22 +1,27 @@
 
 #include "cc.h"
 
+mx_obj_table_t *mx_jit_rt_snug(mx_t *vm, uint8_t size, const uint64_t *keys, const mx_kind_t *kinds, const uint64_t *vals, uint32_t n) {
+    mx_obj_table_t *tbl = mx_table_new_snug(vm, size);
+    size_t mask = mx_table_hash_cap_of(size) - 1;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t hash = ((const mx_str_t *)(uintptr_t)keys[i])->hash;
+        size_t slot = hash & mask;
+        while (tbl->entries[slot].key_kind != MX_KIND_NIL) {
+            slot = (slot + 1) & mask;
+        }
+        mx_table_add_key(tbl, &tbl->entries[slot], mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = keys[i] }), hash);
+        mx_table_entry_set_val(&tbl->entries[slot], mx_obj_of_raw(kinds[i], (mx_val_t) { .bits = vals[i] }));
+    }
+    return tbl;
+}
+
 void mx_jit_rt_undefer(mx_t *vm, mx_val_t *base, const mx_jit_undefer_t *desc, const uint64_t *frame) {
     const mx_jit_defer_t *d = &desc->defer;
     const uint64_t *vals = frame + desc->index * MX_JIT_DEFER_WORDS;
-    mx_obj_table_t *tbl = mx_table_new_snug(vm);
-    for (uint32_t i = 0; i < d->used; i++) {
-        uint32_t hash = ((const mx_str_t *)(uintptr_t)d->keys[i])->hash;
-        uint32_t slot = hash & (MX_TABLE_HASH_MIN_CAP - 1);
-        while (tbl->inline_entries[slot].key_kind != MX_KIND_NIL) {
-            slot = (slot + 1) & (MX_TABLE_HASH_MIN_CAP - 1);
-        }
-        mx_table_entry_set_key(&tbl->inline_entries[slot], mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = d->keys[i] }), hash);
-        mx_table_entry_set_val(&tbl->inline_entries[slot], mx_obj_of_raw(d->kinds[i], (mx_val_t) { .bits = vals[i] }));
-    }
-    tbl->used = d->used;
+    mx_obj_table_t *tbl = mx_jit_rt_snug(vm, d->size, d->keys, d->kinds, vals, d->used);
     if (d->has_meta) {
-        tbl->meta = (mx_obj_table_t *)(uintptr_t)vals[MX_TABLE_HASH_MIN_CAP];
+        tbl->meta = (mx_obj_table_t *)(uintptr_t)vals[MX_TABLE_SNUG_FIELDS];
     }
     for (uint32_t i = 0; i < d->n; i++) {
         base[(int64_t)d->abs[i] - (int64_t)desc->off] = mx_val_ref(mx_ref_pin(tbl));
@@ -80,7 +85,7 @@ bool mx_jit_defer_same(const mx_jit_defer_t *a, const mx_jit_defer_t *b) {
         const mx_jit_defer_t *y = &b[i];
         bool is_same = x->n == y->n;
         if (is_same && x->n != 0) {
-            is_same = x->used == y->used && x->has_meta == y->has_meta;
+            is_same = x->used == y->used && x->has_meta == y->has_meta && x->size == y->size;
             for (uint32_t k = 0; k < x->n && is_same; k++) {
                 is_same = x->abs[k] == y->abs[k];
             }
@@ -95,7 +100,7 @@ bool mx_jit_defer_same(const mx_jit_defer_t *a, const mx_jit_defer_t *b) {
     return true;
 }
 
-bool mx_jit_defer_new(mx_jit_cc_t *cc, uint32_t out) {
+bool mx_jit_defer_new(mx_jit_cc_t *cc, uint32_t out, uint8_t size) {
     uint32_t index = 0;
     while (index < MX_JIT_DEFER_MAX && cc->defers[index].n != 0) {
         index += 1;
@@ -104,7 +109,7 @@ bool mx_jit_defer_new(mx_jit_cc_t *cc, uint32_t out) {
         return false;
     } else {
         mx_jit_drop(cc, out);
-        cc->defers[index] = (mx_jit_defer_t) { .abs = { cc->off + out }, .n = 1 };
+        cc->defers[index] = (mx_jit_defer_t) { .abs = { cc->off + out }, .n = 1, .size = size };
         return true;
     }
 }
@@ -184,13 +189,14 @@ void mx_jit_defer_make(mx_jit_cc_t *cc, uint32_t index) {
         mx_jit_defer_rebuild(cc, &cc->cold, index);
         mx_x64_load(&cc->cold, MX_X64_RDX, MX_X64_RBX, home);
         uint8_t *back = mx_jit_label_jmp(&cc->cold);
-        mx_jit_bump_table(cc, 0, MX_TABLE_HASH_MIN_CAP, slow);
-        uint64_t keys[MX_TABLE_HASH_MIN_CAP] = {};
+        size_t cap = mx_table_hash_cap_of(d.size);
+        mx_jit_bump_table(cc, 0, (uint32_t)cap, slow);
+        uint64_t keys[MX_TABLE_SNUG_CAP] = {};
         for (uint32_t i = 0; i < d.used; i++) {
             uint32_t hash = ((const mx_str_t *)(uintptr_t)d.keys[i])->hash;
-            uint32_t slot = hash & (MX_TABLE_HASH_MIN_CAP - 1);
+            size_t slot = hash & (cap - 1);
             while (keys[slot] != 0) {
-                slot = (slot + 1) & (MX_TABLE_HASH_MIN_CAP - 1);
+                slot = (slot + 1) & (cap - 1);
             }
             keys[slot] = d.keys[i];
             int32_t at = (int32_t)(offsetof(mx_obj_table_t, inline_entries) + slot * sizeof(mx_table_entry_t));
@@ -203,9 +209,11 @@ void mx_jit_defer_make(mx_jit_cc_t *cc, uint32_t index) {
         }
         if (d.used != 0) {
             mx_x64_store32_i(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, used), (int32_t)d.used);
+            mx_x64_mov_ri(&cc->hot, MX_X64_RAX, mx_jit_names_of(d.keys, d.used));
+            mx_x64_store(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, names), MX_X64_RAX);
         }
         if (d.has_meta) {
-            mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RSP, vals_at + (int32_t)(MX_TABLE_HASH_MIN_CAP * sizeof(uint64_t)));
+            mx_x64_load(&cc->hot, MX_X64_RAX, MX_X64_RSP, vals_at + (int32_t)(MX_TABLE_SNUG_FIELDS * sizeof(uint64_t)));
             mx_x64_store(&cc->hot, MX_X64_RDX, (int32_t)offsetof(mx_obj_table_t, meta), MX_X64_RAX);
         }
         mx_x64_patch(back, cc->hot.p);
@@ -264,7 +272,7 @@ bool mx_jit_defer_can_init(const mx_jit_cc_t *cc) {
     } else {
         const mx_jit_defer_t *d = &cc->defers[index];
         uint32_t hash = ((const mx_str_t *)(uintptr_t)op->key)->hash;
-        bool can_init = d->used < MX_TABLE_HASH_MIN_CAP && !d->has_meta && (mx_kind_t)(op->v.tag >> 1) != MX_KIND_NIL && hash != 0;
+        bool can_init = d->used < mx_table_snug_fields(d->size) &&!d->has_meta && (mx_kind_t)(op->v.tag >> 1) != MX_KIND_NIL && hash != 0;
         for (uint32_t i = 0; i < d->used && can_init; i++) {
             can_init = ((const mx_str_t *)(uintptr_t)d->keys[i])->hash != hash;
         }

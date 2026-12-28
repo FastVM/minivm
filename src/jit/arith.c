@@ -53,6 +53,12 @@ void mx_jit_alu_i(mx_jit_cc_t *cc, mx_x64_alu_t op, uint32_t out, uint32_t a, ui
     mx_x64_reg_t ra = mx_jit_use_g(cc, a);
     if (mx_jit_refold(cc, op, out, a, ra, imm)) {
         return;
+    } else if (op == MX_X64_ALU_AND && imm == UINT32_MAX && out == a) {
+        mx_x64_reg_t d = mx_jit_target_g(cc, out, a, ra);
+        mx_x64_mov32_rr(&cc->hot, d, d);
+    } else if (op == MX_X64_ALU_AND && imm == UINT32_MAX) {
+        mx_x64_reg_t d = mx_jit_def_g(cc, out);
+        mx_x64_mov32_rr(&cc->hot, d, ra);
     } else if (op == MX_X64_ALU_ADD && out != a && mx_jit_fits32(imm)) {
         mx_x64_reg_t d = mx_jit_def_g(cc, out);
         uint8_t *at = cc->hot.p;
@@ -290,6 +296,38 @@ void mx_jit_shift_i(mx_jit_cc_t *cc, bool is_left, uint32_t out, uint32_t a, int
     }
 }
 
+void mx_jit_shift_r(mx_jit_cc_t *cc, bool is_left, uint32_t out, mx_jit_opnd_t a, uint32_t b) {
+    mx_x64_shift_t op;
+    mx_x64_shift_t other;
+    if (is_left) {
+        op = MX_X64_SHIFT_SHL;
+        other = MX_X64_SHIFT_SHR;
+    } else {
+        op = MX_X64_SHIFT_SHR;
+        other = MX_X64_SHIFT_SHL;
+    }
+    mx_jit_load_reg(cc, MX_X64_RCX, b);
+    mx_x64_reg_t r;
+    if (a.is_imm) {
+        r = mx_jit_def_g(cc, out);
+        mx_x64_mov_ri(&cc->hot, r, a.value);
+    } else {
+        mx_x64_reg_t ra = mx_jit_use_g(cc, (uint32_t)a.value);
+        r = mx_jit_target_g(cc, out, (uint32_t)a.value, ra);
+    }
+    mx_x64_alu_ri(&cc->hot, MX_X64_ALU_CMP, MX_X64_RCX, 63);
+    mx_x64_jcc(&cc->hot, MX_X64_CC_A, cc->cold.p);
+    mx_x64_shift_cl(&cc->hot, op, r);
+    mx_x64_neg(&cc->cold, MX_X64_RCX);
+    mx_x64_alu_ri(&cc->cold, MX_X64_ALU_CMP, MX_X64_RCX, 63);
+    uint8_t *zero = mx_jit_label(&cc->cold, MX_X64_CC_A);
+    mx_x64_shift_cl(&cc->cold, other, r);
+    mx_x64_jmp(&cc->cold, cc->hot.p);
+    mx_x64_patch(zero, cc->cold.p);
+    mx_x64_mov_ri(&cc->cold, r, 0);
+    mx_x64_jmp(&cc->cold, cc->hot.p);
+}
+
 bool mx_jit_mul_shares(const mx_jit_mul_t *one, const mx_jit_mul_t *two) {
     bool is_a = two->a != UINT32_MAX && (two->a == one->a || two->a == one->b);
     bool is_b = two->b != UINT32_MAX && (two->b == one->a || two->b == one->b);
@@ -346,9 +384,15 @@ void mx_jit_mul_head(mx_jit_cc_t *cc) {
 }
 
 void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint32_t b) {
-    if (out == b && out != a && (op == MX_X64_SSE_ADD || op == MX_X64_SSE_MUL)) {
-        mx_jit_sse(cc, op, out, b, a);
-    } else if (cc->isa == MX_JIT_ISA_AVX && out != b) {
+    if (op == MX_X64_SSE_ADD || op == MX_X64_SSE_MUL) {
+        mx_jit_sse_in(cc, op, out, b, a);
+    } else {
+        mx_jit_sse_in(cc, op, out, a, b);
+    }
+}
+
+void mx_jit_sse_in(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint32_t b) {
+    if (cc->isa == MX_JIT_ISA_AVX && (out != b || mx_jit_is_cached(cc, b))) {
         uint32_t ra = mx_jit_use_x(cc, a);
         if (mx_jit_is_cached(cc, b)) {
             uint32_t rb = mx_jit_use_x(cc, b);
@@ -356,6 +400,8 @@ void mx_jit_sse(mx_jit_cc_t *cc, mx_x64_sse_t op, uint32_t out, uint32_t a, uint
             uint32_t d;
             if (out == a) {
                 d = mx_jit_target_x(cc, out, a, ra);
+            } else if (out == b) {
+                d = mx_jit_target_x(cc, out, b, rb);
             } else {
                 d = mx_jit_def_x(cc, out);
             }
@@ -445,6 +491,68 @@ void mx_jit_neg_f64(mx_jit_cc_t *cc, uint32_t out, uint32_t a) {
     mx_x64_btc_i(&cc->hot, MX_X64_RAX, 63);
     uint32_t d = mx_jit_def_x(cc, out);
     mx_x64_movq_xr(&cc->hot, d, MX_X64_RAX);
+}
+
+bool mx_jit_is_pow2_f64(uint64_t bits) {
+    double by = (mx_val_t) { .bits = bits }.f64;
+    return by >= 1.0 && by <= 0x1p1000 && (bits & ((UINT64_C(1) << 52) - 1)) == 0;
+}
+
+void mx_jit_fmod_steps(mx_x64_t *a, uint32_t x, const uint8_t *by, const uint8_t *inverse) {
+    mx_x64_vsse_rip(a, MX_X64_SSE_MUL, MX_JIT_XMM_SCRATCH, x, inverse);
+    mx_x64_vfloorsd(a, MX_JIT_XMM_SCRATCH, MX_JIT_XMM_SCRATCH);
+    if (mx_jit_has_fma()) {
+        mx_x64_vfnmadd_rip(a, MX_JIT_XMM_SCRATCH, x, by);
+    } else {
+        mx_x64_vsse_rip(a, MX_X64_SSE_MUL, MX_JIT_XMM_SCRATCH, MX_JIT_XMM_SCRATCH, by);
+        mx_x64_vsse_rr(a, MX_X64_SSE_SUB, MX_JIT_XMM_SCRATCH, x, MX_JIT_XMM_SCRATCH);
+    }
+}
+
+void mx_jit_fmod_pow2(mx_jit_cc_t *cc, uint32_t x, uint64_t bits) {
+    mx_x64_t *hot = &cc->hot;
+    mx_x64_t *cold = &cc->cold;
+    const uint8_t *by = mx_jit_pool(cc, bits);
+    const uint8_t *inverse = mx_jit_pool(cc, (mx_val_t) { .f64 = 1.0 / (mx_val_t) { .bits = bits }.f64 }.bits);
+    const uint8_t *zero = mx_jit_pool(cc, 0);
+    mx_x64_movq_rx(hot, MX_X64_RAX, x);
+    mx_x64_test_rr(hot, MX_X64_RAX, MX_X64_RAX);
+    uint8_t *minus = mx_jit_label(hot, MX_X64_CC_L);
+    mx_jit_fmod_steps(hot, x, by, inverse);
+    mx_x64_patch(minus, cold->p);
+    mx_jit_fmod_steps(cold, x, by, inverse);
+    mx_x64_ucomisd_rip(cold, MX_JIT_XMM_SCRATCH, zero);
+    mx_x64_jcc(cold, MX_X64_CC_P, hot->p);
+    mx_x64_jcc(cold, MX_X64_CC_A, hot->p);
+    uint8_t *below = mx_jit_label(cold, MX_X64_CC_NE);
+    mx_x64_vsse_rip(cold, MX_X64_SSE_MUL, MX_JIT_XMM_SCRATCH, x, zero);
+    mx_x64_jmp(cold, hot->p);
+    mx_x64_patch(below, cold->p);
+    mx_x64_vsse_rip(cold, MX_X64_SSE_ADD, MX_JIT_XMM_SCRATCH, MX_JIT_XMM_SCRATCH, by);
+    mx_x64_jmp(cold, hot->p);
+}
+
+bool mx_jit_floor_f64(mx_jit_cc_t *cc, mx_hop_t hop) {
+    const mx_code_rrr_t *rrr = (const void *)cc->ip;
+    const mx_code_rri_t *rri = (const void *)cc->ip;
+    if (cc->isa != MX_JIT_ISA_AVX || (hop == MX_HOP_MOD_F64_RI && !mx_jit_is_pow2_f64(rri->imm))) {
+        return false;
+    } else {
+        uint32_t xa = mx_jit_use_x(cc, rrr->a);
+        if (hop == MX_HOP_MOD_F64_RI) {
+            mx_jit_fmod_pow2(cc, xa, rri->imm);
+        } else {
+            if (hop == MX_HOP_IDIV_F64_RI) {
+                mx_x64_vsse_rip(&cc->hot, MX_X64_SSE_DIV, MX_JIT_XMM_SCRATCH, xa, mx_jit_pool(cc, rri->imm));
+            } else {
+                mx_x64_vsse_rr(&cc->hot, MX_X64_SSE_DIV, MX_JIT_XMM_SCRATCH, xa, mx_jit_use_x(cc, rrr->b));
+            }
+            mx_x64_vfloorsd(&cc->hot, MX_JIT_XMM_SCRATCH, MX_JIT_XMM_SCRATCH);
+        }
+        uint32_t d = mx_jit_def_x(cc, rrr->out);
+        mx_x64_movaps(&cc->hot, d, MX_JIT_XMM_SCRATCH);
+        return true;
+    }
 }
 
 void mx_jit_unary_i(mx_jit_cc_t *cc, bool is_neg, uint32_t out, uint32_t a) {

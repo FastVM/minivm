@@ -139,13 +139,35 @@ mx_main_cmd_t mx_main_parse(int32_t argc, char **argv) {
 
 void mx_main_report(mx_t *vm, const char *prog, mx_obj_t err) {
     mx_obj_t payload = mx_error_payload(err);
+    if (prog != NULL) {
+        fprintf(stderr, "%s: ", prog);
+    }
     if (mx_obj_is_string(payload)) {
         mx_str_t *msg = mx_obj_get_string(payload);
-        fprintf(stderr, "%s: %.*s\n", prog, (int)msg->len, msg->buf);
+        fprintf(stderr, "%.*s\n", (int)msg->len, msg->buf);
     } else {
-        fprintf(stderr, "%s: (error object is a %s value)\n", prog, mx_meta_typename(vm, payload));
+        fprintf(stderr, "(error object is a %s value)\n", mx_meta_typename(vm, payload));
     }
     fflush(stderr);
+}
+
+mx_t *mx_main_running;
+
+mx_obj_t mx_main_halt(mx_t *vm) {
+    mx_str_t *msg = mx_str_new_gc(vm);
+    mx_frame_t caller = mx_frame_at_level(vm->thread, 1);
+    if (caller.is_valid && caller.is_lua) {
+        mx_trace_short_src(&caller, msg);
+        mx_str_format(msg, ":%d: ", (int32_t)mx_frame_line(&caller));
+    }
+    mx_str_format(msg, "interrupted!");
+    return mx_error_value(vm, mx_obj_of_string(msg));
+}
+
+void mx_main_signal(int sig) {
+    signal(sig, SIG_DFL);
+    mx_main_running->hooks.halt = mx_main_halt;
+    mx_main_running->interrupt = 1;
 }
 
 mx_obj_t mx_main_msgh_meta(mx_t *vm, mx_obj_t v) {
@@ -191,7 +213,10 @@ void mx_main_msgh(mx_t *vm, size_t nargs, mx_obj_t *args) {
 
 mx_obj_t mx_main_call(mx_t *vm, mx_obj_t fn, uint32_t nargs, mx_obj_t *args) {
     mx_vm_hold(vm, fn);
+    mx_main_running = vm;
+    signal(SIGINT, mx_main_signal);
     mx_obj_t got = mx_pcall(vm, fn, nargs, args, mx_obj_of_ffi(mx_main_msgh));
+    signal(SIGINT, SIG_DFL);
     mx_vm_release(vm);
     return got;
 }
@@ -214,7 +239,7 @@ mx_obj_t mx_main_call_script(mx_t *vm, mx_obj_t fn) {
 }
 
 mx_main_exit_t mx_main_run_source(mx_t *vm, const char *prog, const char *src, uint32_t len, const char *chunkname, bool is_script) {
-    mx_chunk_compiled_t got = mx_chunk_compile(vm, src, len, chunkname);
+    mx_chunk_compiled_t got = mx_std_load_any(vm, src, len, chunkname);
     mx_obj_t result;
     if (got.error != NULL) {
         result = mx_obj_of_error(got.error);
@@ -251,23 +276,8 @@ mx_main_exit_t mx_main_run_file(mx_t *vm, const char *prog, const char *fname, b
         mx_str_free(name);
         return MX_MAIN_EXIT_ERROR;
     } else {
-        char *body;
-        size_t len;
-        if (text.len >= 3 && memcmp(text.ptr, "\xEF\xBB\xBF", 3) == 0) {
-            body = text.ptr + 3;
-            len = text.len - 3;
-        } else {
-            body = text.ptr;
-            len = text.len;
-        }
-        if (len > 0 && body[0] == '#') {
-            size_t eol = 0;
-            while (eol < len && body[eol] != '\n') {
-                eol += 1;
-            }
-            memset(body, ' ', eol);
-        }
-        mx_main_exit_t status = mx_main_run_source(vm, prog, body, (uint32_t)len, name->buf, is_script);
+        mx_std_text_t body = mx_std_text_body(text);
+        mx_main_exit_t status = mx_main_run_source(vm, prog, body.ptr, (uint32_t)body.len, name->buf, is_script);
         mx_mem_free(text.ptr);
         mx_str_free(name);
         return status;
@@ -283,7 +293,7 @@ mx_main_exit_t mx_main_require(mx_t *vm, const char *prog, const char *spec) {
         global_len = (uint32_t)(eq - spec);
     } else {
         module = spec;
-        global_len = (uint32_t)strlen(spec);
+        global_len = (uint32_t)strcspn(spec, "-");
     }
     mx_obj_table_t *g = mx_obj_get_table(mx_lua_of(vm)->std);
     mx_obj_t got = mx_main_call(vm, mx_table_get(g, mx_obj_intern_strn(vm, "require", 7)), 1, (mx_obj_t[1]) { mx_obj_new_string(vm, module) });
@@ -348,7 +358,7 @@ mx_main_exit_t mx_main_run_all(mx_t *vm, const char *prog, const mx_main_cmd_t *
     } else if (cmd->script != 0 && !cmd->is_stdin_script && mx_main_run_file(vm, prog, argv[cmd->script], true) != MX_MAIN_EXIT_OK) {
         return MX_MAIN_EXIT_ERROR;
     } else if (is_interactive) {
-        return mx_repl_run(vm, prog);
+        return mx_repl_run(vm, cmd->is_noenv);
     } else if (cmd->script == 0 && !cmd->has_exec && !is_version) {
         return mx_main_run_file(vm, prog, NULL, false);
     } else {
@@ -365,7 +375,9 @@ int main(int argc, char **argv) {
         return MX_MAIN_EXIT_ERROR;
     } else {
         mx_t *vm = mx_vm_new(cmd.vm_opts);
-        mx_lua_open(vm, cmd.is_noenv)->is_ext = cmd.is_ext;
+        mx_lua_t *lua = mx_lua_open(vm, cmd.is_noenv);
+        lua->is_ext = cmd.is_ext;
+        lua->is_hosted = true;
         if (!cmd.is_ext) {
             mx_lua_drop_extensions(vm);
         }

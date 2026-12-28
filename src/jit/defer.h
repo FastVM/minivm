@@ -6,13 +6,14 @@
 
 #include "cc.h"
 
+mx_obj_table_t *mx_jit_rt_snug(mx_t *vm, uint8_t size, const uint64_t *keys, const mx_kind_t *kinds, const uint64_t *vals, uint32_t n);
 void mx_jit_rt_undefer(mx_t *vm, mx_val_t *base, const mx_jit_undefer_t *desc, const uint64_t *frame);
 void mx_jit_stub_undefer(mx_jit_t *jit, mx_x64_t *a);
 int32_t mx_jit_defer_at(uint32_t index);
 uint32_t mx_jit_defer_of(const mx_jit_cc_t *cc, uint32_t abs);
 bool mx_jit_defer_any(const mx_jit_cc_t *cc);
 bool mx_jit_defer_same(const mx_jit_defer_t *a, const mx_jit_defer_t *b);
-bool mx_jit_defer_new(mx_jit_cc_t *cc, uint32_t out);
+bool mx_jit_defer_new(mx_jit_cc_t *cc, uint32_t out, uint8_t size);
 bool mx_jit_defer_alias(mx_jit_cc_t *cc, uint32_t index, uint32_t abs);
 void mx_jit_defer_drop(mx_jit_cc_t *cc, uint32_t abs);
 void mx_jit_defer_drop_from(mx_jit_cc_t *cc, uint32_t from, uint32_t skip_from, uint32_t skip_to);

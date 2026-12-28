@@ -42,7 +42,7 @@ MX_RUN_OP void mx_run_op_table_init(mx_t *vm, mx_val_t *base, const mx_code_tabl
     mx_obj_t k = mx_run_arg(&op->k, base);
     mx_obj_t v = mx_run_arg(&op->v, base);
     uint64_t at = (uint64_t)k.val.i64 - 1;
-    if (k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
+    if (k.kind == MX_KIND_INT && v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_index_hash) {
         mx_gc_write_barrier_slot(vm, tbl, v);
         mx_table_array_append(vm, tbl, v);
         if (tbl->len == (uint32_t)at) {
@@ -57,7 +57,7 @@ MX_RUN_OP void mx_run_op_table_init_ik(mx_t *vm, mx_val_t *base, const mx_code_t
     mx_obj_table_t *tbl = mx_ref_obj(base[op->t].ref);
     mx_obj_t v = mx_run_arg(&op->v, base);
     uint64_t at = (uint64_t)op->k - 1;
-    if (v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_int_hash) {
+    if (v.kind != MX_KIND_NIL && at == (uint64_t)tbl->array_len && at < (uint64_t)tbl->array_cap && !tbl->has_index_hash) {
         mx_table_array_append(vm, tbl, v);
         if (tbl->len == (uint32_t)at) {
             tbl->len = tbl->array_len;
@@ -72,7 +72,7 @@ MX_RUN_OP void mx_run_op_table_init_sk(mx_t *vm, mx_val_t *base, mx_code_table_i
     mx_obj_t v = mx_run_arg(&op->v, base);
     size_t at = op->slot;
     bool is_fast = false;
-    if (v.kind != MX_KIND_NIL && tbl->entries != NULL && at < mx_table_hash_cap(tbl)) {
+    if (tbl->entries != NULL && at < mx_table_hash_cap(tbl)) {
         mx_table_entry_t *e = &tbl->entries[at];
         size_t cap = mx_table_hash_cap(tbl);
         uint32_t hash = ((mx_str_t *)(uintptr_t)op->key)->hash;
@@ -80,19 +80,28 @@ MX_RUN_OP void mx_run_op_table_init_sk(mx_t *vm, mx_val_t *base, mx_code_table_i
         is_fast = e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && is_room;
         if (is_fast) {
             mx_gc_write_barrier(vm, tbl, v);
-            tbl->used += 1;
-            mx_table_entry_set_key(e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
+            mx_table_add_key(tbl, e,mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
             mx_table_entry_set_val(e, v);
         }
     }
     if (!is_fast) {
+        mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key });
         uint32_t slot = op->slot;
-        mx_run_set_raw(vm, tbl, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), v, &slot);
+        if (v.kind == MX_KIND_NIL) {
+            slot = mx_table_hash_keep(vm, tbl, key);
+        }
+        mx_run_set_raw(vm, tbl, key, v, &slot);
         op->slot = slot;
     }
 }
 
 MX_RUN_OP bool mx_run_op_unpack(mx_t *vm, mx_val_t *base, const mx_code_unpack_t *op) {
+    if (op->is_kept) {
+        mx_thread_varargs_t kept = mx_thread_varargs_at(vm->thread, (uint32_t)base[op->pack].bits);
+        mx_obj_copy(mx_vm_rets_reserve(vm, kept.n), kept.vals, kept.n);
+        vm->rets.len = kept.n;
+        return true;
+    }
     mx_obj_table_t *pack = mx_ref_obj(base[op->pack].ref);
     uint32_t n;
     if (op->has_n) {
@@ -125,20 +134,31 @@ MX_RUN_OP void mx_run_op_table_new(mx_t *vm, mx_val_t *base, const mx_code_table
     base[op->out] = mx_val_ref(mx_ref_pin(mx_table_new_sized(vm, hint & MX_IR_TABLE_HINT_MASK, hint >> MX_IR_TABLE_HINT_BITS)));
 }
 
-MX_RUN_OP void mx_run_op_concat(mx_t *vm, mx_val_t *base, const mx_code_rrr_t *op) {
+MX_RUN_OP bool mx_run_op_concat(mx_t *vm, mx_val_t *base, const mx_code_rrr_rec_t *op) {
     mx_str_t *a = mx_ref_obj(base[op->a].ref);
     mx_str_t *b = mx_ref_obj(base[op->b].ref);
-    base[op->out] = mx_val_ref(mx_ref_pin(mx_str_new_rope_gc(vm, a, b)));
+    if (!mx_str_can_join(a->len, b->len)) {
+        return false;
+    } else {
+        base[op->out] = mx_val_ref(mx_ref_pin(mx_str_new_rope_gc(vm, a, b)));
+        return true;
+    }
 }
 
-MX_RUN_OP void mx_run_op_concat_si(mx_t *vm, mx_val_t *base, const mx_code_rrr_t *op) {
-    mx_str_t *a = mx_ref_obj(base[op->a].ref);
-    base[op->out] = mx_val_ref(mx_ref_pin(mx_str_concat_int(vm, a, base[op->b].i64, false)));
-}
-
-MX_RUN_OP void mx_run_op_concat_is(mx_t *vm, mx_val_t *base, const mx_code_rrr_t *op) {
-    mx_str_t *b = mx_ref_obj(base[op->b].ref);
-    base[op->out] = mx_val_ref(mx_ref_pin(mx_str_concat_int(vm, b, base[op->a].i64, true)));
+MX_RUN_OP bool mx_run_op_concat_int(mx_t *vm, mx_val_t *base, const mx_code_rrr_rec_t *op, bool is_int_first) {
+    uint32_t text = op->a;
+    uint32_t number = op->b;
+    if (is_int_first) {
+        text = op->b;
+        number = op->a;
+    }
+    mx_str_t *s = mx_ref_obj(base[text].ref);
+    if (!mx_str_can_join(s->len, MX_STR_INT_DIGITS)) {
+        return false;
+    } else {
+        base[op->out] = mx_val_ref(mx_ref_pin(mx_str_concat_int(vm, s, base[number].i64, is_int_first)));
+        return true;
+    }
 }
 
 MX_RUN_OP void mx_run_op_tostr_i64(mx_t *vm, mx_val_t *base, const mx_code_rr_t *op) {
@@ -153,8 +173,12 @@ MX_RUN_OP void mx_run_op_tostr_f64(mx_t *vm, mx_val_t *base, const mx_code_rr_t 
 
 MX_RUN_OP void mx_run_op_varargs(mx_t *vm, mx_val_t *base, const mx_code_varargs_t *op, uint32_t frame) {
     uint32_t n = (uint32_t)base[frame].bits;
-    mx_obj_table_t *pack = mx_table_new_pack(vm, (const mx_obj_t *)(base + frame + 2), n, op->has_n);
-    base[op->out] = mx_val_ref(mx_ref_pin(pack));
+    const mx_obj_t *vals = (const mx_obj_t *)(base + frame + 2);
+    if (op->is_kept) {
+        base[op->out].bits = mx_thread_varargs_keep(vm->thread, (uint32_t)(base - vm->thread->slots) - 2, vals, n);
+    } else {
+        base[op->out] = mx_val_ref(mx_ref_pin(mx_table_new_pack(vm, vals, n, op->has_n)));
+    }
 }
 
 #endif

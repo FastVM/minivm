@@ -18,15 +18,20 @@
 #define MX_STR_SHORT_MIN 1e-4
 #define MX_STR_SHORT_MAX 1e15
 #define MX_STR_FLAT_CONCAT_MAX 256
+#define MX_STR_LEN_MAX INT32_MAX
+#define MX_STR_JOIN_LARGE ((uint64_t)1 << 20)
+#define MX_STR_CACHE_MAX 23
+#define MX_STR_CACHE_SHIFT 48
 
 typedef struct mx_str_rope_t mx_str_rope_t;
 typedef struct mx_str_debug_t mx_str_debug_t;
 typedef struct mx_str_payload_t mx_str_payload_t;
-typedef union mx_str_cache_key_t mx_str_cache_key_t;
 
-union mx_str_cache_key_t {
-    char bytes[24];
-    uint64_t words[3];
+typedef struct mx_str_staged_t mx_str_staged_t;
+
+struct mx_str_staged_t {
+    size_t len;
+    size_t taken;
 };
 
 struct mx_str_payload_t {
@@ -44,6 +49,7 @@ struct mx_str_t {
     uint32_t len;
     char *buf;
     uint32_t hash;
+    uint32_t look;
     bool is_pooled: 1;
     bool is_rope: 1;
     bool is_interned: 1;
@@ -58,7 +64,7 @@ struct mx_str_t {
     };
 };
 
-#define MX_STR_TAIL_HEADER (offsetof(mx_str_t, hash) + sizeof(uint32_t) + 1)
+#define MX_STR_TAIL_HEADER (offsetof(mx_str_t, look) + sizeof(uint32_t) + 1)
 _Static_assert(MX_STR_TAIL_HEADER <= offsetof(mx_str_t, cap), "tail bytes follow the flags");
 
 static inline size_t mx_str_tail_bytes(uint32_t len) {
@@ -83,19 +89,6 @@ struct mx_str_debug_t {
     mx_obj_t value;
 };
 
-static inline uint32_t mx_str_hashn(const char *bytes, size_t len) {
-    uint32_t ret = MX_VM_FNV_OFFSET;
-    for (size_t i = 0; i < len; i++) {
-        ret ^= (uint8_t)bytes[i];
-        ret *= MX_VM_FNV_PRIME;
-    }
-    if (ret == 0) {
-        return 1;
-    } else {
-        return ret;
-    }
-}
-
 static inline void mx_str_copy(char *dst, const char *src, uint32_t n) {
     if (n > 16) {
         memcpy(dst, src, n);
@@ -112,9 +105,91 @@ static inline void mx_str_copy(char *dst, const char *src, uint32_t n) {
     }
 }
 
+static inline uint64_t mx_str_word(const char *at) {
+    uint64_t word;
+    memcpy(&word, at, sizeof(word));
+    return word;
+}
+
+static inline uint32_t mx_str_half(const char *at) {
+    uint32_t half;
+    memcpy(&half, at, sizeof(half));
+    return half;
+}
+
+static inline uint64_t mx_str_mix(const char *at, uint32_t n) {
+    uint64_t a = 0;
+    uint64_t b = 0;
+    if (n >= 16) {
+        a = mx_str_word(at) * MX_VM_HASH_MULT + mx_str_word(at + 8);
+        b = mx_str_word(at + n - 8);
+    } else if (n >= 8) {
+        a = mx_str_word(at);
+        b = mx_str_word(at + n - 8);
+    } else if (n >= 4) {
+        a = mx_str_half(at) | ((uint64_t)mx_str_half(at + n - 4) << 32);
+    } else if (n > 0) {
+        a = (uint8_t)at[0] | ((uint64_t)(uint8_t)at[n / 2] << 8) | ((uint64_t)(uint8_t)at[n - 1] << 16);
+    }
+    return ((a * MX_VM_HASH_MULT + b) * MX_VM_HASH_MULT + n) * MX_VM_HASH_MULT;
+}
+
+static inline uint32_t mx_str_mix_hash(uint64_t mix) {
+    uint32_t ret = (uint32_t)(mix >> 32);
+    if (ret == 0) {
+        return 1;
+    } else {
+        return ret;
+    }
+}
+
+static inline uint32_t mx_str_hashn(const char *bytes, size_t len) {
+    if (len <= MX_STR_CACHE_MAX) {
+        return mx_str_mix_hash(mx_str_mix(bytes, (uint32_t)len));
+    } else {
+        uint32_t ret = MX_VM_FNV_OFFSET;
+        for (size_t i = 0; i < len; i++) {
+            ret ^= (uint8_t)bytes[i];
+            ret *= MX_VM_FNV_PRIME;
+        }
+        if (ret == 0) {
+            return 1;
+        } else {
+            return ret;
+        }
+    }
+}
+
+static inline size_t mx_str_cache_slot(uint64_t mix) {
+    return (size_t)(mix >> 32) & (MX_VM_STR_CACHE - 1);
+}
+
+static inline uint64_t mx_str_cache_tag(uint64_t mix) {
+    return (mix | (UINT64_C(1) << MX_STR_CACHE_SHIFT)) & ~((UINT64_C(1) << MX_STR_CACHE_SHIFT) - 1);
+}
+
+static inline bool mx_str_is_same(const char *a, const char *b, uint32_t n) {
+    if (n > 24) {
+        return memcmp(a, b, n) == 0;
+    } else if (n >= 16) {
+        return mx_str_word(a) == mx_str_word(b) && mx_str_word(a + 8) == mx_str_word(b + 8) && mx_str_word(a + n - 8) == mx_str_word(b + n - 8);
+    } else if (n >= 8) {
+        return mx_str_word(a) == mx_str_word(b) && mx_str_word(a + n - 8) == mx_str_word(b + n - 8);
+    } else if (n >= 4) {
+        return mx_str_half(a) == mx_str_half(b) && mx_str_half(a + n - 4) == mx_str_half(b + n - 4);
+    } else {
+        uint32_t i = 0;
+        while (i < n && a[i] == b[i]) {
+            i += 1;
+        }
+        return i == n;
+    }
+}
+
 static inline uint32_t mx_str_content_hash(mx_str_t *buf) {
     if (buf->hash == 0) {
         buf->hash = mx_str_hashn(buf->buf, buf->len);
+        buf->look = buf->hash;
     }
     return buf->hash;
 }
@@ -133,12 +208,32 @@ void mx_str_reserve(mx_str_t *buf, uint32_t need);
 mx_str_t *mx_str_new_gc(mx_t *vm);
 mx_str_t *mx_str_new_gc_sized(mx_t *vm, uint32_t len);
 mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap);
-mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len);
+mx_str_t *mx_str_cache_add(mx_t *vm, uint64_t mix, const char *bytes, uint32_t len) __attribute__((noinline));
 mx_str_t *mx_str_from_cstr_gc(mx_t *vm, const char *str);
 mx_str_t *mx_str_new_rope_gc(mx_t *vm, mx_str_t *l, mx_str_t *r);
 mx_str_t *mx_str_int_new(mx_t *vm, int64_t v);
 mx_str_t *mx_str_of_int(mx_t *vm, int64_t v);
 mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first);
+bool mx_str_can_join_slow(uint32_t a, uint32_t b);
+
+static inline mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
+    uint64_t mix = mx_str_mix(bytes, len);
+    uint64_t bits = vm->str_cache[mx_str_cache_slot(mix)] ^ mx_str_cache_tag(mix);
+    mx_str_t *have = (mx_str_t *)(uintptr_t)bits;
+    if ((bits >> MX_STR_CACHE_SHIFT) == 0 && have->len == len && mx_str_is_same(have->buf, bytes, len)) {
+        return have;
+    } else {
+        return mx_str_cache_add(vm, mix, bytes, len);
+    }
+}
+
+static inline bool mx_str_can_join(uint32_t a, uint32_t b) {
+    if ((uint64_t)a + b < MX_STR_JOIN_LARGE) {
+        return true;
+    } else {
+        return mx_str_can_join_slow(a, b);
+    }
+}
 
 char *mx_str_sprintf(const char *fmt, ...);
 char *mx_str_vsprintf(const char *fmt, va_list ap);
@@ -149,6 +244,10 @@ void mx_str_format(mx_str_t *buf, const char *fmt, ...);
 void mx_str_vformat(mx_str_t *buf, const char *fmt, va_list ap);
 bool mx_str_append(mx_str_t *buf, const char *data, uint32_t len);
 void mx_str_append_byte(mx_str_t *buf, char c);
+bool mx_str_from_codes(char *dst, const mx_obj_t *codes, size_t n);
+mx_str_staged_t mx_str_stage(char *dst, size_t cap, const mx_obj_t *vals, size_t n);
+uint32_t mx_str_int_len(int64_t v);
+void mx_str_int_write(char *dst, int64_t v, uint32_t len);
 uint32_t mx_str_int_digits(char *tmp, int64_t v);
 void mx_str_append_int(mx_str_t *buf, int64_t v);
 void mx_str_obj_debug(mx_str_t *out, size_t indent, const char *prefix, mx_obj_t value, mx_str_debug_t *link);

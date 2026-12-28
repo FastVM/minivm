@@ -23,17 +23,37 @@ bool mx_mem_refill(void) {
     bool is_full = true;
     for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
         if (mx_mem_state.reserve[i] == NULL) {
-            mx_mem_state.reserve[i] = malloc(MX_MEM_RESERVE_BYTES);
+            void *chunk = mmap(NULL, MX_MEM_RESERVE_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (chunk != MAP_FAILED) {
+                mx_mem_state.reserve[i] = chunk;
+            }
         }
         is_full = is_full && mx_mem_state.reserve[i] != NULL;
     }
     return is_full;
 }
 
+bool mx_mem_yield(void) {
+    size_t i = 0;
+    while (i < MX_MEM_RESERVE_CHUNKS && mx_mem_state.reserve[i] == NULL) {
+        i += 1;
+    }
+    if (i == MX_MEM_RESERVE_CHUNKS) {
+        return false;
+    } else {
+        munmap(mx_mem_state.reserve[i], MX_MEM_RESERVE_BYTES);
+        mx_mem_state.reserve[i] = NULL;
+        mx_mem_flag_low();
+        return true;
+    }
+}
+
 void mx_mem_release(void) {
     for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
-        free(mx_mem_state.reserve[i]);
-        mx_mem_state.reserve[i] = NULL;
+        if (mx_mem_state.reserve[i] != NULL) {
+            munmap(mx_mem_state.reserve[i], MX_MEM_RESERVE_BYTES);
+            mx_mem_state.reserve[i] = NULL;
+        }
     }
 }
 
@@ -70,24 +90,18 @@ void mx_mem_exhausted(void) {
 }
 
 void *mx_mem_recover(void *ptr, size_t size, bool is_zeroed) {
-    for (size_t i = 0; i < MX_MEM_RESERVE_CHUNKS; i++) {
-        if (mx_mem_state.reserve[i] != NULL) {
-            free(mx_mem_state.reserve[i]);
-            mx_mem_state.reserve[i] = NULL;
-            mx_mem_flag_low();
-            void *out;
-            if (is_zeroed) {
-                out = calloc(1, size);
-            } else {
-                out = realloc(ptr, size);
-            }
-            if (out != NULL) {
-                return out;
-            }
+    void *out = NULL;
+    while (out == NULL && mx_mem_yield()) {
+        if (is_zeroed) {
+            out = calloc(1, size);
+        } else {
+            out = realloc(ptr, size);
         }
     }
-    mx_mem_exhausted();
-    return NULL;
+    if (out == NULL) {
+        mx_mem_exhausted();
+    }
+    return out;
 }
 
 void *mx_mem_alloc(size_t size) {

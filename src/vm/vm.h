@@ -18,6 +18,7 @@
 #define MX_MEM_RESERVE_BYTES ((size_t)4 << 20)
 #define MX_MEM_RESERVE_CHUNKS 2
 #define MX_VM_INT_STRS 1024
+#define MX_VM_STR_CACHE 16384
 #define MX_VM_CHUNK_CACHE 256
 #define MX_VM_WHERE_CACHE 16
 #define MX_ERROR_WHERE_CAP 96
@@ -25,6 +26,8 @@
 #define MX_VM_FNV_PRIME 0x01000193
 #define MX_VM_HASH_MULT UINT64_C(0x9E3779B97F4A7C15)
 #define MX_STATS_HOPS 160
+#define MX_JIT_SPILL_WORDS 400
+#define MX_JIT_LANE_WORDS 4
 
 #if !defined(MX_JIT_THRESHOLD_DEFAULT)
 #define MX_JIT_THRESHOLD_DEFAULT 10
@@ -42,7 +45,18 @@ enum {
     MX_KIND_BLOCK,
     MX_KIND_ERROR,
     MX_KIND_LIGHTUSERDATA,
+    MX_KIND_VARARGS,
     MX_KIND_FIRST_DATA,
+};
+
+typedef uint8_t mx_opt_phase_t;
+enum {
+    MX_OPT_PHASE_BUILD,
+    MX_OPT_PHASE_OPTIMIZE,
+    MX_OPT_PHASE_SCHEDULE,
+    MX_OPT_PHASE_ALLOC,
+    MX_OPT_PHASE_EMIT,
+    MX_OPT_PHASE_COUNT,
 };
 
 typedef struct mx_arena_t mx_arena_t;
@@ -51,6 +65,7 @@ typedef struct mx_str_t mx_str_t;
 typedef struct mx_t mx_t;
 typedef struct mx_error_t mx_error_t;
 typedef struct mx_ir_block_t mx_ir_block_t;
+typedef struct mx_ir_func_t mx_ir_func_t;
 typedef struct mx_obj_closure_t mx_obj_closure_t;
 typedef struct mx_obj_upval_t mx_obj_upval_t;
 typedef struct mx_obj_table_t mx_obj_table_t;
@@ -64,15 +79,19 @@ typedef struct mx_unit_t mx_unit_t;
 typedef struct mx_unit_slots_t mx_unit_slots_t;
 typedef struct mx_unit_pins_t mx_unit_pins_t;
 typedef struct mx_unit_chunks_t mx_unit_chunks_t;
+typedef struct mx_unit_ref_t mx_unit_ref_t;
 typedef struct mx_resume_t mx_resume_t;
 typedef struct mx_location_range_t mx_location_range_t;
 typedef struct mx_kind_info_t mx_kind_info_t;
 typedef struct mx_scratch_t mx_scratch_t;
 typedef struct mx_lua_t mx_lua_t;
+typedef struct mx_lua_hook_t mx_lua_hook_t;
 typedef struct mx_gc_t mx_gc_t;
 typedef struct mx_std_state_t mx_std_state_t;
 typedef struct mx_kind_vec_t mx_kind_vec_t;
+typedef struct mx_std_api_t mx_std_api_t;
 typedef int32_t mx_std_fn_t(mx_std_state_t *ls);
+typedef int32_t mx_std_kfn_t(mx_std_state_t *ls, int32_t status, intptr_t ctx);
 
 struct mx_arena_chunk_t {
     mx_arena_chunk_t *next;
@@ -167,6 +186,7 @@ struct mx_obj_t {
 typedef uint8_t mx_run_pending_kind_t;
 enum {
     MX_RUN_PENDING_KIND_CALL,
+    MX_RUN_PENDING_KIND_OVER,
     MX_RUN_PENDING_KIND_PROTECT,
     MX_RUN_PENDING_KIND_PROTECT_MSGH,
     MX_RUN_PENDING_KIND_CALLCC,
@@ -175,8 +195,7 @@ enum {
     MX_RUN_PENDING_KIND_YIELD,
     MX_RUN_PENDING_KIND_KJUMP,
     MX_RUN_PENDING_KIND_YIELDK,
-    MX_RUN_PENDING_KIND_CALLK,
-    MX_RUN_PENDING_KIND_PCALLK,
+    MX_RUN_PENDING_KIND_YIELD_OUT,
 };
 
 struct mx_obj_head_t {
@@ -193,16 +212,27 @@ struct mx_obj_head_t {
 
 _Static_assert(sizeof(mx_obj_head_t) == 4, "head layout");
 
+typedef uint8_t mx_hook_event_t;
+enum {
+    MX_HOOK_EVENT_STEP,
+    MX_HOOK_EVENT_CALL,
+    MX_HOOK_EVENT_RETURN,
+    MX_HOOK_EVENT_TAIL,
+    MX_HOOK_EVENT_RETURN_VALS,
+};
+
 typedef bool mx_gc_finalizer_t(mx_t *vm);
-typedef mx_obj_t mx_hook_cb_t(mx_t *vm, mx_thread_t *th, const mx_resume_t *at, uint32_t event);
+typedef mx_obj_t mx_hook_cb_t(mx_t *vm, mx_thread_t *th, const mx_resume_t *at, mx_hook_event_t event);
 typedef mx_obj_t mx_tbc_cb_t(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t err);
 typedef void mx_cont_cb_t(mx_t *vm, mx_obj_t k);
+typedef mx_obj_t mx_halt_cb_t(mx_t *vm);
 
 typedef struct mx_kinds_t mx_kinds_t;
 typedef struct mx_meta_std_t mx_meta_std_t;
 typedef struct mx_tbc_t mx_tbc_t;
 typedef struct mx_tbcs_t mx_tbcs_t;
 typedef struct mx_run_pending_t mx_run_pending_t;
+typedef struct mx_pending_cont_t mx_pending_cont_t;
 typedef struct mx_pending_t mx_pending_t;
 typedef struct mx_hooks_t mx_hooks_t;
 typedef struct mx_arenas_t mx_arenas_t;
@@ -263,13 +293,17 @@ struct mx_run_pending_t {
     mx_run_pending_kind_t kind;
 };
 
+struct mx_pending_cont_t {
+    mx_std_kfn_t *k;
+    intptr_t ctx;
+    int32_t status;
+};
+
 struct mx_pending_t {
     mx_run_pending_t call;
     mx_obj_t *args;
-    mx_obj_t cont[3];
+    mx_pending_cont_t cont;
     uint32_t cap;
-    uint32_t cont_nvals;
-    uint8_t cont_status;
     bool is_set: 1;
     bool is_ok: 1;
     bool is_cont: 1;
@@ -280,6 +314,7 @@ struct mx_hooks_t {
     mx_hook_cb_t *debug;
     mx_tbc_cb_t *tbc_unwind;
     mx_cont_cb_t *cont_done;
+    mx_halt_cb_t *halt;
 };
 
 struct mx_arenas_t {
@@ -306,6 +341,12 @@ struct mx_unit_chunks_t {
     size_t cap;
 };
 
+struct mx_unit_ref_t {
+    mx_obj_table_t *ptr;
+    mx_unit_ref_t *next;
+    bool is_shared: 1;
+};
+
 struct mx_unit_t {
     mx_unit_t *next;
     mx_arena_t ir;
@@ -315,11 +356,14 @@ struct mx_unit_t {
     mx_unit_pins_t pins;
     mx_unit_chunks_t jit_chunks;
     mx_unit_t *last_pinner;
+    mx_ir_func_t *onlys;
+    mx_unit_ref_t *refs;
     uint32_t pin_count;
     uint8_t mark;
     uint8_t old_mark;
     bool is_doomed: 1;
     bool has_old: 1;
+    bool has_young_ref: 1;
 };
 
 struct mx_code_scratch_t {
@@ -404,6 +448,15 @@ struct mx_stats_t {
     uint64_t call_ffi;
     uint64_t call_fast;
     uint32_t jit_versions;
+    uint32_t jit_again;
+    uint64_t jit_bytes;
+    uint64_t jit_ns;
+    uint32_t opt_compiles;
+    uint32_t opt_fails;
+    uint64_t opt_nodes;
+    uint64_t opt_hops;
+    uint64_t opt_bytes;
+    uint64_t opt_ns[MX_OPT_PHASE_COUNT];
     uint64_t jit_enters;
     uint64_t jit_exits[MX_STATS_HOPS];
 };
@@ -416,6 +469,9 @@ typedef struct mx_jit_label_t mx_jit_label_t;
 typedef struct mx_jit_pend_t mx_jit_pend_t;
 typedef struct mx_jit_refs_t mx_jit_refs_t;
 typedef struct mx_jit_chunk_t mx_jit_chunk_t;
+typedef struct mx_opt_t mx_opt_t;
+typedef struct mx_opt_note_t mx_opt_note_t;
+typedef struct mx_opt_fields_t mx_opt_fields_t;
 
 struct mx_jit_chunk_t {
     uint32_t owners;
@@ -441,9 +497,10 @@ struct mx_jit_bit_t {
 };
 
 struct mx_jit_layout_t {
-    mx_jit_bit_t table_plain;
-    mx_jit_bit_t table_size;
+    mx_jit_bit_t hash_room;
+    mx_jit_bit_t hash_size;
     mx_jit_bit_t table_int_hash;
+    mx_jit_bit_t table_index_hash;
     mx_jit_bit_t head_barrier;
     mx_jit_bit_t head_black;
     mx_jit_bit_t rec_cell_out;
@@ -491,13 +548,27 @@ struct mx_jit_t {
     void **slots;
     mx_jit_label_t *labels;
     mx_jit_pend_t *pend;
+    mx_opt_t *opt;
     mx_jit_refs_t refs;
     uintptr_t hop_keys[512];
     uint8_t hop_vals[512];
     uint64_t room[64];
     mx_jit_layout_t layout;
+    uint64_t spill[MX_JIT_SPILL_WORDS];
+    uint64_t lanes[MX_JIT_LANE_WORDS];
+    uint64_t deep;
+    uint64_t deep_max;
+    uint64_t miss_at;
+    const mx_opt_note_t *miss_note;
+    uint64_t miss_ref;
     uint32_t threshold;
+    uint64_t wait;
+    uint32_t heat;
+    uint32_t far;
+    uint32_t appends;
+    uint32_t pokes;
     uint32_t poll_len;
+    bool is_lean: 1;
 };
 
 struct mx_t {
@@ -539,6 +610,7 @@ struct mx_t {
     uint64_t run_token;
     uint64_t token_cur;
     uint32_t call_depth;
+    uint32_t nhooks;
 
     mx_rets_t rets;
     mx_rets_stack_t rets_saved;
@@ -551,7 +623,7 @@ struct mx_t {
 
     mx_interns_t interns;
     mx_obj_t char_strs[256];
-    mx_str_t *str_cache[2048];
+    uint64_t str_cache[MX_VM_STR_CACHE];
     mx_rep_cache_t rep_cache[64];
     mx_str_t *int_strs[MX_VM_INT_STRS];
     mx_chunk_cache_t chunk_cache[MX_VM_CHUNK_CACHE];
@@ -574,6 +646,7 @@ struct mx_vm_opts_t {
 };
 
 bool mx_mem_refill(void);
+bool mx_mem_yield(void);
 void mx_mem_release(void);
 void mx_mem_flag_low(void);
 void mx_mem_attach(mx_t *vm);
@@ -624,6 +697,16 @@ static inline void *mx_arena_alloc(mx_arena_t *arena, size_t size) {
 
 static inline void *mx_arena_alloc_bytes(mx_arena_t *arena, size_t size) {
     return mx_arena_take(arena, size, 1);
+}
+
+static inline bool mx_arena_extend(mx_arena_t *arena, const void *ptr, size_t size, size_t grown) {
+    mx_arena_chunk_t *cur = arena->chunks;
+    if (cur != NULL && ptr != NULL && (const uint8_t *)ptr + size == (const uint8_t *)cur + cur->used && cur->used - size + grown <= cur->size) {
+        cur->used += grown - size;
+        return true;
+    } else {
+        return false;
+    }
 }
 
 static inline size_t mx_unit_bytes(const mx_unit_t *unit) {

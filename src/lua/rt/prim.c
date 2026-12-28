@@ -10,7 +10,7 @@
 void mx_prim_table_append(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
     int64_t start = mx_obj_get_int(args[1]);
-    if (nargs > 2 && start - 1 == (int64_t)t->array_len && !t->has_int_hash) {
+    if (nargs > 2 && start - 1 == (int64_t)t->array_len && !t->has_index_hash) {
         mx_table_array_reserve(vm, t, t->array_len + (uint32_t)(nargs - 2));
     }
     for (size_t i = 2; i < nargs; i++) {
@@ -23,6 +23,16 @@ void mx_prim_table_append(mx_t *vm, size_t nargs, mx_obj_t *args) {
 void mx_prim_pack(mx_t *vm, size_t nargs, mx_obj_t *args) {
     args[0] = mx_obj_of_table(mx_table_new_pack(vm, args, (uint32_t)nargs, true));
     vm->rets.len = 1;
+}
+
+bool mx_prim_list_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    args[0] = mx_obj_of_table(mx_table_new_list(vm, args, (uint32_t)nargs));
+    vm->rets.len = 1;
+    return true;
+}
+
+void mx_prim_list(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    mx_prim_list_fast(vm, nargs, args);
 }
 
 mx_obj_t mx_prim_for_fail(mx_t *vm, const char *what, mx_obj_t bad) {
@@ -154,17 +164,17 @@ void mx_prim_close_check(mx_t *vm, size_t nargs, mx_obj_t *args) {
     if (is_live && mx_obj_is_nil(mx_prim_close_handler(vm, v))) {
         args[0] = mx_error_raw(vm, "variable '%s' got a non-closable value", mx_obj_get_string(args[1])->buf);
     } else if (is_live) {
-        if (vm->tbcs.len == vm->tbcs.cap) {
-            vm->tbcs.cap = vm->tbcs.cap * 2 + 8;
-            vm->tbcs.ptr = mx_mem_realloc(vm->tbcs.ptr, sizeof(mx_tbc_t) * vm->tbcs.cap);
-        }
-        vm->tbcs.ptr[vm->tbcs.len] = (mx_tbc_t) {
-            .value = v,
-            .thread = vm->thread,
-            .at = vm->thread->frame,
-        };
-        vm->tbcs.len += 1;
+        mx_prim_tbc_note(vm, (mx_tbc_t) { .value = v, .thread = vm->thread, .at = vm->thread->frame });
     }
+}
+
+void mx_prim_tbc_note(mx_t *vm, mx_tbc_t tbc) {
+    if (vm->tbcs.len == vm->tbcs.cap) {
+        vm->tbcs.cap = vm->tbcs.cap * 2 + 8;
+        vm->tbcs.ptr = mx_mem_realloc(vm->tbcs.ptr, sizeof(mx_tbc_t) * vm->tbcs.cap);
+    }
+    vm->tbcs.ptr[vm->tbcs.len] = tbc;
+    vm->tbcs.len += 1;
 }
 
 void mx_prim_close_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -192,35 +202,52 @@ void mx_prim_close_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
 }
 
-mx_obj_t mx_prim_tbc_unwind(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t err) {
-    uint32_t i = vm->tbcs.len;
-    while (i > 0) {
-        i -= 1;
-        if (i < vm->tbcs.len && vm->tbcs.ptr[i].thread == th && vm->tbcs.ptr[i].at >= from) {
-            mx_tbc_t tbc = vm->tbcs.ptr[i];
-            memmove(&vm->tbcs.ptr[i], &vm->tbcs.ptr[i + 1], sizeof(mx_tbc_t) * (vm->tbcs.len - i - 1));
-            vm->tbcs.len -= 1;
-            mx_obj_t handler = mx_prim_close_handler(vm, tbc.value);
-            mx_obj_t second;
-            uint32_t n;
-            if (mx_obj_is_error(err)) {
-                second = mx_error_payload(err);
-                n = 2;
-            } else {
-                second = mx_obj_of_nil();
-                n = 1;
-            }
-            mx_obj_t *pair = (mx_obj_t[2]) {tbc.value, second};
-            mx_vm_hold(vm, err);
-            mx_obj_t got = mx_call(vm, handler, n, pair);
-            mx_vm_release(vm);
-            if (mx_obj_is_error(got)) {
-                err = got;
-            }
-            i = vm->tbcs.len;
+mx_prim_tbc_t mx_prim_tbc_take(mx_t *vm, const mx_thread_t *th, uint32_t from) {
+    uint32_t last = vm->tbcs.len;
+    for (uint32_t i = 0; i < vm->tbcs.len; i++) {
+        if (vm->tbcs.ptr[i].thread == th && vm->tbcs.ptr[i].at >= from) {
+            vm->tbcs.ptr[i].at = from;
+            last = i;
         }
     }
-    return err;
+    if (last == vm->tbcs.len) {
+        return (mx_prim_tbc_t) { .value = mx_obj_of_nil(), .handler = mx_obj_of_nil() };
+    } else {
+        mx_obj_t value = vm->tbcs.ptr[last].value;
+        memmove(&vm->tbcs.ptr[last], &vm->tbcs.ptr[last + 1], sizeof(mx_tbc_t) * (vm->tbcs.len - last - 1));
+        vm->tbcs.len -= 1;
+        return (mx_prim_tbc_t) { .value = value, .handler = mx_prim_close_handler(vm, value), .is_found = true };
+    }
+}
+
+mx_obj_t mx_prim_tbc_call(mx_t *vm, const mx_prim_tbc_t *tbc, mx_obj_t err) {
+    mx_obj_t second;
+    uint32_t n;
+    if (mx_obj_is_error(err)) {
+        second = mx_error_payload(err);
+        n = 2;
+    } else {
+        second = mx_obj_of_nil();
+        n = 1;
+    }
+    mx_vm_hold(vm, err);
+    mx_obj_t got = mx_call(vm, tbc->handler, n, (mx_obj_t[2]) { tbc->value, second });
+    mx_obj_t held = mx_vm_release(vm);
+    if (mx_obj_is_error(got)) {
+        return got;
+    } else {
+        return held;
+    }
+}
+
+mx_obj_t mx_prim_tbc_unwind(mx_t *vm, mx_thread_t *th, uint32_t from, mx_obj_t err) {
+    mx_obj_t cur = err;
+    mx_prim_tbc_t tbc = mx_prim_tbc_take(vm, th, from);
+    while (tbc.is_found) {
+        cur = mx_prim_tbc_call(vm, &tbc, cur);
+        tbc = mx_prim_tbc_take(vm, th, from);
+    }
+    return cur;
 }
 
 void mx_prim_protect_result(mx_t *vm, mx_obj_t got) {

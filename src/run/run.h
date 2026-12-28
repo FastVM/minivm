@@ -15,6 +15,7 @@
 #define MX_RUN_SMALL 16
 #define MX_RUN_MAX_CHAIN 2000
 #define MX_RUN_C_DEPTH 200
+#define MX_RUN_MSGH_ROOM 20
 #define MX_RUN_KEY_HOOKED (UINT64_C(1) << 63)
 #define MX_RUN_KEY_RESUMED (UINT64_C(1) << 62)
 #define MX_RUN_SLOT_APPENDED (UINT32_MAX - 1)
@@ -46,6 +47,7 @@ struct mx_run_entry_t {
     uint32_t base;
     uint32_t nargs;
     mx_run_start_t start;
+    bool is_nested: 1;
 };
 
 struct mx_run_result_t {
@@ -143,6 +145,12 @@ static inline bool mx_run_rest_fits(const uint8_t *code, uint32_t n, const mx_re
     return true;
 }
 
+static inline void mx_run_rets_blank(mx_t *vm) {
+    for (uint32_t i = 0; i < vm->rets.len; i++) {
+        vm->rets.vals[i] = mx_obj_of_nil();
+    }
+}
+
 void mx_run_cache_put(mx_t *vm, mx_unit_t *owner, mx_resume_cache_t *cache, uint64_t key, uint8_t *code);
 void mx_run_rec_put(mx_t *vm, const mx_resume_t *rec, uint64_t key, uint8_t *code);
 mx_ffi_fast_t *mx_run_fast_of(const mx_t *vm, mx_ffi_t *fn);
@@ -154,12 +162,13 @@ bool mx_run_chain_level(const mx_obj_table_t *tbl, uint32_t hash, mx_code_level_
 bool mx_run_chain_of(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_code_chain_t *chain);
 bool mx_run_chain_same(const mx_code_chain_t *a, const mx_code_chain_t *b);
 void mx_run_chain_note(mx_t *vm, const mx_version_t *rb, mx_code_get_sk_t *op, mx_obj_table_t *tbl) __attribute__((noinline));
+mx_code_class_t mx_run_class_of(mx_t *vm, const mx_obj_table_t *tbl);
 mx_run_found_t mx_run_get(mx_t *vm, mx_obj_t t, mx_obj_t key);
 mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn);
 mx_code_way_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, mx_code_way_t *ways);
 bool mx_run_set_is_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
-bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key);
+bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key, mx_kind_t kind);
 mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uint32_t *slot);
 const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, mx_code_void_t *desc, uint8_t *next_ip);
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b);
@@ -171,6 +180,7 @@ mx_run_meta_call_t mx_run_arith_closure(mx_t *vm, mx_op_t op, const mx_obj_t *ar
 mx_version_t *mx_run_push(mx_t *vm, mx_thread_t *th, uint32_t p, uintptr_t link, const mx_resume_t *rec, mx_obj_t fn, const mx_obj_t *args, uint32_t n);
 mx_ffi_t *mx_run_std_meta(const mx_t *vm, mx_op_t op);
 mx_run_meta_call_t mx_run_eq_closure(mx_t *vm, mx_obj_t a, mx_obj_t b);
+mx_code_way_t *mx_run_ways_new(const mx_version_t *rb);
 mx_code_way_t *mx_run_meta_ways_at(mx_t *vm, const mx_version_t *rb, uint8_t *ip);
 void mx_run_meta_way_note(mx_t *vm, const mx_version_t *rb, mx_code_way_t *ways, mx_op_t op, mx_obj_t a, mx_obj_t fn, uint8_t *code);
 void mx_run_spill(mx_val_t *base, uint32_t frame, const mx_obj_t *extra, uint32_t n);
@@ -183,6 +193,9 @@ bool mx_run_is_type_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);
 bool mx_run_is_yield_site(const mx_code_call_t *op, mx_ffi_t *ffi);
 bool mx_run_is_resume_site(const mx_code_call_t *op, mx_ffi_t *ffi);
 bool mx_run_is_resumable(const mx_thread_t *co);
+mx_obj_t mx_run_overflow(mx_t *vm);
+mx_obj_t mx_run_c_overflow(mx_t *vm);
+mx_obj_t mx_run_hook_vals(mx_t *vm, mx_thread_t *th, const mx_resume_t *rec, const mx_obj_t *vals, uint32_t n) __attribute__((noinline));
 mx_obj_t mx_run_msgh(mx_t *vm, mx_obj_t handler, mx_obj_t err);
 mx_obj_t mx_run_wrap_error(mx_t *vm, const mx_resume_t *rec, mx_obj_t err);
 bool mx_run_collect(mx_t *vm);
@@ -190,6 +203,7 @@ mx_run_result_t mx_run_body(mx_t *vm, const mx_run_entry_t *entry) __attribute__
 
 mx_obj_t mx_call(mx_t *vm, mx_obj_t fn, uint32_t nargs, const mx_obj_t *args);
 mx_obj_t mx_pcall(mx_t *vm, mx_obj_t fn, uint32_t nargs, const mx_obj_t *args, mx_obj_t handler);
+mx_run_result_t mx_call_nested(mx_t *vm, mx_obj_t fn, uint32_t nargs, const mx_obj_t *args, mx_obj_t handler, mx_link_tag_t tag);
 mx_run_result_t mx_resume(mx_t *vm, mx_thread_t *co, uint32_t nargs, const mx_obj_t *args);
 void mx_call_pend(mx_t *vm, mx_run_pending_kind_t kind, mx_obj_t fn, mx_obj_t extra, mx_thread_t *thread, uint32_t nargs, const mx_obj_t *args);
 mx_obj_t mx_call_meta(mx_t *vm, mx_obj_t fn, uint32_t nargs, const mx_obj_t *args);

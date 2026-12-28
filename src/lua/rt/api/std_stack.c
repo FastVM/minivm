@@ -23,6 +23,7 @@ mx_std_state_t mx_std_state_enter(mx_t *vm, mx_obj_t *args, int32_t nargs, const
         .th = th,
         .base = base,
         .top = nargs,
+        .nargs = nargs,
         .error = mx_obj_of_nil(),
         .fnname = fnname,
         .upvals = upvals,
@@ -78,7 +79,7 @@ void mx_std_sync(mx_std_state_t *ls) {
 
 bool mx_std_grow(mx_std_state_t *ls, int32_t extra) {
     uint64_t need = (uint64_t)ls->base + 2 * ((uint64_t)ls->top + (uint64_t)extra) + MX_RUN_SLACK;
-    if (need > ls->th->limit || extra >= 1000000) {
+    if (need > ls->th->limit || (int64_t)ls->top + extra >= MX_STD_STACK_MAX) {
         return false;
     } else {
         mx_thread_reserve(ls->vm, ls->th, (uint32_t)need);
@@ -89,7 +90,12 @@ bool mx_std_grow(mx_std_state_t *ls, int32_t extra) {
 const mx_resume_t *mx_std_site(mx_std_state_t *ls) {
     mx_thread_t *th = ls->th;
     if (th->frame != MX_THREAD_NONE && th->frame + 4 == ls->base) {
-        return (const mx_resume_t *)th->slots[th->frame + 1].bits;
+        const mx_resume_t *site = (const mx_resume_t *)th->slots[th->frame + 1].bits;
+        if (site != NULL && site->site->func->is_hidden) {
+            return NULL;
+        } else {
+            return site;
+        }
     } else {
         return NULL;
     }
@@ -99,6 +105,8 @@ mx_varname_t mx_std_site_name(mx_std_state_t *ls) {
     const mx_resume_t *site = mx_std_site(ls);
     if (site == NULL) {
         return (mx_varname_t) { .name = NULL, .kind = MX_VARHINT_NONE };
+    } else if (site->is_meta) {
+        return (mx_varname_t) { .name = mx_op_names[site->meta], .kind = MX_VARHINT_FIELD };
     } else {
         return mx_resume_range(site).names[0];
     }
@@ -113,9 +121,9 @@ void mx_std_where(mx_std_state_t *ls, uint32_t level, mx_str_t *out) {
 
 mx_error_where_t mx_std_where_of(mx_std_state_t *ls, uint32_t level) {
     const mx_resume_t *site;
-    if (level == 1) {
+    if (level == 1 && !ls->is_hook) {
         site = mx_std_site(ls);
-    } else if (level > 1) {
+    } else if (level >= 1) {
         mx_frame_t f = mx_frame_at_level(ls->th, level);
         if (f.is_valid && f.is_lua) {
             site = f.at;
@@ -404,6 +412,8 @@ uint64_t mx_std_rawlen(mx_std_state_t *ls, mx_std_slot_t slot) {
         return 0;
     } else if (mx_obj_is_string(*at)) {
         return mx_obj_get_string(*at)->len;
+    } else if (mx_std_udata_is(ls->vm, *at)) {
+        return mx_table_udata(mx_obj_get_table(*at))->size;
     } else if (mx_obj_is_table(*at)) {
         return mx_obj_get_table(*at)->len;
     } else {
@@ -508,6 +518,9 @@ void mx_std_rawset(mx_std_state_t *ls, mx_std_slot_t table) {
     } else if (is_table && mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
         mx_std_pop(ls, 2);
         mx_std_error(ls, "index is NaN");
+    } else if (is_table && !mx_run_set_fits(mx_obj_get_table(*t), key, val.kind)) {
+        mx_std_pop(ls, 2);
+        mx_std_error_memory(ls);
     } else {
         if (is_table) {
             mx_table_set(ls->vm, mx_obj_get_table(*t), key, val);
@@ -529,7 +542,10 @@ mx_lua_type_t mx_std_rawgeti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i)
 void mx_std_rawseti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i) {
     mx_obj_t *t = mx_std_at(ls, table);
     mx_obj_t val = mx_std_slots(ls)[ls->top - 1];
-    if (t != NULL && mx_obj_is_table(*t)) {
+    bool is_table = t != NULL && mx_obj_is_table(*t);
+    if (is_table && !mx_run_set_fits(mx_obj_get_table(*t), mx_obj_of_int(i), val.kind)) {
+        mx_std_error_memory(ls);
+    } else if (is_table) {
         mx_table_set(ls->vm, mx_obj_get_table(*t), mx_obj_of_int(i), val);
     }
     mx_std_pop(ls, 1);
@@ -540,7 +556,7 @@ mx_lua_type_t mx_std_geti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i) {
     mx_obj_t *t = mx_std_at(ls, abs);
     if (t != NULL && mx_obj_is_table(*t)) {
         mx_obj_table_t *tbl = mx_obj_get_table(*t);
-        if (tbl->is_plain && tbl->meta == NULL) {
+        if (mx_table_is_plain(ls->vm, tbl) &&tbl->meta == NULL) {
             mx_std_push(ls, mx_table_get(tbl, mx_obj_of_int(i)));
             return mx_std_type(ls, -1);
         }
@@ -550,10 +566,24 @@ mx_lua_type_t mx_std_geti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i) {
 }
 
 void mx_std_seti(mx_std_state_t *ls, mx_std_slot_t table, int64_t i) {
-    mx_std_slot_t abs = mx_std_absindex(ls, table);
-    mx_std_pushinteger(ls, i);
-    mx_std_insert(ls, -2);
-    mx_std_settable(ls, abs);
+    mx_std_put(ls, 1, mx_std_at(ls, table), mx_obj_of_int(i));
+}
+
+void mx_std_put(mx_std_state_t *ls, mx_std_slot_t npop, const mx_obj_t *t, mx_obj_t key) {
+    mx_obj_t tv;
+    if (t != NULL) {
+        tv = *t;
+    } else {
+        tv = mx_obj_of_nil();
+    }
+    mx_std_sync(ls);
+    mx_obj_t got = mx_meta_newindex(ls->vm, tv, key, mx_std_slots(ls)[ls->top - 1]);
+    mx_std_pop(ls, npop);
+    if (mx_obj_is_error(got)) {
+        mx_error_locate(ls->vm, mx_obj_get_error(got), NULL);
+        ls->error = got;
+        mx_std_raise(ls);
+    }
 }
 
 mx_lua_type_t mx_std_getfield(mx_std_state_t *ls, mx_std_slot_t table, const char *key) {
@@ -573,10 +603,7 @@ mx_lua_type_t mx_std_getmetakey(mx_std_state_t *ls, mx_std_slot_t table, mx_lua_
 }
 
 void mx_std_setfield(mx_std_state_t *ls, mx_std_slot_t table, const char *key) {
-    mx_std_slot_t abs = mx_std_absindex(ls, table);
-    mx_std_push(ls, mx_obj_intern(ls->vm, key));
-    mx_std_insert(ls, -2);
-    mx_std_settable(ls, abs);
+    mx_std_put(ls, 1, mx_std_at(ls, table), mx_obj_intern(ls->vm, key));
 }
 
 bool mx_std_next(mx_std_state_t *ls, mx_std_slot_t table) {
@@ -587,7 +614,7 @@ bool mx_std_next(mx_std_state_t *ls, mx_std_slot_t table) {
     mx_obj_t *slots = mx_std_slots(ls);
     mx_table_pair_t pair = mx_table_pairs_next(ls->vm, mx_obj_get_table(*t), slots[ls->top - 1]);
     if (!pair.is_valid) {
-        mx_std_error(ls, "invalid key to 'next'");
+        mx_std_error_noloc(ls, "invalid key to 'next'");
         return false;
     } else if (mx_obj_is_nil(pair.key)) {
         mx_std_pop(ls, 1);
@@ -672,23 +699,7 @@ mx_lua_type_t mx_std_gettable(mx_std_state_t *ls, mx_std_slot_t table) {
 }
 
 void mx_std_settable(mx_std_state_t *ls, mx_std_slot_t table) {
-    mx_obj_t *t = mx_std_at(ls, table);
-    mx_obj_t tv;
-    if (t != NULL) {
-        tv = *t;
-    } else {
-        tv = mx_obj_of_nil();
-    }
-    mx_obj_t *slots = mx_std_slots(ls);
-    mx_obj_t key = slots[ls->top - 2];
-    mx_obj_t value = slots[ls->top - 1];
-    mx_obj_t got = mx_meta_newindex(ls->vm, tv, key, value);
-    mx_std_pop(ls, 2);
-    if (mx_obj_is_error(got)) {
-        mx_error_locate(ls->vm, mx_obj_get_error(got), NULL);
-        ls->error = got;
-        mx_std_raise(ls);
-    }
+    mx_std_put(ls, 2, mx_std_at(ls, table), mx_std_slots(ls)[ls->top - 2]);
 }
 
 bool mx_std_rawequal(mx_std_state_t *ls, mx_std_slot_t a, mx_std_slot_t b) {
@@ -770,14 +781,10 @@ mx_std_status_t mx_std_pcall(mx_std_state_t *ls, mx_std_slot_t nargs, mx_std_slo
     mx_std_sync(ls);
     mx_obj_t *slots = mx_std_slots(ls);
     mx_obj_t got = mx_pcall(ls->vm, slots[fn_slot], (uint32_t)nargs, slots + fn_slot + 1, handler);
-    if (mx_obj_is_error(got) && mx_obj_get_error(got)->is_in_handler) {
+    if (mx_obj_is_error(got)) {
         ls->top = fn_slot;
         mx_std_push(ls, mx_error_payload(got));
-        return MX_STD_ERR_HANDLER;
-    } else if (mx_obj_is_error(got)) {
-        ls->top = fn_slot;
-        mx_std_push(ls, mx_error_payload(got));
-        return MX_STD_ERR_RUNTIME;
+        return mx_std_status_of(got);
     } else {
         mx_std_take_rets(ls, fn_slot, nresults);
         return MX_STD_OK;

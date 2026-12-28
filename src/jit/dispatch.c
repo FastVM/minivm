@@ -9,6 +9,8 @@ uint32_t mx_jit_hop(mx_jit_cc_t *cc, mx_hop_t hop) {
         return mx_jit_return_inline(cc, &((const mx_code_return1_t *)(const void *)cc->ip)->v);
     } else if (hop == MX_HOP_RETURN0 && cc->ninline != 0) {
         return mx_jit_return_inline(cc, NULL);
+    } else if (hop == MX_HOP_RETURN && mx_jit_can_return_many(cc)) {
+        return mx_jit_return_many(cc);
     } else if (hop == MX_HOP_RETURN0 || hop == MX_HOP_RETURN1 || hop == MX_HOP_RETURN) {
         if (cc->ninline != 0) {
             mx_jit_flush(cc);
@@ -166,9 +168,37 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_jit_shift_i(cc, false, out, a, (int64_t)imm);
             return sizeof(mx_code_rri_t);
         }
-        case MX_HOP_SHL_I64_RR:
-        case MX_HOP_SHR_I64_RR:
-        case MX_HOP_IDIV_F64_RR:
+        case MX_HOP_SHL_I64_RR: {
+            mx_jit_shift_r(cc, true, out, ra, b);
+            return sizeof(mx_code_rrr_t);
+        }
+        case MX_HOP_SHR_I64_RR: {
+            mx_jit_shift_r(cc, false, out, ra, b);
+            return sizeof(mx_code_rrr_t);
+        }
+        case MX_HOP_SHL_I64_IR: {
+            mx_jit_shift_r(cc, true, out, ri, a);
+            return sizeof(mx_code_rri_t);
+        }
+        case MX_HOP_SHR_I64_IR: {
+            mx_jit_shift_r(cc, false, out, ri, a);
+            return sizeof(mx_code_rri_t);
+        }
+        case MX_HOP_IDIV_F64_RR: {
+            if (!mx_jit_floor_f64(cc, hop)) {
+                mx_jit_hop_call(cc, hop);
+                mx_jit_drop(cc, out);
+            }
+            return sizeof(mx_code_rrr_t);
+        }
+        case MX_HOP_IDIV_F64_RI:
+        case MX_HOP_MOD_F64_RI: {
+            if (!mx_jit_floor_f64(cc, hop)) {
+                mx_jit_hop_call(cc, hop);
+                mx_jit_drop(cc, out);
+            }
+            return sizeof(mx_code_rri_t);
+        }
         case MX_HOP_MOD_F64_RR:
         case MX_HOP_POW_F64_RR:
         case MX_HOP_POW_INT_INT: {
@@ -176,11 +206,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_jit_drop(cc, out);
             return sizeof(mx_code_rrr_t);
         }
-        case MX_HOP_SHL_I64_IR:
-        case MX_HOP_SHR_I64_IR:
-        case MX_HOP_IDIV_F64_RI:
         case MX_HOP_IDIV_F64_IR:
-        case MX_HOP_MOD_F64_RI:
         case MX_HOP_MOD_F64_IR:
         case MX_HOP_POW_F64_RI:
         case MX_HOP_POW_F64_IR: {
@@ -192,7 +218,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
         case MX_HOP_CONCAT_IS:
         case MX_HOP_CONCAT: {
             mx_jit_concat(cc, hop);
-            return sizeof(mx_code_rrr_t);
+            return sizeof(mx_code_rrr_rec_t);
         }
         case MX_HOP_ADD_F64_RR: {
             mx_jit_sse(cc, MX_X64_SSE_ADD, out, a, b);
@@ -290,17 +316,18 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_jit_varargs(cc);
             return sizeof(mx_code_varargs_t);
         }
-        case MX_HOP_TABLE_SET_SK: {
-            mx_jit_set_sk(cc);
-            return sizeof(mx_code_table_set_sk_t);
-        }
-        case MX_HOP_TABLE_SET_IR: {
-            mx_jit_set_int(cc, hop);
-            return sizeof(mx_code_table_set_ir_t);
-        }
+        case MX_HOP_TABLE_SET_SK:
+        case MX_HOP_TABLE_SET_IR:
         case MX_HOP_TABLE_SET_IK: {
-            mx_jit_set_int(cc, hop);
-            return sizeof(mx_code_table_set_ik_t);
+            uint32_t inlined = mx_jit_newindex(cc, hop);
+            if (inlined != UINT32_MAX) {
+                return inlined;
+            } else if (hop == MX_HOP_TABLE_SET_SK) {
+                mx_jit_set_sk(cc);
+            } else {
+                mx_jit_set_int(cc, hop);
+            }
+            return mx_jit_hop_bytes(hop);
         }
         case MX_HOP_TABLE_SET: {
             mx_jit_set_var(cc);
@@ -328,8 +355,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
         }
         case MX_HOP_CLOSURE: {
             const mx_code_closure_t *op = (const void *)cc->ip;
-            mx_jit_hop_call(cc, hop);
-            mx_jit_drop_all(cc);
+            mx_jit_closure(cc);
             return sizeof(*op) + op->child->func->nupvals * sizeof(mx_kind_t);
         }
         case MX_HOP_UPVAL_SET: {
@@ -337,7 +363,7 @@ uint32_t mx_jit_hop_op(mx_jit_cc_t *cc, mx_hop_t hop) {
             return sizeof(mx_code_upval_set_t);
         }
         case MX_HOP_CLOSE: {
-            mx_jit_hop_call(cc, hop);
+            mx_jit_close(cc);
             return sizeof(mx_code_close_t);
         }
         case MX_HOP_UPVAL_GUARD: {

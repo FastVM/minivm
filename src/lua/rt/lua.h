@@ -56,18 +56,49 @@ enum {
 
 extern const char *const mx_lua_coro_state_names[MX_LUA_CORO_STATE_COUNT];
 
+typedef uint8_t mx_lua_hook_event_t;
+enum {
+    MX_LUA_HOOK_EVENT_CALL,
+    MX_LUA_HOOK_EVENT_RETURN,
+    MX_LUA_HOOK_EVENT_LINE,
+    MX_LUA_HOOK_EVENT_COUNT,
+    MX_LUA_HOOK_EVENT_TAIL,
+    MX_LUA_HOOK_EVENTS,
+};
+
+extern const char *const mx_lua_hook_event_names[MX_LUA_HOOK_EVENTS];
+
 #define MX_LUA_HOOK_CALL 1
 #define MX_LUA_HOOK_RETURN 2
 #define MX_LUA_HOOK_LINE 4
 #define MX_LUA_HOOK_COUNT 8
 #define MX_LUA_CASE_CAP 256
+#define MX_LUA_UNPACK_FMT 64
+#define MX_LUA_UNPACK_INTS 32
 
-typedef struct mx_lua_hook_t mx_lua_hook_t;
 typedef struct mx_rand_t mx_rand_t;
-typedef struct mx_lua_foreign_t mx_lua_foreign_t;
 typedef struct mx_lua_warn_t mx_lua_warn_t;
+typedef struct mx_lua_unpack_opt_t mx_lua_unpack_opt_t;
+typedef struct mx_lua_unpack_t mx_lua_unpack_t;
 typedef void mx_lua_warnf_t(void *ud, const char *msg, int32_t is_partial);
 typedef void *mx_lua_allocf_t(void *ud, void *ptr, size_t osize, size_t nsize);
+typedef void mx_lua_hookf_t(mx_std_state_t *ls, void *info);
+
+struct mx_lua_unpack_opt_t {
+    uint8_t size;
+    bool is_signed: 1;
+    bool is_little: 1;
+};
+
+struct mx_lua_unpack_t {
+    char fmt[MX_LUA_UNPACK_FMT];
+    mx_lua_unpack_opt_t opts[MX_LUA_UNPACK_INTS];
+    uint32_t len;
+    uint32_t n;
+    uint32_t total;
+    bool is_words: 1;
+    bool is_set: 1;
+};
 
 struct mx_lua_warn_t {
     mx_lua_warnf_t *fn;
@@ -76,24 +107,31 @@ struct mx_lua_warn_t {
     bool is_cont: 1;
 };
 
-struct mx_lua_foreign_t {
-    jmp_buf *jmp;
-    mx_std_state_t *ls;
-};
-
 struct mx_rand_t {
     uint64_t s[4];
 };
 
+typedef uint8_t mx_lua_transfer_t;
+enum {
+    MX_LUA_TRANSFER_NONE,
+    MX_LUA_TRANSFER_PARAMS,
+    MX_LUA_TRANSFER_ARGS,
+    MX_LUA_TRANSFER_TERM,
+    MX_LUA_TRANSFER_VALS,
+};
+
 struct mx_lua_hook_t {
-    mx_obj_t fn;
-    mx_thread_t *thread;
     uint64_t last_at;
     int64_t last_line;
-    uint32_t last_frame;
-    uint32_t mask;
     int64_t count;
     int64_t counter;
+    uint32_t last_frame;
+    uint32_t mask;
+    uint32_t fired_at;
+    uint32_t called_at;
+    uint32_t rets_at;
+    mx_lua_transfer_t transfer;
+    mx_lua_hookf_t *cfn;
     bool is_in_hook: 1;
     bool is_tail: 1;
     bool is_resumed: 1;
@@ -112,24 +150,28 @@ struct mx_lua_t {
     mx_obj_t float_name;
     mx_obj_t coro_state_names[MX_LUA_CORO_STATE_COUNT];
     mx_obj_t file_meta;
-    mx_obj_t io_in;
-    mx_obj_t io_out;
+    mx_obj_t io_in_key;
+    mx_obj_t io_out_key;
     mx_obj_t light_cfns;
     mx_obj_t libs;
     mx_obj_t sorter;
+    mx_obj_t sort_less;
+    mx_obj_t caller;
     mx_std_fn_t *panic;
     mx_lua_allocf_t *allocf;
     void *alloc_ud;
-    mx_lua_hook_t hook;
-    mx_lua_foreign_t foreign;
+    mx_obj_t hooks;
+    mx_thread_t *gc_thread;
+    uint32_t gc_at;
+    jmp_buf *jmp;
     mx_lua_warn_t warn;
     mx_pattern_cache_t patterns;
-    mx_kind_t file_kind;
-    mx_kind_t cont_kind;
+    mx_lua_unpack_t unpack;
     mx_rand_t rand;
     uint8_t upper[MX_LUA_CASE_CAP];
     uint8_t lower[MX_LUA_CASE_CAP];
     bool is_ext: 1;
+    bool is_hosted: 1;
 };
 
 static inline mx_lua_t *mx_lua_of(mx_t *vm) {

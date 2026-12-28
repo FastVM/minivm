@@ -20,9 +20,27 @@ mx_lua_coro_state_t mx_coro_state_of(mx_t *vm, mx_thread_t *co) {
             return MX_LUA_CORO_STATE_RUNNING;
         }
         default: {
-            return MX_LUA_CORO_STATE_DEAD;
+            if (mx_std_can_arm(co)) {
+                return MX_LUA_CORO_STATE_SUSPENDED;
+            } else {
+                return MX_LUA_CORO_STATE_DEAD;
+            }
         }
     }
+}
+
+void mx_coro_hold_yield(mx_thread_t *th) {
+    if (th->token != 0) {
+        th->held_token = th->token;
+        th->token = 0;
+    }
+}
+
+bool mx_coro_can_yield(const mx_t *vm, mx_thread_t *th) {
+    if (th->token == 0 && th->held_token == vm->token_cur && !mx_frame_has_hidden(th)) {
+        th->token = th->held_token;
+    }
+    return th->token == vm->token_cur;
 }
 
 const char *mx_coro_status_name(mx_t *vm, mx_thread_t *co) {
@@ -30,7 +48,10 @@ const char *mx_coro_status_name(mx_t *vm, mx_thread_t *co) {
 }
 
 const char *mx_coro_resume_check(mx_t *vm, mx_thread_t *co) {
-    if (co->status == MX_THREAD_DEAD) {
+    if (mx_std_can_arm(co)) {
+        mx_std_arm(vm, co, 0);
+        return NULL;
+    } else if (co->status == MX_THREAD_DEAD) {
         return "cannot resume dead coroutine";
     } else if (co == vm->thread || co->status == MX_THREAD_RUNNING || co->status == MX_THREAD_NORMAL) {
         return "cannot resume non-suspended coroutine";
@@ -112,10 +133,12 @@ int32_t mx_coro_resume(mx_std_state_t *ls) {
 int32_t mx_coro_yield(mx_std_state_t *ls) {
     mx_t *vm = ls->vm;
     mx_thread_t *th = vm->thread;
-    if (th == vm->main) {
-        return mx_std_error_noloc(ls, "attempt to yield from outside a coroutine");
-    } else if (!ls->can_pend || th->token != vm->token_cur) {
-        return mx_std_error_noloc(ls, "attempt to yield across a C-call boundary");
+    if (!ls->can_pend || !mx_coro_can_yield(vm, th)) {
+        if (th == vm->main) {
+            return mx_std_error_noloc(ls, "attempt to yield from outside a coroutine");
+        } else {
+            return mx_std_error_noloc(ls, "attempt to yield across a C-call boundary");
+        }
     }
     mx_call_pend(vm, MX_RUN_PENDING_KIND_YIELD, mx_obj_of_nil(), mx_obj_of_nil(), NULL, (uint32_t)ls->top, mx_std_slots(ls));
     return 0;
@@ -131,7 +154,7 @@ void mx_ffi_coro_resume(mx_t *vm, size_t nargs, mx_obj_t *args) {
 
 void mx_ffi_coro_yield(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_thread_t *th = vm->thread;
-    if (th != vm->main && vm->pending.is_ok && th->token == vm->token_cur) {
+    if (vm->pending.is_ok && mx_coro_can_yield(vm, th)) {
         mx_call_pend(vm, MX_RUN_PENDING_KIND_YIELD, mx_obj_of_nil(), mx_obj_of_nil(), NULL, (uint32_t)nargs, args);
     } else {
         mx_std_dispatch(vm, mx_coro_yield, "yield", args, (int32_t)nargs);
@@ -175,10 +198,8 @@ int32_t mx_coro_isyieldable(mx_std_state_t *ls) {
         }
     }
     bool is_yieldable;
-    if (co == vm->main) {
-        is_yieldable = false;
-    } else if (co == vm->thread) {
-        is_yieldable = ls->can_pend && co->token == vm->token_cur;
+    if (co == vm->thread) {
+        is_yieldable = ls->can_pend && mx_coro_can_yield(vm, co);
     } else {
         is_yieldable = co->status == MX_THREAD_SUSPENDED || co->status == MX_THREAD_FRESH;
     }
@@ -232,7 +253,11 @@ mx_obj_t mx_coro_kill(mx_t *vm, mx_thread_t *co) {
     mx_thread_close_upvals(vm, co, 0);
     co->status = MX_THREAD_DEAD;
     co->frame = MX_THREAD_NONE;
+    co->floor = 0;
     co->top = 0;
+    if (co->api != NULL) {
+        mx_std_state_rest(vm, co);
+    }
     return err;
 }
 

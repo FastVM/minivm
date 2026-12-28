@@ -82,4 +82,21 @@ do
     assert(not ok and msg:find("^%?:%?: "), msg)
 end
 
+local function most_locals(tail)
+    local names = {}
+    for i = 1, 201 do
+        names[i] = "local a" .. i
+    end
+    for n = 201, 1, -1 do
+        if load(table.concat(names, " ", 1, n) .. " " .. tail) then
+            return n
+        end
+    end
+end
+assert(most_locals("") == 200)
+assert(most_locals("for i = 1, 2 do end") == 197)
+assert(most_locals("for k in f do end") == 196)
+assert(most_locals("for k, v in f do end") == 195)
+assert(most_locals("for i = 1, 2 do for j = 1, 2 do end end") == 194)
+
 print("ok")

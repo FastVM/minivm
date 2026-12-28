@@ -6,6 +6,16 @@
 #include "table.h"
 #include "../vm/gc.h"
 
+bool mx_str_from_codes(char *dst, const mx_obj_t *codes, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (!mx_obj_is_int(codes[i]) || (uint64_t)mx_obj_get_int(codes[i]) > UINT8_MAX) {
+            return false;
+        }
+        dst[i] = (char)mx_obj_get_int(codes[i]);
+    }
+    return true;
+}
+
 int32_t mx_str_pool_class(size_t bytes) {
     size_t sz = (size_t)1 << MX_STR_POOL_MIN_SHIFT;
     int32_t cls = 0;
@@ -258,10 +268,36 @@ const char mx_str_digit_pairs[200] =
     "80818283848586878889"
     "90919293949596979899";
 
-uint32_t mx_str_int_digits(char *tmp, int64_t v) {
-    uint32_t at = MX_STR_INT_DIGITS;
+uint32_t mx_str_int_len(int64_t v) {
+    uint32_t len;
     uint64_t u;
     if (v < 0) {
+        len = 2;
+        u = UINT64_C(0) - (uint64_t)v;
+    } else {
+        len = 1;
+        u = (uint64_t)v;
+    }
+    while (u >= 10000) {
+        u /= 10000;
+        len += 4;
+    }
+    if (u >= 1000) {
+        return len + 3;
+    } else if (u >= 100) {
+        return len + 2;
+    } else if (u >= 10) {
+        return len + 1;
+    } else {
+        return len;
+    }
+}
+
+void mx_str_int_write(char *dst, int64_t v, uint32_t len) {
+    uint32_t at = len;
+    uint64_t u;
+    if (v < 0) {
+        dst[0] = '-';
         u = UINT64_C(0) - (uint64_t)v;
     } else {
         u = (uint64_t)v;
@@ -270,22 +306,43 @@ uint32_t mx_str_int_digits(char *tmp, int64_t v) {
         uint64_t q = u / 100;
         uint32_t r = (uint32_t)(u - q * 100);
         at -= 2;
-        memcpy(tmp + at, mx_str_digit_pairs + 2 * r, 2);
+        memcpy(dst + at, mx_str_digit_pairs + 2 * r, 2);
         u = q;
     }
     if (u >= 10) {
-        at -= 2;
-        memcpy(tmp + at, mx_str_digit_pairs + 2 * u, 2);
+        memcpy(dst + at - 2, mx_str_digit_pairs + 2 * u, 2);
     } else {
-        at -= 1;
-        tmp[at] = (char)('0' + (uint32_t)u);
+        dst[at - 1] = (char)('0' + (uint32_t)u);
     }
-    if (v < 0) {
-        tmp[at - 1] = '-';
-        return at - 1;
-    } else {
-        return at;
+}
+
+mx_str_staged_t mx_str_stage(char *dst, size_t cap, const mx_obj_t *vals, size_t n) {
+    mx_str_staged_t staged = (mx_str_staged_t) {};
+    while (staged.taken < n) {
+        mx_obj_t v = mx_obj_load(&vals[staged.taken]);
+        uint32_t len;
+        if (mx_obj_is_int(v)) {
+            len = mx_str_int_len(mx_obj_get_int(v));
+        } else {
+            len = mx_obj_get_string_raw(v)->len;
+        }
+        if (len > cap - staged.len) {
+            break;
+        } else if (mx_obj_is_int(v)) {
+            mx_str_int_write(dst + staged.len, mx_obj_get_int(v), len);
+        } else {
+            mx_str_copy(dst + staged.len, mx_obj_get_string(v)->buf, len);
+        }
+        staged.len += len;
+        staged.taken += 1;
     }
+    return staged;
+}
+
+uint32_t mx_str_int_digits(char *tmp, int64_t v) {
+    uint32_t len = mx_str_int_len(v);
+    mx_str_int_write(tmp + MX_STR_INT_DIGITS - len, v, len);
+    return MX_STR_INT_DIGITS - len;
 }
 
 void mx_str_append_int(mx_str_t *buf, int64_t v) {
@@ -549,6 +606,8 @@ void mx_str_object_tostring(mx_t *vm, mx_str_t *buf, mx_obj_t value) {
         mx_str_format(buf, "%s: %p", mx_kind_name(vm, mx_obj_kind(value)), mx_gc_address(vm, value));
     } else if (mx_obj_is_data(value)) {
         mx_str_format(buf, "data: %p", mx_obj_data_head(value));
+    } else if (mx_obj_is_lightuserdata(value)) {
+        mx_str_format(buf, "userdata: %p", mx_obj_get_lightuserdata(value));
     } else if (mx_obj_is_ffi(value)) {
         mx_str_format(buf, "function: %p", mx_obj_get_ffi(value));
     }
@@ -582,7 +641,7 @@ mx_str_t *mx_str_from_cstr_gc(mx_t *vm, const char *str) {
 mx_str_t *mx_str_new_gc_sized(mx_t *vm, uint32_t len) {
     if (mx_str_tail_bytes(len) <= MX_GC_MEDIUM_MAX) {
         mx_str_t *ret = mx_gc_alloc(vm, mx_str_tail_bytes(len));
-        memset(ret, 0, MX_STR_TAIL_HEADER);
+        memset(ret, 0, offsetof(mx_str_t, cap));
         ret->head.kind = MX_KIND_STRING;
         ret->buf = (char *)ret + MX_STR_TAIL_HEADER;
         ret->is_gc = true;
@@ -625,31 +684,21 @@ mx_str_t *mx_str_new_gc_vformat(mx_t *vm, const char *fmt, va_list ap) {
     }
 }
 
-mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
-    mx_str_cache_key_t key = (mx_str_cache_key_t) {};
-    mx_str_copy(key.bytes, bytes, len);
-    uint64_t mix = (key.words[0] * MX_VM_HASH_MULT + key.words[1]) * MX_VM_HASH_MULT + (key.words[2] ^ len);
-    size_t slots = sizeof(vm->str_cache) / sizeof(vm->str_cache[0]);
-    size_t idx = mx_vm_hash_slot(mix, slots);
-    mx_str_t *have = vm->str_cache[idx];
-    if (have != NULL && have->len == len && memcmp(have->buf, bytes, len) == 0) {
-        return have;
-    } else {
-        mx_str_t *out = mx_str_new_gc_sized(vm, len);
-        mx_str_copy(out->buf, bytes, len);
-        out->buf[len] = '\0';
-        out->len = len;
-        vm->str_cache[idx] = out;
-        return out;
-    }
+mx_str_t *mx_str_cache_add(mx_t *vm, uint64_t mix, const char *bytes, uint32_t len) {
+    mx_str_t *out = mx_str_new_gc_sized(vm, len);
+    mx_str_copy(out->buf, bytes, len);
+    out->buf[len] = '\0';
+    out->len = len;
+    out->hash = mx_str_mix_hash(mix);
+    out->look = out->hash;
+    vm->str_cache[mx_str_cache_slot(mix)] = mx_str_cache_tag(mix) | (uint64_t)(uintptr_t)out;
+    return out;
 }
 
 mx_str_t *mx_str_int_new(mx_t *vm, int64_t v) {
-    char tmp[MX_STR_INT_DIGITS];
-    uint32_t at = mx_str_int_digits(tmp, v);
-    uint32_t n = MX_STR_INT_DIGITS - at;
+    uint32_t n = mx_str_int_len(v);
     mx_str_t *ret = mx_str_new_gc_sized(vm, n);
-    mx_str_copy(ret->buf, &tmp[at], n);
+    mx_str_int_write(ret->buf, v, n);
     ret->buf[n] = '\0';
     ret->len = n;
     return ret;
@@ -659,40 +708,53 @@ mx_str_t *mx_str_of_int(mx_t *vm, int64_t v) {
     if (v < 0 || (uint64_t)v >= sizeof(vm->int_strs) / sizeof(vm->int_strs[0])) {
         return mx_str_int_new(vm, v);
     } else if (vm->int_strs[v] == NULL) {
-        char tmp[MX_STR_INT_DIGITS];
-        uint32_t at = mx_str_int_digits(tmp, v);
-        uint32_t n = MX_STR_INT_DIGITS - at;
+        uint32_t n = mx_str_int_len(v);
         mx_str_t *kept = mx_mem_calloc(mx_str_tail_bytes(n));
         kept->head.kind = MX_KIND_STRING;
         kept->is_tail = true;
         kept->len = n;
         kept->buf = (char *)kept + MX_STR_TAIL_HEADER;
-        mx_str_copy(kept->buf, &tmp[at], n);
+        mx_str_int_write(kept->buf, v, n);
         vm->int_strs[v] = kept;
     }
     return vm->int_strs[v];
 }
 
+bool mx_str_can_join_slow(uint32_t a, uint32_t b) {
+    uint64_t total = (uint64_t)a + b;
+    uint64_t larger;
+    if (a > b) {
+        larger = a;
+    } else {
+        larger = b;
+    }
+    if (total > MX_STR_LEN_MAX) {
+        return false;
+    } else if (larger >= MX_STR_JOIN_LARGE && __builtin_clzll(total) == __builtin_clzll(larger)) {
+        return true;
+    } else {
+        return mx_mem_fits((size_t)total + 1);
+    }
+}
+
 mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first) {
-    char tmp[MX_STR_INT_DIGITS];
-    uint32_t at = mx_str_int_digits(tmp, v);
-    uint32_t n = MX_STR_INT_DIGITS - at;
+    uint32_t n = mx_str_int_len(v);
     uint64_t total = (uint64_t)s->len + n;
     if (!s->is_rope && total <= MX_STR_FLAT_CONCAT_MAX) {
         mx_str_t *ret = mx_str_new_gc_sized(vm, (uint32_t)total);
         if (is_int_first) {
-            mx_str_copy(ret->buf, &tmp[at], n);
+            mx_str_int_write(ret->buf, v, n);
             mx_str_copy(ret->buf + n, s->buf, s->len);
         } else {
             mx_str_copy(ret->buf, s->buf, s->len);
-            mx_str_copy(ret->buf + s->len, &tmp[at], n);
+            mx_str_int_write(ret->buf + s->len, v, n);
         }
         ret->len = (uint32_t)total;
         ret->buf[total] = '\0';
         return ret;
     } else {
         mx_str_t *num = mx_str_new_gc(vm);
-        mx_str_append(num, &tmp[at], n);
+        mx_str_append_int(num, v);
         if (is_int_first) {
             return mx_str_new_rope_gc(vm, num, s);
         } else {

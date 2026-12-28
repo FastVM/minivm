@@ -1,7 +1,10 @@
 
 #include "obj.h"
 #include "string.h"
+#include "../ir/ir.h"
 #include "../vm/gc.h"
+
+const mx_obj_closure_t mx_obj_no_closure = { .head = { .kind = MX_KIND_CLOSURE } };
 
 mx_obj_closure_t *mx_obj_closure_alloc(mx_t *vm, mx_ir_block_t *block, uint32_t len) {
     mx_obj_closure_t *closure = mx_gc_alloc(vm, sizeof(mx_obj_closure_t) + sizeof(mx_obj_upval_t *) * len);
@@ -10,6 +13,7 @@ mx_obj_closure_t *mx_obj_closure_alloc(mx_t *vm, mx_ir_block_t *block, uint32_t 
         .len = len,
         .block = block,
     };
+    mx_ir_func_note_closure(block->func, closure);
     return closure;
 }
 
@@ -25,8 +29,8 @@ mx_obj_upval_t *mx_obj_upval_new_closed(mx_t *vm, mx_obj_t value) {
     mx_obj_upval_t *uv = mx_gc_alloc(vm, sizeof(mx_obj_upval_t));
     *uv = (mx_obj_upval_t) {
         .head = (mx_obj_head_t) { .kind = vm->kinds.upval },
-        .value = value,
     };
+    mx_obj_upval_close(uv, value);
     return uv;
 }
 
@@ -108,6 +112,7 @@ mx_obj_t mx_obj_intern_strn(mx_t *vm, const char *bytes, uint32_t len) {
     buf->buf[len] = '\0';
     buf->len = len;
     buf->hash = hash;
+    buf->look = hash;
     buf->is_interned = true;
     if (vm->interns.young.len == vm->interns.young.cap) {
         vm->interns.young.cap = (vm->interns.young.len + 1) * 2;

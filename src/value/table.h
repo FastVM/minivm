@@ -10,11 +10,16 @@
 #include "../vm/vm.h"
 
 #define MX_TABLE_INLINE_ARRAY 3
+#define MX_TABLE_PACK_ARRAY 6
 #define MX_TABLE_HASH_PTR_SHIFT 4
 #define MX_TABLE_HASH_MIN_CAP ((size_t)2)
-#define MX_TABLE_LOAD_NUM 7
-#define MX_TABLE_LOAD_DEN 8
+#define MX_TABLE_SNUG_FIELDS 3
+#define MX_TABLE_SNUG_CAP 4
+#define MX_TABLE_LOAD_NUM 3
+#define MX_TABLE_LOAD_DEN 4
 #define MX_TABLE_TRACK ((mx_kind_t)0x8000)
+#define MX_TABLE_HOLED ((mx_kind_t)0x4000)
+#define MX_TABLE_INDEX_BITS 31
 
 typedef uint8_t mx_table_step_t;
 enum {
@@ -28,6 +33,12 @@ typedef struct mx_table_next_t mx_table_next_t;
 typedef struct mx_table_pair_t mx_table_pair_t;
 typedef struct mx_table_steal_t mx_table_steal_t;
 typedef struct mx_table_slot_t mx_table_slot_t;
+typedef struct mx_udata_header_t mx_udata_header_t;
+
+struct mx_udata_header_t {
+    size_t size;
+    size_t nuv;
+};
 
 struct mx_table_next_t {
     mx_obj_t key;
@@ -61,13 +72,14 @@ struct mx_table_entry_t {
 
 struct mx_obj_table_t {
     mx_obj_head_t head;
-    uint8_t size: 6;
-    bool is_plain: 1;
     bool is_weak: 1;
+    uint8_t size: 6;
+    bool has_entries: 1;
     bool is_finalizable: 1;
     bool has_int_hash: 1;
-    uint8_t icap: 2;
-    bool has_inline_hash: 1;
+    bool has_index_hash: 1;
+    uint8_t icap: 3;
+    uint8_t hcap: 2;
     mx_kind_t akind;
     mx_table_entry_t *restrict entries;
     void *restrict slots;
@@ -76,12 +88,10 @@ struct mx_obj_table_t {
     uint32_t used;
     uint32_t len;
     mx_obj_table_t *meta;
+    uint64_t names;
     union {
         uint64_t hidden;
-        struct {
-            uint32_t hint;
-            uint32_t left;
-        };
+        uint32_t hint;
     };
     union {
         mx_obj_t inline_array[MX_TABLE_INLINE_ARRAY];
@@ -89,24 +99,76 @@ struct mx_obj_table_t {
     };
 };
 
+extern const mx_obj_table_t mx_table_none;
+
 #define MX_TABLE_SHORT_SIZE offsetof(mx_obj_table_t, inline_array)
 
-_Static_assert(MX_TABLE_SHORT_SIZE == 56, "akind fills the padding after the table bits");
+_Static_assert(MX_TABLE_SHORT_SIZE == 64,"akind fills the padding after the table bits");
 
 static inline size_t mx_table_bytes(uint32_t icap) {
     return MX_TABLE_SHORT_SIZE + sizeof(mx_obj_t) * icap;
 }
 
-static inline size_t mx_table_snug_bytes(void) {
-    return MX_TABLE_SHORT_SIZE + sizeof(mx_table_entry_t) * MX_TABLE_HASH_MIN_CAP;
+_Static_assert(MX_TABLE_SHORT_SIZE + sizeof(mx_table_entry_t) * MX_TABLE_SNUG_CAP <= MX_GC_SMALL_MAX, "snug tables are bump allocated");
+_Static_assert(MX_TABLE_SNUG_FIELDS * MX_TABLE_LOAD_DEN <= MX_TABLE_SNUG_CAP * MX_TABLE_LOAD_NUM, "the largest snug hash holds its fields");
+
+static inline size_t mx_table_snug_bytes(uint8_t size) {
+    return MX_TABLE_SHORT_SIZE + sizeof(mx_table_entry_t) * (MX_TABLE_HASH_MIN_CAP << size);
+}
+
+static inline size_t mx_table_pack_bytes(uint32_t icap, bool has_n) {
+    if (has_n) {
+        return mx_table_bytes(icap) + sizeof(mx_table_entry_t) * MX_TABLE_HASH_MIN_CAP;
+    } else {
+        return mx_table_bytes(icap);
+    }
+}
+
+static inline uint32_t mx_table_pack_max(bool has_n) {
+    if (has_n) {
+        return MX_TABLE_INLINE_ARRAY;
+    } else {
+        return MX_TABLE_PACK_ARRAY;
+    }
+}
+
+_Static_assert(MX_TABLE_SHORT_SIZE + sizeof(mx_obj_t) * MX_TABLE_PACK_ARRAY <= MX_GC_SMALL_MAX, "packs are bump allocated");
+_Static_assert(MX_TABLE_SHORT_SIZE + sizeof(mx_obj_t) * MX_TABLE_INLINE_ARRAY + sizeof(mx_table_entry_t) * MX_TABLE_HASH_MIN_CAP <= MX_GC_SMALL_MAX, "packs with a count are bump allocated");
+
+static inline mx_table_entry_t *mx_table_own_entries(const mx_obj_table_t *tbl) {
+    return (mx_table_entry_t *)(void *)((uint8_t *)(uintptr_t)tbl + mx_table_bytes(tbl->icap));
 }
 
 static inline bool mx_table_is_snug(uint32_t narray, uint32_t nhash) {
-    return narray == 0 && nhash != 0 && nhash <= MX_TABLE_HASH_MIN_CAP;
+    return narray == 0 && nhash != 0 && nhash <= MX_TABLE_SNUG_FIELDS;
+}
+
+static inline uint8_t mx_table_snug_size(uint32_t nhash) {
+    return (uint8_t)(nhash > MX_TABLE_HASH_MIN_CAP);
+}
+
+static inline uint32_t mx_table_snug_fields(uint8_t size) {
+    if (size == 0) {
+        return MX_TABLE_HASH_MIN_CAP;
+    } else {
+        return MX_TABLE_SNUG_FIELDS;
+    }
 }
 
 static inline bool mx_table_is_mixed(const mx_obj_table_t *tbl) {
     return tbl->akind >= MX_TABLE_TRACK;
+}
+
+static inline bool mx_table_is_holed(const mx_obj_table_t *tbl) {
+    return tbl->akind >= MX_TABLE_HOLED && tbl->akind < MX_TABLE_TRACK;
+}
+
+static inline bool mx_table_can_hole(mx_kind_t kind) {
+    return kind == MX_KIND_BOOLEAN || kind == MX_KIND_INT || kind == MX_KIND_FLOAT;
+}
+
+static inline bool mx_table_can_hold(const mx_obj_table_t *tbl, mx_kind_t kind) {
+    return tbl->akind == kind || tbl->akind == (MX_TABLE_HOLED | kind) || mx_table_is_mixed(tbl);
 }
 
 static inline size_t mx_table_width(mx_kind_t akind) {
@@ -114,6 +176,20 @@ static inline size_t mx_table_width(mx_kind_t akind) {
         return sizeof(mx_obj_t);
     } else {
         return sizeof(mx_val_t);
+    }
+}
+
+static inline bool mx_table_is_pop(const mx_obj_table_t *tbl, uint64_t at, mx_kind_t kind) {
+    return kind == MX_KIND_NIL && at + 1 == (uint64_t)tbl->array_len && !mx_table_is_mixed(tbl) && !tbl->has_int_hash;
+}
+
+static inline void mx_table_pop(mx_obj_table_t *tbl) {
+    tbl->array_len -= 1;
+    if (tbl->len > tbl->array_len) {
+        tbl->len = tbl->array_len;
+    }
+    if (tbl->array_len == 0) {
+        tbl->akind &= (mx_kind_t)~MX_TABLE_HOLED;
     }
 }
 
@@ -128,16 +204,20 @@ static inline mx_val_t *mx_table_vals(const mx_obj_table_t *tbl) {
 static inline mx_obj_t mx_table_at(const mx_obj_table_t *tbl, size_t i) {
     if (mx_table_is_mixed(tbl)) {
         return mx_table_objs(tbl)[i];
+    } else if (mx_table_is_holed(tbl) && i == 0) {
+        return (mx_obj_t) { .kind = MX_KIND_NIL };
     } else {
-        return (mx_obj_t) { .kind = tbl->akind, .val = mx_table_vals(tbl)[i] };
+        return (mx_obj_t) { .kind = tbl->akind & (mx_kind_t)~MX_TABLE_HOLED, .val = mx_table_vals(tbl)[i] };
     }
 }
 
 static inline mx_kind_t mx_table_kind_at(const mx_obj_table_t *tbl, size_t i) {
     if (mx_table_is_mixed(tbl)) {
         return mx_table_objs(tbl)[i].kind;
+    } else if (mx_table_is_holed(tbl) && i == 0) {
+        return MX_KIND_NIL;
     } else {
-        return tbl->akind;
+        return tbl->akind & (mx_kind_t)~MX_TABLE_HOLED;
     }
 }
 
@@ -151,6 +231,21 @@ static inline size_t mx_table_hash_cap_of(uint8_t size) {
 
 static inline size_t mx_table_hash_cap(const mx_obj_table_t *tbl) {
     return mx_table_hash_cap_of(tbl->size);
+}
+
+static inline uint32_t mx_table_index_bin(int64_t key) {
+    return 63 - (uint32_t)__builtin_clzll(((uint64_t)key - 1) * 2 + 1);
+}
+
+static inline bool mx_table_hash_is_full(const mx_obj_table_t *tbl) {
+    size_t cap = mx_table_hash_cap(tbl);
+    if (tbl->entries == NULL) {
+        return false;
+    } else if (cap <= MX_TABLE_HASH_MIN_CAP) {
+        return tbl->used >= cap;
+    } else {
+        return ((size_t)tbl->used + 1) * MX_TABLE_LOAD_DEN > cap * MX_TABLE_LOAD_NUM;
+    }
 }
 
 static inline mx_obj_t mx_table_entry_key(const mx_table_entry_t *e) {
@@ -170,6 +265,18 @@ static inline void mx_table_entry_set_key(mx_table_entry_t *e, mx_obj_t k, uint3
     e->key_kind = k.kind;
     e->key = k.val;
     e->hash = hash;
+}
+
+static inline uint64_t mx_table_name_bit(uint32_t hash) {
+    return UINT64_C(1) << (hash % 64);
+}
+
+static inline void mx_table_add_key(mx_obj_table_t *tbl, mx_table_entry_t *e, mx_obj_t k, uint32_t hash) {
+    mx_table_entry_set_key(e, k, hash);
+    tbl->used += 1;
+    if (k.kind == MX_KIND_STRING) {
+        tbl->names |= mx_table_name_bit(hash);
+    }
 }
 
 static inline void mx_table_entry_set_val(mx_table_entry_t *e, mx_obj_t v) {
@@ -231,21 +338,42 @@ static inline mx_obj_table_t *mx_table_init(mx_t *vm, uint32_t icap) {
     memset(ret, 0, MX_TABLE_SHORT_SIZE);
     ret->head.kind = vm->kinds.table;
     ret->head.is_container = true;
-    ret->is_plain = true;
     ret->icap = (uint8_t)icap;
     return ret;
 }
 
+static inline bool mx_table_is_plain(const mx_t *vm, const mx_obj_table_t *tbl) {
+    return tbl->head.kind != vm->kinds.udata;
+}
+
+static inline void mx_table_adopt(mx_obj_table_t *tbl, mx_table_entry_t *entries, uint8_t size) {
+    tbl->entries = entries;
+    tbl->size = size;
+    tbl->has_entries = entries != NULL;
+}
+
+static inline mx_udata_header_t *mx_table_udata(const mx_obj_table_t *tbl) {
+    return (mx_udata_header_t *)(uintptr_t)tbl->hidden;
+}
+
+void mx_table_udata_resize(mx_t *vm, mx_obj_table_t *tbl, size_t size);
+void mx_table_udata_free(mx_t *vm, mx_obj_table_t *tbl);
+
 mx_obj_table_t *mx_table_new(mx_t *vm);
+mx_obj_table_t *mx_table_new_udata(mx_t *vm, size_t size, uint32_t nuv);
 mx_obj_table_t *mx_table_new_short(mx_t *vm);
-mx_obj_table_t *mx_table_new_snug(mx_t *vm);
+mx_obj_table_t *mx_table_new_snug(mx_t *vm, uint8_t size);
 mx_obj_table_t *mx_table_new_sized(mx_t *vm, uint32_t narray, uint32_t nhash);
 mx_obj_table_t *mx_table_new_pack(mx_t *vm, const mx_obj_t *src, uint32_t count, bool has_n);
+mx_obj_table_t *mx_table_new_list(mx_t *vm, const mx_obj_t *src, uint32_t count);
+mx_kind_t mx_table_uniform_of(const mx_obj_t *objs, uint32_t n);
 mx_table_entry_t *mx_table_entries_new(mx_t *vm, uint8_t size);
 void mx_table_entries_free(mx_t *vm, const mx_obj_table_t *tbl);
 void mx_table_set(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
 int32_t mx_table_hash_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t raw, mx_obj_t value);
+uint32_t mx_table_hash_keep(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t key);
 void mx_table_hash_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t count);
+void mx_table_array_extend(mx_t *vm, mx_obj_table_t *restrict tbl, mx_kind_t kind);
 void mx_table_array_push(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t value);
 void mx_table_array_append(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t value);
 void mx_table_array_free(mx_t *vm, mx_obj_table_t *tbl);
@@ -253,6 +381,7 @@ void mx_table_array_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t cap
 void mx_table_put(mx_t *vm, mx_obj_table_t *restrict tbl, size_t i, mx_obj_t value);
 void mx_table_make_mixed(mx_t *vm, mx_obj_table_t *restrict tbl, mx_kind_t cand);
 void mx_table_retype(mx_t *vm, mx_obj_table_t *restrict tbl);
+bool mx_table_compact(mx_t *vm, mx_obj_table_t *restrict tbl);
 mx_kind_t mx_table_uniform(const mx_obj_table_t *tbl);
 void mx_table_array_grow(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t cap, mx_kind_t kind);
 mx_table_pair_t mx_table_pairs_hash_from(mx_t *vm, mx_obj_table_t *tbl, size_t slot);
@@ -269,6 +398,10 @@ int32_t mx_table_hash_slot(mx_obj_table_t *tbl, mx_obj_t key);
 void mx_table_hash_grow(mx_t *vm, mx_obj_table_t *restrict tbl);
 void mx_table_extend_len(mx_obj_table_t *restrict tbl, uint32_t from);
 mx_table_steal_t mx_table_hash_steal(mx_obj_table_t *restrict tbl, uint32_t key);
+bool mx_table_is_index(const mx_obj_table_t *tbl, int64_t key);
+bool mx_table_is_walked(const mx_obj_table_t *tbl, int64_t key);
+uint32_t mx_table_array_want(const mx_obj_table_t *tbl, int64_t key);
+bool mx_table_array_absorb(mx_t *vm, mx_obj_table_t *restrict tbl, int64_t key);
 
 static inline void mx_table_put_inline(mx_t *vm, mx_obj_table_t *restrict tbl, size_t i, mx_obj_t value) {
     if (tbl->akind == value.kind) {

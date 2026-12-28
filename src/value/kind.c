@@ -71,6 +71,7 @@ void mx_kind_init(mx_t *vm) {
     mx_kind_register(vm, mx_kind_base("code"));
     mx_kind_register(vm, mx_kind_base("error"));
     mx_kind_register(vm, mx_kind_base("userdata"));
+    mx_kind_register(vm, mx_kind_base("varargs"));
     vm->kinds.table = mx_kind_register(vm, mx_kind_base("table"));
     vm->kinds.cfn = mx_kind_register(vm, mx_kind_base("function"));
     vm->kinds.thread = mx_kind_register(vm, mx_kind_base("thread"));

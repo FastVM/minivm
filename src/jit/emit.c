@@ -72,6 +72,7 @@ mx_code_edge_t *mx_jit_cell(mx_jit_cc_t *cc, uint8_t *code) {
     mx_code_edge_t *cell = (mx_code_edge_t *)(void *)cc->cold.p;
     *cell = (mx_code_edge_t) { .block = NULL, .code = code };
     cc->cold.p += sizeof(*cell);
+    mx_jit_note_ref(cc, code);
     return cell;
 }
 

@@ -37,6 +37,8 @@ bool mx_jit_pure(const mx_jit_cc_t *cc, mx_hop_t hop, mx_jit_pure_t *p) {
         case MX_HOP_BAND_I64_RR:
         case MX_HOP_BOR_I64_RR:
         case MX_HOP_BXOR_I64_RR:
+        case MX_HOP_SHL_I64_RR:
+        case MX_HOP_SHR_I64_RR:
         case MX_HOP_ADD_F64_RR:
         case MX_HOP_SUB_F64_RR:
         case MX_HOP_MUL_F64_RR:
@@ -58,7 +60,9 @@ bool mx_jit_pure(const mx_jit_cc_t *cc, mx_hop_t hop, mx_jit_pure_t *p) {
         case MX_HOP_BXOR_I64_RI:
         case MX_HOP_BXOR_I64_IR:
         case MX_HOP_SHL_I64_RI:
+        case MX_HOP_SHL_I64_IR:
         case MX_HOP_SHR_I64_RI:
+        case MX_HOP_SHR_I64_IR:
         case MX_HOP_ADD_F64_RI:
         case MX_HOP_ADD_F64_IR:
         case MX_HOP_SUB_F64_RI:
@@ -122,8 +126,78 @@ bool mx_jit_sink_keeps(mx_jit_cc_t *cc, mx_hop_t hop) {
     return is_kept;
 }
 
+bool mx_jit_is_self_lazy(const mx_jit_cc_t *cc) {
+    return cc->ninline != 0 && ((cc->lazy >> (cc->ninline - 1)) & 1) != 0;
+}
+
+bool mx_jit_has_closure(const mx_jit_cc_t *cc) {
+    if (cc->rb->block->func->has_cells) {
+        return false;
+    } else if (!mx_jit_is_self_lazy(cc)) {
+        return true;
+    } else {
+        uint32_t fn_reg = cc->stack[cc->ninline - 1].fn_reg;
+        bool is_outer_lazy = cc->ninline >= 2 && ((cc->lazy >> (cc->ninline - 2)) & 1) != 0;
+        return fn_reg != UINT32_MAX && (fn_reg != 0 || !is_outer_lazy);
+    }
+}
+
+bool mx_jit_reads_self(const mx_code_arg_t *args, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        if ((args[i].tag & 1) == 0 && args[i].value == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mx_jit_frame_keeps_call(const mx_jit_cc_t *cc) {
+    const mx_code_call_lua_t *op = (const void *)cc->ip;
+    bool is_self_lazy = mx_jit_is_self_lazy(cc);
+    if (!mx_jit_defer_can_call(cc) || (is_self_lazy && mx_jit_reads_self(op->args, op->n))) {
+        return false;
+    } else {
+        return !is_self_lazy || op->fn != 0 || mx_jit_is_self_call(cc, op->fn, op->cache.key & MX_JIT_KEY_BLOCK);
+    }
+}
+
+bool mx_jit_frame_keeps_branch(const mx_jit_cc_t *cc, mx_hop_t hop) {
+    const mx_code_br_rr_t *op = (const void *)cc->ip;
+    bool is_int = hop >= MX_HOP_BR_LT_I64_RR && hop <= MX_HOP_BR_EQ_I64_IR;
+    bool is_float = hop >= MX_HOP_BR_LT_F64_RR && hop <= MX_HOP_BR_EQ_F64_IR;
+    bool is_pair = (is_int && (hop - MX_HOP_BR_LT_I64_RR) % 3 == MX_JIT_FORM_RR) || (is_float && (hop - MX_HOP_BR_LT_F64_RR) % 3 == MX_JIT_FORM_RR);
+    if (!is_int && !is_float && hop != MX_HOP_BR_BOOL) {
+        return false;
+    } else if (mx_jit_is_self_lazy(cc) && (op->a == 0 || (is_pair && op->b == 0))) {
+        return false;
+    } else {
+        return mx_jit_plan(cc) != MX_JIT_PLAN_NONE;
+    }
+}
+
+mx_x64_reg_t mx_jit_use_closure(mx_jit_cc_t *cc) {
+    if (mx_jit_is_self_lazy(cc)) {
+        const mx_jit_inline_t *level = &cc->stack[cc->ninline - 1];
+        return mx_jit_use_g(cc, level->fn_reg - level->k);
+    } else {
+        return mx_jit_use_g(cc, 0);
+    }
+}
+
+bool mx_jit_frames_stable(const mx_jit_cc_t *cc) {
+    uint32_t base = cc->off;
+    for (uint32_t i = cc->ninline; i > 0; i--) {
+        const mx_jit_inline_t *level = &cc->stack[i - 1];
+        base -= level->k;
+        if (((cc->lazy >> (i - 1)) & 1) != 0 && level->fn_reg != UINT32_MAX && mx_jit_is_outer_cell(cc, base + level->fn_reg)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool mx_jit_frame_keeps(const mx_jit_cc_t *cc, mx_hop_t hop) {
-    bool is_self_lazy = cc->ninline != 0 && ((cc->lazy >> (cc->ninline - 1)) & 1) != 0;
+    bool is_self_lazy = mx_jit_is_self_lazy(cc);
     mx_jit_pure_t pure;
     if (hop == MX_HOP_RETURN0) {
         return cc->ninline != 0;
@@ -142,11 +216,26 @@ bool mx_jit_frame_keeps(const mx_jit_cc_t *cc, mx_hop_t hop) {
         return op->t != 0 && is_single && is_agreed && mx_jit_can_stitch(cc, way.code);
     } else if (hop == MX_HOP_TABLE_SET_SK) {
         const mx_code_table_set_sk_t *op = (const void *)cc->ip;
-        mx_kind_t kind = (mx_kind_t)(op->v.tag >> 1);
-        bool is_plain = kind != MX_KIND_NIL && !mx_jit_kind_is_ref(kind) && ((op->v.tag & 1) != 0 || op->v.value != 0);
-        return op->t != 0 && is_plain && mx_jit_slot_of(cc, cc->off + op->t, op->key) != MX_JIT_NONE;
+        return op->t != 0 && ((op->v.tag & 1) != 0 || op->v.value != 0);
+    } else if (hop == MX_HOP_UPVAL_GUARD) {
+        return mx_jit_has_closure(cc);
+    } else if (hop == MX_HOP_UPVAL_SET) {
+        const mx_code_arg_t *v = &((const mx_code_upval_set_t *)(const void *)cc->ip)->v;
+        return mx_jit_has_closure(cc) && mx_jit_frames_stable(cc) && ((v->tag & 1) != 0 || v->value != 0);
+    } else if (hop == MX_HOP_UPVAL_GET) {
+        const mx_code_upval_get_t *op = (const void *)cc->ip;
+        const mx_resume_t *rec = op->rec;
+        mx_jit_way_t way = mx_jit_any_way(rec);
+        bool is_single = rec->cache.more == NULL && way.code != NULL && !rec->has_cell_out;
+        bool is_agreed = !mx_jit_has_hot(&op->hot) || (op->hot.kind == way.kind && op->hot.code == way.code);
+        return mx_jit_has_closure(cc) && is_single && is_agreed && mx_jit_can_stitch(cc, way.code);
+    } else if (hop == MX_HOP_RETURN) {
+        const mx_code_return_t *op = (const void *)cc->ip;
+        return mx_jit_can_return_many(cc) && !(is_self_lazy && mx_jit_reads_self(op->args, op->n));
+    } else if (hop == MX_HOP_CALL_LUA) {
+        return mx_jit_frame_keeps_call(cc);
     } else {
-        return false;
+        return mx_jit_frame_keeps_branch(cc, hop);
     }
 }
 

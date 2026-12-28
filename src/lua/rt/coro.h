@@ -7,6 +7,8 @@
 #include "api/std.h"
 
 mx_lua_coro_state_t mx_coro_state_of(mx_t *vm, mx_thread_t *co);
+void mx_coro_hold_yield(mx_thread_t *th);
+bool mx_coro_can_yield(const mx_t *vm, mx_thread_t *th);
 const char *mx_coro_status_name(mx_t *vm, mx_thread_t *co);
 const char *mx_coro_resume_check(mx_t *vm, mx_thread_t *co);
 mx_thread_t *mx_coro_check(mx_std_state_t *ls, mx_std_slot_t arg);

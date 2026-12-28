@@ -10,7 +10,7 @@
 
 #define MX_CODE_CHAIN_LEVELS 4
 #define MX_CODE_CHAIN_WAYS 2
-#define MX_CODE_CHAIN_PROBES 4
+#define MX_CODE_CHAIN_PROBES 8
 #define MX_CODE_CHAIN_NOTES 16
 
 typedef uint32_t mx_hop_t;
@@ -174,12 +174,20 @@ enum {
 
 _Static_assert(MX_HOP_COUNT <= MX_STATS_HOPS, "jit exit stats are indexed by hop");
 
+typedef uint8_t mx_code_array_t;
+enum {
+    MX_CODE_ARRAY_TYPED,
+    MX_CODE_ARRAY_HOLED,
+    MX_CODE_ARRAY_MIXED,
+};
+
 typedef struct mx_code_t mx_code_t;
 typedef struct mx_code_arg_t mx_code_arg_t;
 typedef struct mx_code_edge_t mx_code_edge_t;
 typedef struct mx_code_hot_t mx_code_hot_t;
 typedef struct mx_code_void_t mx_code_void_t;
 typedef struct mx_code_way_t mx_code_way_t;
+typedef struct mx_code_class_t mx_code_class_t;
 typedef struct mx_code_level_t mx_code_level_t;
 typedef struct mx_code_chain_t mx_code_chain_t;
 typedef struct mx_code_chains_t mx_code_chains_t;
@@ -250,9 +258,11 @@ struct __attribute__((packed)) mx_code_void_t {
     const mx_kind_t *kinds;
     mx_ir_block_t *site;
     uint32_t slot;
+    uint32_t alt;
     uint32_t site_at;
     uint32_t resume_at;
     uint16_t nkinds;
+    mx_code_way_t *ways;
 };
 
 struct __attribute__((packed)) mx_code_way_t {
@@ -264,16 +274,24 @@ struct __attribute__((packed)) mx_code_way_t {
     uint32_t slot;
 };
 
+struct __attribute__((packed)) mx_code_class_t {
+    uint32_t index;
+    uint8_t size;
+    bool is_known: 1;
+};
+
 struct mx_code_level_t {
     uint32_t index;
     uint8_t size;
     uint8_t probes;
     bool is_empty: 1;
+    bool is_clear: 1;
     bool has_hole: 1;
 };
 
 struct mx_code_chain_t {
     mx_code_level_t levels[MX_CODE_CHAIN_LEVELS];
+    mx_unit_ref_t *meta;
     uint32_t slot;
     uint8_t n;
     bool is_absent: 1;
@@ -358,6 +376,7 @@ struct __attribute__((packed)) mx_code_table_set_t {
     mx_code_arg_t k;
     mx_code_arg_t v;
     mx_code_void_t desc;
+    mx_code_array_t array;
 };
 
 struct __attribute__((packed)) mx_code_table_set_sk_t {
@@ -374,6 +393,7 @@ struct __attribute__((packed)) mx_code_table_set_ir_t {
     uint32_t k;
     mx_code_arg_t v;
     mx_code_void_t desc;
+    mx_code_array_t array;
 };
 
 struct __attribute__((packed)) mx_code_table_set_ik_t {
@@ -382,6 +402,7 @@ struct __attribute__((packed)) mx_code_table_set_ik_t {
     int64_t k;
     mx_code_arg_t v;
     mx_code_void_t desc;
+    mx_code_array_t array;
 };
 
 struct __attribute__((packed)) mx_code_table_init_t {
@@ -418,6 +439,7 @@ struct __attribute__((packed)) mx_code_varargs_t {
     void *hop;
     uint32_t out;
     bool has_n;
+    bool is_kept;
 };
 
 struct __attribute__((packed)) mx_code_unpack_t {
@@ -425,6 +447,7 @@ struct __attribute__((packed)) mx_code_unpack_t {
     uint32_t pack;
     const mx_resume_t *rec;
     bool has_n;
+    bool is_kept;
 };
 
 struct __attribute__((packed)) mx_code_upval_set_t {
@@ -483,6 +506,8 @@ struct __attribute__((packed)) mx_code_get_t {
     mx_code_arg_t t;
     mx_code_arg_t k;
     const mx_resume_t *rec;
+    mx_code_array_t array;
+    mx_code_class_t in;
 };
 
 struct __attribute__((packed)) mx_code_get_sk_t {
@@ -492,8 +517,11 @@ struct __attribute__((packed)) mx_code_get_sk_t {
     uint64_t key;
     const mx_resume_t *rec;
     uint32_t slot;
+    uint32_t alt;
     mx_code_hot_t hot;
     mx_code_chains_t *chains;
+    mx_code_way_t *ways;
+    mx_code_class_t in;
     uint8_t notes;
 };
 
@@ -504,6 +532,8 @@ struct __attribute__((packed)) mx_code_get_ir_t {
     uint32_t k;
     const mx_resume_t *rec;
     mx_code_hot_t hot;
+    mx_code_way_t *ways;
+    mx_code_array_t array;
 };
 
 struct __attribute__((packed)) mx_code_get_ik_t {
@@ -513,6 +543,8 @@ struct __attribute__((packed)) mx_code_get_ik_t {
     int64_t k;
     const mx_resume_t *rec;
     mx_code_hot_t hot;
+    mx_code_way_t *ways;
+    mx_code_array_t array;
 };
 
 struct __attribute__((packed)) mx_code_method_get_t {

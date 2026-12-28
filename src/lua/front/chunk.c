@@ -27,7 +27,7 @@ mx_chunk_compiled_t mx_chunk_compile(mx_t *vm, const char *src, uint32_t len, co
         mx_unit_t *outer = vm->unit;
         vm->unit = mx_unit_new(vm);
         const char *file_copy = mx_ir_strdup(vm, file);
-        mx_scratch_push(vm, &vm->arenas.scratch);
+        mx_scratch_push(vm);
         mx_parse_compiled_t got = mx_parse_chunk(vm, text, len, file_copy);
         mx_scratch_pop(vm);
         mx_arena_reset(&vm->arenas.scratch);

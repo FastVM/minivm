@@ -1,6 +1,7 @@
 
 #include "meta.h"
 #include "lua.h"
+#include "prim.h"
 #include "api/std.h"
 #include "../../run/run.h"
 #include "../../vm/gc.h"
@@ -195,7 +196,7 @@ mx_obj_t mx_meta_arith_core(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
             if (ints) {
                 return mx_obj_of_int(mx_num_add(mx_obj_get_int(a), mx_obj_get_int(b)));
             } else {
-                return mx_obj_of_number(mx_obj_get_number(a) + mx_obj_get_number(b));
+                return mx_obj_of_number(mx_obj_get_number(b) + mx_obj_get_number(a));
             }
         }
         case MX_OP_SUB: {
@@ -209,7 +210,7 @@ mx_obj_t mx_meta_arith_core(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
             if (ints) {
                 return mx_obj_of_int(mx_num_mul(mx_obj_get_int(a), mx_obj_get_int(b)));
             } else {
-                return mx_obj_of_number(mx_obj_get_number(a) * mx_obj_get_number(b));
+                return mx_obj_of_number(mx_obj_get_number(b) * mx_obj_get_number(a));
             }
         }
         case MX_OP_DIV: {
@@ -391,7 +392,7 @@ mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key) {
     mx_obj_t idx_key = mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_INDEX];
     mx_obj_t cur = v;
     for (uint32_t steps = 0; steps < MX_RUN_MAX_CHAIN; steps++) {
-        if (mx_obj_is_table(cur) && mx_obj_get_table(cur)->is_plain) {
+        if (mx_obj_is_table(cur) && mx_table_is_plain(vm, mx_obj_get_table(cur))) {
             mx_obj_t raw = mx_table_get(mx_obj_get_table(cur), key);
             if (!mx_obj_is_nil(raw)) {
                 return raw;
@@ -399,7 +400,7 @@ mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key) {
         }
         mx_obj_t handler = mx_meta_handler_of(vm, cur, idx_key);
         if (mx_obj_is_nil(handler)) {
-            if (mx_obj_is_table(cur) && mx_obj_get_table(cur)->is_plain) {
+            if (mx_obj_is_table(cur) && mx_table_is_plain(vm, mx_obj_get_table(cur))) {
                 return mx_obj_of_nil();
             } else {
                 return mx_meta_typed_error(vm, "attempt to index a %s value", cur);
@@ -418,12 +419,14 @@ mx_obj_t mx_meta_newindex(mx_t *vm, mx_obj_t v, mx_obj_t key, mx_obj_t value) {
     mx_obj_t cur = v;
     for (uint32_t steps = 0; steps < MX_RUN_MAX_CHAIN; steps++) {
         mx_obj_t handler = mx_meta_handler_of(vm, cur, nidx_key);
-        bool is_plain = mx_obj_is_table(cur) && mx_obj_get_table(cur)->is_plain;
+        bool is_plain = mx_obj_is_table(cur) && mx_table_is_plain(vm, mx_obj_get_table(cur));
         if (is_plain && (mx_obj_is_nil(handler) || !mx_obj_is_nil(mx_table_get(mx_obj_get_table(cur), key)))) {
             if (mx_obj_is_nil(key)) {
                 return mx_error_raw(vm, "table index is nil");
             } else if (mx_obj_is_float(key) && mx_obj_get_float(key) != mx_obj_get_float(key)) {
                 return mx_error_raw(vm, "table index is NaN");
+            } else if (!mx_run_set_fits(mx_obj_get_table(cur), key, value.kind)) {
+                return mx_error_memory(vm);
             }
             mx_table_set(vm, mx_obj_get_table(cur), key, value);
             return mx_obj_of_nil();
@@ -458,7 +461,9 @@ mx_obj_t mx_meta_len(mx_t *vm, mx_obj_t v) {
 mx_obj_t mx_meta_concat(mx_t *vm, mx_obj_t a, mx_obj_t b) {
     bool ok_a = mx_obj_is_string(a) || mx_obj_is_number(a);
     bool ok_b = mx_obj_is_string(b) || mx_obj_is_number(b);
-    if (ok_a && ok_b) {
+    if (mx_obj_is_string(a) && mx_obj_is_string(b) && !mx_str_can_join(mx_obj_get_string(a)->len, mx_obj_get_string(b)->len)) {
+        return mx_error_memory(vm);
+    } else if (ok_a && ok_b) {
         mx_str_t *buf = mx_str_new_gc(vm);
         mx_meta_render(vm, buf, a);
         mx_meta_render(vm, buf, b);
@@ -523,47 +528,51 @@ void mx_meta_op_shr(mx_t *vm, size_t nargs, mx_obj_t *args) {
     mx_meta_result(vm, mx_meta_arith(vm, MX_OP_SHR, args[0], args[1]));
 }
 
-void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_obj_t v = args[0];
+mx_obj_t mx_meta_unm(mx_t *vm, mx_obj_t v) {
     mx_obj_num_t num = mx_meta_coerce_num(vm, v);
     if (num.is_num && mx_obj_is_int(num.value)) {
-        mx_meta_result(vm, mx_obj_of_int(mx_num_neg(mx_obj_get_int(num.value))));
+        return mx_obj_of_int(mx_num_neg(mx_obj_get_int(num.value)));
     } else if (num.is_num) {
-        mx_meta_result(vm, mx_obj_of_number(-mx_obj_get_float(num.value)));
+        return mx_obj_of_number(-mx_obj_get_float(num.value));
     } else {
         mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_UNM]);
         bool is_default = mx_obj_is_nil(handler) || (mx_obj_is_ffi(handler) && mx_obj_get_ffi(handler) == mx_meta_op_unm);
         if (is_default && mx_obj_is_string(v)) {
-            mx_meta_result(vm, mx_error_raw(vm, "attempt to %s a '%s' with a '%s'", mx_op_names[MX_OP_UNM], mx_meta_typename(vm, v), mx_meta_typename(vm, v)));
+            return mx_error_raw(vm, "attempt to %s a '%s' with a '%s'", mx_op_names[MX_OP_UNM], mx_meta_typename(vm, v), mx_meta_typename(vm, v));
         } else if (is_default) {
-            mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v));
+            return mx_meta_typed_error(vm, "attempt to perform arithmetic on a %s value", v);
         } else if (!mx_meta_is_callable(vm, handler)) {
-            mx_meta_result(vm, mx_error_raw(vm, "attempt to call a %s value (metamethod 'unm')", mx_meta_typename(vm, handler)));
+            return mx_error_raw(vm, "attempt to call a %s value (metamethod 'unm')", mx_meta_typename(vm, handler));
         } else {
-            mx_obj_t *pair = (mx_obj_t[2]) {v, v};
-            mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
+            return mx_call_meta(vm, handler, 2, (mx_obj_t[2]) { v, v });
         }
     }
 }
 
-void mx_meta_op_bnot(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    mx_obj_t v = args[0];
+mx_obj_t mx_meta_bnot(mx_t *vm, mx_obj_t v) {
     mx_obj_int_t iv = mx_obj_to_int(v);
     if (iv.is_int) {
-        mx_meta_result(vm, mx_obj_of_int(~iv.value));
+        return mx_obj_of_int(~iv.value);
     } else {
         mx_obj_t handler = mx_meta_handler_of(vm, v, mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_BNOT]);
         if (!mx_obj_is_nil(handler)) {
-            mx_obj_t *pair = (mx_obj_t[2]) {v, v};
-            mx_meta_result(vm, mx_call_meta(vm, handler, 2, pair));
+            return mx_call_meta(vm, handler, 2, (mx_obj_t[2]) { v, v });
         } else if (mx_obj_is_float(v)) {
             mx_obj_t err = mx_error_raw_operand(vm, MX_ERROR_OPERAND_LHS, "number has no integer representation");
             mx_obj_get_error(err)->is_hint_inline = true;
-            mx_meta_result(vm, err);
+            return err;
         } else {
-            mx_meta_result(vm, mx_meta_typed_error(vm, "attempt to perform bitwise operation on a %s value", v));
+            return mx_meta_typed_error(vm, "attempt to perform bitwise operation on a %s value", v);
         }
     }
+}
+
+void mx_meta_op_unm(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    mx_meta_result(vm, mx_meta_unm(vm, args[0]));
+}
+
+void mx_meta_op_bnot(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    mx_meta_result(vm, mx_meta_bnot(vm, args[0]));
 }
 
 void mx_meta_op_concat(mx_t *vm, size_t nargs, mx_obj_t *args) {
@@ -626,7 +635,7 @@ void mx_meta_op_call(mx_t *vm, size_t nargs, mx_obj_t *args) {
 }
 
 void mx_meta_call_with(mx_t *vm, mx_obj_t handler, uint32_t cn, mx_obj_t *cargs) {
-    if (vm->pending.is_ok && mx_obj_is_closure(handler)) {
+    if (vm->pending.is_ok && mx_prim_is_direct(vm, handler)) {
         mx_call_pend(vm, MX_RUN_PENDING_KIND_CALL, handler, mx_obj_of_nil(), NULL, cn, cargs);
     } else {
         mx_obj_t got = mx_call(vm, handler, cn, cargs);
@@ -667,7 +676,10 @@ bool mx_meta_run_finalizers(mx_t *vm) {
         mx_obj_t obj = gc->tobefnz.ptr[gc->tobefnz.len];
         mx_obj_t handler = mx_meta_handler_of(vm, obj, lua->meta_keys[MX_LUA_META_KEY_GC]);
         if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
+            lua->gc_thread = vm->thread;
+            lua->gc_at = vm->thread->top;
             mx_obj_t got = mx_call(vm, handler, 1, &obj);
+            lua->gc_thread = NULL;
             if (mx_obj_is_error(got)) {
                 mx_meta_warn_gc(vm, mx_error_payload(got));
             }

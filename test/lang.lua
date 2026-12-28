@@ -1,4 +1,78 @@
 assert(1 + 2 == 3)
+
+do
+    local function get(key, ...v)
+        return v[key], v.n, ...
+    end
+    collectgarbage("stop")
+    local before = collectgarbage("count")
+    for i = 1, 20000 do
+        local a, n, x, y = get(2, "p", i)
+        assert(a == i and n == 2 and x == "p" and y == i)
+    end
+    assert(collectgarbage("count") - before < 100)
+    collectgarbage("restart")
+    assert(get(1.0, "p") == "p" and get(0, "p") == nil and get(1.5, "p") == nil and get("n", 1, 2, 3) == 3 and get("x", 1) == nil)
+    local function nested(depth, ...v)
+        if depth == 0 then
+            collectgarbage()
+            return v[1][1]
+        else
+            return nested(depth - 1, {depth}) + v[1][1] + v.n
+        end
+    end
+    assert(nested(30, {7}) == 502)
+    local co = coroutine.wrap(function(...v)
+        for i = 1, v.n do
+            coroutine.yield(v[i][1])
+            collectgarbage()
+        end
+        return v.n
+    end)
+    assert(co({5}, {6}) == 5 and co() == 6 and co() == 2)
+    local dumped = load(string.dump(get))
+    assert(select("#", dumped(1, "a", nil)) == 4 and dumped(1, "a") == "a")
+    local function kept(...v)
+        return function() return v end
+    end
+    assert(kept(1, 2)()[2] == 2 and kept(1, 2)().n == 2)
+end
+
+do
+    local function limit(head, rep, mid, tail)
+        local n = 1
+        while load(head .. rep:rep(n) .. mid .. tail:rep(n)) do
+            n = n + 1
+        end
+        return n, select(2, load(head .. rep:rep(n) .. mid .. tail:rep(n)))
+    end
+    local n, msg = limit("", "do ", "", "end ")
+    assert(n == 198 and msg:find("^C stack overflow"))
+    assert(limit("return ", "(", "1", ")") == 196 and limit("return ", "function() return ", "1", " end") == 98)
+    n, msg = limit("local a", ",a", ";", "")
+    assert(n == 200 and msg:find("too many local variables %(limit is 200%) in main function near ';'"))
+    n, msg = limit("f(1", ",x", ")", "")
+    assert(n == 254 and msg:find("too many registers %(limit is 255%) in main function near <eof>"))
+end
+
+do
+    local function grow(join)
+        local s = "x"
+        local ok, msg = pcall(function()
+            for _ = 1, 100 do
+                s = join(s)
+            end
+        end)
+        return not ok and msg == "not enough memory" and #s > 0
+    end
+    for _ = 1, 20 do
+        assert(grow(function(s) return s .. s end))
+        assert(grow(function(s) return s .. 1 .. s end))
+        assert(grow(function(s) return 1 .. s .. s end))
+        assert(grow(function(s) return s .. s .. setmetatable({}, {__concat = function(a) return a end}) end))
+    end
+end
+
 assert(7 // 2 == 3 and -7 // 2 == -4)
 assert(7 % 3 == 1 and -7 % 3 == 2 and 7 % -3 == -2)
 local dv = {2, 3, 7, 64, 1000, 2147483647}

@@ -68,18 +68,21 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
         }
     }
     uint8_t *stub = cc->cold.p;
+    mx_jit_frames_cold(cc, &cc->cold);
     mx_jit_spill_regs(cc, &cc->cold);
     for (uint32_t i = 0; i < 16; i++) {
         if (cc->g[i].is_used && (cc->g[i].reg & MX_JIT_FACT_UPVAL) != 0 && mx_jit_is_caller_saved((mx_x64_reg_t)i)) {
             mx_x64_store(&cc->cold, MX_X64_RSP, (int32_t)(i * sizeof(uint64_t)), (mx_x64_reg_t)i);
         }
     }
-    if (hop == MX_HOP_TABLE_INIT_SK || hop == MX_HOP_TABLE_INIT_IK || hop == MX_HOP_UPVAL_SET || hop == MX_HOP_TABLE_NEW || hop == MX_HOP_CONCAT || hop == MX_HOP_CONCAT_SI || hop == MX_HOP_CONCAT_IS || hop == MX_HOP_VARARGS) {
+    if (hop == MX_HOP_TABLE_INIT_SK || hop == MX_HOP_TABLE_INIT_IK || hop == MX_HOP_UPVAL_SET || hop == MX_HOP_TABLE_NEW || hop == MX_HOP_VARARGS) {
         mx_jit_call_rt(cc, &cc->cold, mx_jit_hop_slot(hop), hop);
     } else {
         mx_jit_slot_t slot;
         if (hop == MX_HOP_UNPACK) {
             slot = MX_JIT_SLOT_UNPACK;
+        } else if (hop == MX_HOP_CONCAT || hop == MX_HOP_CONCAT_SI || hop == MX_HOP_CONCAT_IS) {
+            slot = MX_JIT_SLOT_CONCAT;
         } else {
             slot = MX_JIT_SLOT_SET;
         }
@@ -119,10 +122,8 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
             mx_x64_load(&cc->cold, (mx_x64_reg_t)i, t, (int32_t)offsetof(mx_obj_table_t, slots));
         } else if (is_fact) {
             mx_x64_reg_t t = mx_jit_find(cc->g, 16, mx_jit_fact_owner(cc->g[i].reg));
+            mx_jit_check_room(&cc->vm->jit.layout, &cc->cold, t, (uint32_t)cc->g[i].bits, gone);
             mx_x64_load(&cc->cold, (mx_x64_reg_t)i, t, (int32_t)offsetof(mx_obj_table_t, entries));
-            mx_x64_test_rr(&cc->cold, (mx_x64_reg_t)i, (mx_x64_reg_t)i);
-            mx_x64_jcc(&cc->cold, MX_X64_CC_E, gone);
-            mx_jit_check_size(cc, &cc->cold, t, (uint32_t)cc->g[i].bits, gone);
         } else if (is_typed) {
             mx_x64_cmp16_mi(&cc->cold, (mx_x64_reg_t)i, (int32_t)offsetof(mx_obj_table_t, akind), cc->g[i].kind);
             mx_x64_jcc(&cc->cold, MX_X64_CC_NE, gone);
@@ -139,6 +140,11 @@ uint8_t *mx_jit_slow_stub(mx_jit_cc_t *cc, mx_hop_t hop) {
 
 uint32_t mx_jit_hop_bytes(mx_hop_t hop) {
     switch (hop) {
+        case MX_HOP_CONCAT:
+        case MX_HOP_CONCAT_SI:
+        case MX_HOP_CONCAT_IS: {
+            return sizeof(mx_code_rrr_rec_t);
+        }
         case MX_HOP_TABLE_SET: {
             return sizeof(mx_code_table_set_t);
         }
@@ -207,14 +213,13 @@ mx_jit_slot_t mx_jit_hop_slot(mx_hop_t hop) {
         case MX_HOP_TABLE_NEW: {
             return MX_JIT_SLOT_TABLE_NEW;
         }
-        case MX_HOP_CONCAT: {
+        case MX_HOP_CONCAT:
+        case MX_HOP_CONCAT_SI:
+        case MX_HOP_CONCAT_IS: {
             return MX_JIT_SLOT_CONCAT;
         }
         case MX_HOP_CLOSURE: {
             return MX_JIT_SLOT_CLOSURE;
-        }
-        case MX_HOP_CLOSE: {
-            return MX_JIT_SLOT_CLOSE;
         }
         default: {
             return MX_JIT_SLOT_HOP;

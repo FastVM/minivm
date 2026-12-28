@@ -15,6 +15,8 @@ void mx_jit_concat(mx_jit_cc_t *cc, mx_hop_t hop) {
     uint32_t out = op->out;
     if (MX_GC_STRESS != 0) {
         mx_jit_hop_call(cc, hop);
+        mx_x64_test8_al(&cc->hot);
+        mx_x64_jcc(&cc->hot, MX_X64_CC_E, mx_jit_exit_stub(cc));
         mx_jit_drop(cc, out);
     } else {
         mx_x64_reg_t l = mx_jit_use_g(cc, op->a);

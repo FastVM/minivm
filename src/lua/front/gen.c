@@ -4,46 +4,73 @@
 #include "../../value/num.h"
 #include "../../value/obj.h"
 
-uint32_t mx_gen_name_slot(const mx_parse_names_t *names, const char *name) {
-    return (uint32_t)mx_vm_hash_slot((uintptr_t)name, names->cap);
+const char *mx_gen_name(mx_parse_t *d, const char *name) {
+    mx_scratch_name_t *info = mx_scratch_name_of(name);
+    if (info->kept == NULL) {
+        char *kept = mx_ir_alloc_bytes(d->vm, info->len + 1);
+        memcpy(kept, name, info->len + 1);
+        d->vm->arenas.ir.names += info->len + 1;
+        info->kept = kept;
+    }
+    return info->kept;
 }
 
-const char *mx_gen_name(mx_parse_t *d, const char *name) {
-    mx_parse_names_t *names = &d->names;
-    if ((names->used + 1) * 2 > names->cap) {
-        uint32_t ocap = names->cap;
-        const char **ofrom = names->from;
-        const char **oto = names->to;
-        if (ocap == 0) {
-            names->cap = 64;
-        } else {
-            names->cap = ocap * 2;
+mx_ir_arg_t mx_gen_name_lit(mx_parse_t *d, const char *name) {
+    mx_scratch_name_t *info = mx_scratch_name_of(name);
+    if (mx_obj_is_nil(info->lit)) {
+        info->lit = mx_obj_intern_strn(d->vm, name, info->len);
+    }
+    if (info->used_fn != d->fn->id) {
+        info->used_fn = d->fn->id;
+        info->used_at = d->fn->nconsts;
+        d->fn->nconsts += 1;
+    }
+    return mx_gen_lit(info->lit);
+}
+
+bool mx_gen_is_short_key(const char *name) {
+    const mx_scratch_name_t *info = mx_scratch_name_of(name);
+    return info->len <= MX_PARSE_KEY_LEN && info->used_at < MX_PARSE_KEY_CONSTS;
+}
+
+bool mx_gen_is_split(mx_parse_t *d, uint32_t from, uint32_t to) {
+    return from < to && memchr(d->lex.src + from, '\n', to - from) != NULL;
+}
+
+bool mx_gen_is_silent(mx_parse_t *d, const mx_parse_exp_t *e) {
+    if (mx_gen_has_jumps(e)) {
+        return false;
+    } else if (e->kind == MX_PARSE_EXP_VALUE) {
+        return e->arg.type == MX_IR_ARG_TYPE_LIT || (e->arg.type == MX_IR_ARG_TYPE_REG && e->arg.reg < mx_gen_nactive_regs(d));
+    } else {
+        return e->kind == MX_PARSE_EXP_LOCAL;
+    }
+}
+
+void mx_gen_line(mx_parse_t *d, uint32_t at) {
+    mx_gen_instr(d, MX_IR_INSTR_OPCODE_LINE, mx_gen_none(), NULL, mx_gen_range(d, at, (mx_varname_t) {}, (mx_varname_t) {}));
+}
+
+void mx_gen_line_load(mx_parse_t *d, const mx_parse_exp_t *e) {
+    if (mx_gen_is_split(d, mx_gen_here(d), d->lex.tok.start) && mx_gen_is_silent(d, e)) {
+        mx_gen_line(d, mx_gen_here(d));
+    }
+}
+
+mx_ir_arg_t mx_gen_upval_get(mx_parse_t *d, uint32_t index) {
+    uint32_t reg = mx_gen_reg(d);
+    mx_ir_arg_t *args = mx_gen_args(d, 1);
+    args[0] = mx_gen_int((int64_t)index);
+    mx_gen_link(
+        d,
+        (mx_ir_branch_t) {
+            .op = MX_IR_BRANCH_OPCODE_UPVAL_GET,
+            .out = mx_gen_reg_arg(reg),
+            .args = args,
+            .range = mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}),
         }
-        names->from = mx_scratch_take(d->vm, sizeof(const char *) * names->cap);
-        memset(names->from, 0, sizeof(const char *) * names->cap);
-        names->to = mx_scratch_take(d->vm, sizeof(const char *) * names->cap);
-        for (uint32_t i = 0; i < ocap; i++) {
-            if (ofrom[i] != NULL) {
-                uint32_t at = mx_gen_name_slot(names, ofrom[i]);
-                while (names->from[at] != NULL) {
-                    at = (at + 1) & (names->cap - 1);
-                }
-                names->from[at] = ofrom[i];
-                names->to[at] = oto[i];
-            }
-        }
-    }
-    uint32_t at = mx_gen_name_slot(names, name);
-    while (names->from[at] != NULL && names->from[at] != name) {
-        at = (at + 1) & (names->cap - 1);
-    }
-    if (names->from[at] == NULL) {
-        names->from[at] = name;
-        names->to[at] = mx_ir_strdup(d->vm, name);
-        d->vm->arenas.ir.names += (uint32_t)strlen(name) + 1;
-        names->used += 1;
-    }
-    return names->to[at];
+    );
+    return mx_gen_reg_arg(reg);
 }
 
 mx_varname_t mx_gen_varname(mx_parse_t *d, const char *name, mx_varhint_t kind) {
@@ -92,9 +119,7 @@ mx_ir_arg_t mx_gen_int(int64_t v) {
 
 mx_ir_arg_t *mx_gen_args(mx_parse_t *d, uint32_t n) {
     mx_ir_arg_t *args = mx_scratch_alloc(d->vm, sizeof(mx_ir_arg_t) * (n + 1));
-    for (uint32_t i = 0; i <= n; i++) {
-        args[i] = mx_gen_none();
-    }
+    args[n] = mx_gen_none();
     return args;
 }
 
@@ -204,9 +229,16 @@ void mx_gen_jump(mx_parse_t *d, mx_ir_block_t *target) {
     );
 }
 
+void mx_gen_fall(mx_parse_t *d, mx_ir_block_t *target) {
+    mx_ir_block_t *block = mx_gen_cur(d);
+    block->branch_op = MX_IR_BRANCH_OPCODE_FALL;
+    block->branch_targets[0] = target;
+    d->fn->cur = NULL;
+}
+
 void mx_gen_enter(mx_parse_t *d, mx_ir_block_t *block) {
     if (d->fn->cur != NULL) {
-        mx_gen_jump(d, block);
+        mx_gen_fall(d, block);
     }
     d->fn->cur = block;
 }
@@ -296,7 +328,7 @@ void mx_gen_bool_holes(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t tvalue, mx_
         (mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_BOOL,
             .args = args,
-            .range = mx_gen_range(d, e->start, e->name, (mx_varname_t) {}),
+            .range = mx_gen_range(d, mx_gen_here(d), e->name, (mx_varname_t) {}),
         }
     );
     mx_gen_free_arg(d, e->arg);
@@ -351,6 +383,7 @@ bool mx_gen_is_numeral(const mx_parse_exp_t *e) {
 mx_ir_arg_t mx_gen_table_get(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx_location_range_t range) {
     mx_gen_free_arg(d, key);
     mx_gen_free_arg(d, table);
+    mx_gen_free_arg(d, key);
     uint32_t reg = mx_gen_reg(d);
     mx_gen_table_get_into(d, table, key, range, reg);
     return mx_gen_reg_arg(reg);
@@ -439,28 +472,21 @@ void mx_gen_call(mx_parse_t *d, mx_parse_exp_t *e, uint32_t want) {
 void mx_gen_discharge(mx_parse_t *d, mx_parse_exp_t *e) {
     switch (e->kind) {
         case MX_PARSE_EXP_LOCAL: {
+            d->fn->has_pack_escape = d->fn->has_pack_escape || e->arg.reg == d->fn->pack_reg;
             e->kind = MX_PARSE_EXP_VALUE;
             break;
         }
         case MX_PARSE_EXP_UPVAL: {
-            uint32_t reg = mx_gen_reg(d);
-            mx_ir_arg_t *args = mx_gen_args(d, 1);
-            args[0] = mx_gen_int((int64_t)e->index);
-            mx_gen_link(
-                d,
-                (mx_ir_branch_t) {
-                    .op = MX_IR_BRANCH_OPCODE_UPVAL_GET,
-                    .out = mx_gen_reg_arg(reg),
-                    .args = args,
-                    .range = mx_gen_range(d, e->start, (mx_varname_t) {}, (mx_varname_t) {}),
-                }
-            );
+            e->arg = mx_gen_upval_get(d, e->index);
             e->kind = MX_PARSE_EXP_VALUE;
-            e->arg = mx_gen_reg_arg(reg);
             break;
         }
         case MX_PARSE_EXP_INDEX: {
-            e->arg = mx_gen_table_get(d, e->arg, e->key, mx_gen_range(d, e->start, e->base, (mx_varname_t) {}));
+            if (e->is_up) {
+                e->arg = mx_gen_upval_get(d, e->index);
+                e->is_up = false;
+            }
+            e->arg = mx_gen_table_get(d, e->arg, e->key, mx_gen_range(d, mx_gen_here(d), e->base, (mx_varname_t) {}));
             e->kind = MX_PARSE_EXP_VALUE;
             break;
         }
@@ -469,7 +495,8 @@ void mx_gen_discharge(mx_parse_t *d, mx_parse_exp_t *e) {
             break;
         }
         case MX_PARSE_EXP_VARARG: {
-            e->arg = mx_gen_table_get(d, mx_gen_reg_arg(d->fn->pack_reg), mx_gen_int(1), mx_gen_range(d, e->start, (mx_varname_t) {}, (mx_varname_t) {}));
+            d->fn->has_pack_index = true;
+            e->arg = mx_gen_table_get(d, mx_gen_reg_arg(d->fn->pack_reg), mx_gen_int(1), mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}));
             e->kind = MX_PARSE_EXP_VALUE;
             break;
         }
@@ -481,9 +508,9 @@ void mx_gen_discharge(mx_parse_t *d, mx_parse_exp_t *e) {
 }
 
 void mx_gen_materialize(mx_parse_t *d, mx_parse_exp_t *e, uint32_t reg) {
-    mx_ir_block_t *join = mx_gen_block(d);
+    uint32_t joins = MX_PARSE_NO_HOLE;
     if (d->fn->cur != NULL) {
-        mx_gen_jump(d, join);
+        joins = mx_gen_jump_hole(d, mx_gen_none());
     }
     mx_ir_block_t *bools[2] = {NULL, NULL};
     uint32_t lists[2] = {e->t, e->f};
@@ -495,20 +522,22 @@ void mx_gen_materialize(mx_parse_t *d, mx_parse_exp_t *e, uint32_t reg) {
                 mx_ir_block_t *b = mx_gen_block(d);
                 d->fn->cur = b;
                 mx_gen_move(d, reg, hole.value);
-                mx_gen_jump(d, join);
+                joins = mx_gen_concat(d, mx_gen_jump_hole(d, mx_gen_none()), joins);
                 hole.block->branch_targets[hole.slot] = b;
             } else {
                 if (bools[side] == NULL) {
                     bools[side] = mx_gen_block(d);
                     d->fn->cur = bools[side];
                     mx_gen_move(d, reg, mx_gen_lit(mx_obj_of_boolean(side == 0)));
-                    mx_gen_jump(d, join);
+                    joins = mx_gen_concat(d, mx_gen_jump_hole(d, mx_gen_none()), joins);
                 }
                 hole.block->branch_targets[hole.slot] = bools[side];
             }
             at = hole.next;
         }
     }
+    mx_ir_block_t *join = mx_gen_block(d);
+    mx_gen_patch(d, joins, join);
     d->fn->cur = join;
     e->t = MX_PARSE_NO_HOLE;
     e->f = MX_PARSE_NO_HOLE;
@@ -568,7 +597,7 @@ void mx_gen_to_spread(mx_parse_t *d, mx_parse_exp_t *e) {
     } else {
         mx_ir_arg_t *args = mx_gen_args(d, 1);
         args[0] = mx_gen_reg_arg(d->fn->pack_reg);
-        mx_gen_instr(d, MX_IR_INSTR_OPCODE_UNPACK, mx_gen_none(), args, mx_gen_range(d, e->start, (mx_varname_t) {}, (mx_varname_t) {}));
+        mx_gen_instr(d, MX_IR_INSTR_OPCODE_UNPACK, mx_gen_none(), args, mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}));
         e->kind = MX_PARSE_EXP_VALUE;
         e->arg = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_SPREAD };
     }
@@ -578,9 +607,10 @@ void mx_gen_multi(mx_parse_t *d, mx_parse_exp_t *e, uint32_t want) {
     if (e->kind == MX_PARSE_EXP_CALL) {
         mx_gen_call(d, e, want);
     } else {
-        mx_location_range_t range = mx_gen_range(d, e->start, (mx_varname_t) {}, (mx_varname_t) {});
+        mx_location_range_t range = mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {});
+        d->fn->has_pack_index = true;
         for (uint32_t i = 0; i < want; i++) {
-            mx_gen_table_get(d, mx_gen_reg_arg(d->fn->pack_reg), mx_gen_int((int64_t)i + 1), range);
+            mx_gen_table_get(d,mx_gen_reg_arg(d->fn->pack_reg), mx_gen_int((int64_t)i + 1), range);
         }
         e->kind = MX_PARSE_EXP_VOID;
     }
@@ -595,9 +625,6 @@ void mx_gen_go_if_true(mx_parse_t *d, mx_parse_exp_t *e) {
     if (e->kind == MX_PARSE_EXP_VALUE) {
         if (e->arg.type == MX_IR_ARG_TYPE_LIT && mx_gen_lit_truthy(e->arg.lit)) {
             e->kind = MX_PARSE_EXP_JUMP;
-        } else if (e->arg.type == MX_IR_ARG_TYPE_LIT) {
-            e->f = mx_gen_concat(d, e->f, mx_gen_jump_hole(d, e->arg));
-            e->kind = MX_PARSE_EXP_JUMP;
         } else {
             mx_gen_bool_holes(d, e, mx_gen_none(), e->arg);
             e->kind = MX_PARSE_EXP_JUMP;
@@ -611,9 +638,6 @@ void mx_gen_go_if_false(mx_parse_t *d, mx_parse_exp_t *e) {
     mx_gen_discharge(d, e);
     if (e->kind == MX_PARSE_EXP_VALUE) {
         if (e->arg.type == MX_IR_ARG_TYPE_LIT && !mx_gen_lit_truthy(e->arg.lit)) {
-            e->kind = MX_PARSE_EXP_JUMP;
-        } else if (e->arg.type == MX_IR_ARG_TYPE_LIT) {
-            e->t = mx_gen_concat(d, e->t, mx_gen_jump_hole(d, e->arg));
             e->kind = MX_PARSE_EXP_JUMP;
         } else {
             mx_gen_bool_holes(d, e, e->arg, mx_gen_none());
@@ -671,6 +695,10 @@ mx_ir_arg_t mx_gen_call_prim(mx_parse_t *d, mx_ffi_t *fn, mx_ir_arg_t *args, uin
 }
 
 void mx_gen_store(mx_parse_t *d, const mx_parse_exp_t *target, mx_parse_exp_t *value) {
+    mx_gen_store_at(d, target, value, MX_IR_POS_NONE);
+}
+
+void mx_gen_store_at(mx_parse_t *d, const mx_parse_exp_t *target, mx_parse_exp_t *value, uint32_t at) {
     switch (target->kind) {
         case MX_PARSE_EXP_LOCAL: {
             if (value->kind == MX_PARSE_EXP_CALL) {
@@ -696,10 +724,24 @@ void mx_gen_store(mx_parse_t *d, const mx_parse_exp_t *target, mx_parse_exp_t *v
         default: {
             mx_gen_to_arg(d, value);
             mx_ir_arg_t *args = mx_gen_args(d, 3);
-            args[0] = target->arg;
+            if (target->is_up) {
+                args[0] = mx_gen_upval_get(d, target->index);
+            } else {
+                args[0] = target->arg;
+                d->fn->has_pack_escape = d->fn->has_pack_escape || (args[0].type == MX_IR_ARG_TYPE_REG && args[0].reg == d->fn->pack_reg);
+            }
             args[1] = target->key;
             args[2] = value->arg;
-            mx_gen_instr(d, MX_IR_INSTR_OPCODE_TABLE_SET, mx_gen_none(), args, mx_gen_range(d, mx_gen_here(d), target->base, (mx_varname_t) {}));
+            uint32_t set_at;
+            if (at == MX_IR_POS_NONE) {
+                set_at = mx_gen_here(d);
+            } else {
+                set_at = at;
+            }
+            mx_gen_instr(d, MX_IR_INSTR_OPCODE_TABLE_SET, mx_gen_none(), args, mx_gen_range(d, set_at, target->base, (mx_varname_t) {}));
+            if (target->is_up) {
+                mx_gen_free_arg(d, args[0]);
+            }
             mx_gen_free_arg(d, value->arg);
             break;
         }

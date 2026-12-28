@@ -49,8 +49,10 @@ struct mx_obj_upval_t {
     uint32_t at;
     mx_thread_t *thread;
     mx_obj_upval_t *next;
-    uint32_t kind_at;
-    mx_obj_t value;
+    mx_val_t *val_ptr;
+    mx_val_t *kind_ptr;
+    mx_val_t kind;
+    mx_val_t val;
 };
 
 struct mx_obj_cfn_t {
@@ -61,6 +63,8 @@ struct mx_obj_cfn_t {
     const char *std_name;
     mx_obj_t values[];
 };
+
+extern const mx_obj_closure_t mx_obj_no_closure;
 
 mx_obj_closure_t *mx_obj_closure_alloc(mx_t *vm, mx_ir_block_t *block, uint32_t len);
 mx_obj_closure_t *mx_obj_closure_new(mx_t *vm, mx_ir_block_t *block, uint32_t len);
@@ -99,6 +103,25 @@ static inline int64_t mx_obj_get_int(mx_obj_t o) {
 
 static inline mx_obj_t mx_obj_of_raw(mx_kind_t kind, mx_val_t val) {
     return (mx_obj_t) { .kind = kind, .val = val };
+}
+
+static inline mx_obj_t mx_obj_load(const mx_obj_t *at) {
+    return mx_obj_of_raw(at->kind, at->val);
+}
+
+static inline void mx_obj_copy(mx_obj_t *restrict dst, const mx_obj_t *restrict src, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++) {
+        dst[i] = mx_obj_load(&src[i]);
+    }
+}
+
+static inline void mx_obj_upval_close(mx_obj_upval_t *uv, mx_obj_t v) {
+    uv->thread = NULL;
+    uv->next = NULL;
+    uv->kind.bits = v.kind;
+    uv->val = v.val;
+    uv->kind_ptr = &uv->kind;
+    uv->val_ptr = &uv->val;
 }
 
 static inline mx_obj_t mx_obj_of_int(int64_t v) {

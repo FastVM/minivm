@@ -90,6 +90,8 @@ int32_t mx_std_base_type(mx_std_state_t *ls) {
 int32_t mx_std_base_assert(mx_std_state_t *ls) {
     if (mx_std_toboolean(ls, 1)) {
         return mx_std_top(ls);
+    } else if (mx_std_isnone(ls, 1)) {
+        return mx_std_argerror(ls, 1, "value expected");
     } else if (mx_std_isnone(ls, 2)) {
         return mx_std_error(ls, "assertion failed!");
     } else {
@@ -363,11 +365,7 @@ int32_t mx_std_base_setmetatable(mx_std_state_t *ls) {
 
 int32_t mx_std_base_getmetatable(mx_std_state_t *ls) {
     mx_std_checkany(ls, 1);
-    mx_obj_t *at = mx_std_at(ls, 1);
-    if (at != NULL && mx_obj_is_string(*at)) {
-        mx_std_push(ls, mx_lua_of(ls->vm)->string_meta);
-        return 1;
-    } else if (!mx_std_getmetatable(ls, 1)) {
+    if (!mx_std_getmetatable(ls, 1)) {
         mx_std_pushnil(ls);
         return 1;
     } else {
@@ -559,14 +557,7 @@ bool mx_ffi_base_getmetatable_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         args[0] = mx_std_base_visible_meta(vm, mx_obj_get_table(args[0])->meta);
         vm->rets.len = 1;
     } else {
-        mx_obj_table_t *meta = mx_meta_table_of(vm, args[0]);
-        if (meta != NULL) {
-            args[0] = mx_std_base_visible_meta(vm, meta);
-        } else if (mx_obj_is_string(args[0])) {
-            args[0] = mx_lua_of(vm)->string_meta;
-        } else {
-            args[0] = mx_obj_of_nil();
-        }
+        args[0] = mx_std_base_visible_meta(vm, mx_meta_table_of(vm, args[0]));
         vm->rets.len = 1;
     }
     return true;
@@ -649,7 +640,7 @@ bool mx_ffi_base_rawset_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (args[2].kind != MX_KIND_NIL && !mx_run_set_fits(t, args[1])) {
+    if (!mx_run_set_fits(t, args[1], args[2].kind)) {
         return false;
     }
     mx_table_set(vm, t, args[1], args[2]);
@@ -841,7 +832,7 @@ bool mx_ffi_base_inext_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         return false;
     }
     mx_obj_table_t *t = mx_obj_get_table(args[0]);
-    if (!t->is_plain) {
+    if (!mx_table_is_plain(vm, t)) {
         return false;
     } else if (t->meta != NULL) {
         mx_obj_t op = vm->kinds.ptr[t->head.kind].ops[MX_OP_GET];

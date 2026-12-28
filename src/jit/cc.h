@@ -28,19 +28,35 @@
 #define MX_JIT_XMM_STILL 13
 #define MX_JIT_XMM_SCRATCH 15
 #define MX_JIT_STITCH_MAX 64
+#define MX_JIT_STITCH_SKEW 16
+#if !defined(MX_JIT_WIDEN_AFTER)
+#define MX_JIT_WIDEN_AFTER 20000
+#endif
+#define MX_JIT_WAIT_COMPILES 10
+#define MX_JIT_WAIT_MAX 100
 #define MX_JIT_LOOP_REACH 4
+#define MX_JIT_PICK_SKEW 16
 #define MX_JIT_RECOMPILE_MAX 8
 #define MX_JIT_INLINE_DEPTH 3
 #define MX_JIT_INLINE_MAX 24
 #define MX_JIT_INLINE_BLOCKS 16
-#define MX_JIT_MISS_RECOMPILE 256
-#define MX_JIT_WANT_MAX 6
-#define MX_JIT_HEAD_ALIGN 64
-#define MX_JIT_RETUNE_AFTER 64
+#define MX_JIT_INLINE_SELF_BLOCKS 8
+#define MX_JIT_MISS_RECOMPILE 511
+_Static_assert(MX_JIT_MISS_RECOMPILE << (MX_JIT_RECOMPILE_MAX - 1) <= UINT16_MAX,"the most misses a version waits for fit misses");
+#define MX_JIT_WANT_MAX 32
+#define MX_JIT_HEAD_ALIGN 128
+#define MX_JIT_JMP_BYTES 5
+#define MX_JIT_RETUNE_AFTER 1024
 #define MX_JIT_FACT (UINT32_C(1) << 31)
 #define MX_JIT_FACT_UPVAL (UINT32_C(1) << 30)
 #define MX_JIT_FACT_SLOT (UINT32_C(1) << 29)
 #define MX_JIT_FACT_ARRAY (UINT32_C(1) << 28)
+#define MX_JIT_FACT_ALT (UINT32_C(1) << 27)
+#define MX_JIT_FACT_INHERIT (UINT32_C(1) << 26)
+#define MX_JIT_ENTRY_KEY (UINT64_C(1) << 32)
+#define MX_JIT_CLASS_KEY UINT64_C(1)
+#define MX_JIT_REUSE_DEPTH 3
+#define MX_JIT_WALK_SKIP 3
 #define MX_JIT_BLANK_BITS 9
 #define MX_JIT_UPSLOT_SHIFT 20
 #define MX_JIT_EDGE_SIDE (UINT32_C(1) << 30)
@@ -54,6 +70,7 @@
 #define MX_JIT_DEFER_SAVED 8
 #define MX_JIT_DEFER_AT (8 + (int32_t)(sizeof(mx_obj_t) * MX_RUN_SMALL))
 #define MX_JIT_FRAME_BYTES (MX_JIT_DEFER_AT + (int32_t)(sizeof(uint64_t) * MX_JIT_DEFER_WORDS * MX_JIT_DEFER_MAX))
+#define MX_JIT_GROW_SAVED 7
 #define MX_JIT_SINK_AT 128
 _Static_assert(MX_JIT_SINK_AT + 8 * MX_TABLE_INLINE_ARRAY <= MX_JIT_FRAME_BYTES, "sunk elements fit the jit frame");
 
@@ -74,6 +91,7 @@ enum {
     MX_JIT_SLOT_CLOSURE,
     MX_JIT_SLOT_CLOSE,
     MX_JIT_SLOT_EQ_STR,
+    MX_JIT_SLOT_T_EQ_STR,
     MX_JIT_SLOT_LINK,
     MX_JIT_SLOT_DELIVER,
     MX_JIT_SLOT_FFI,
@@ -87,6 +105,7 @@ enum {
     MX_JIT_SLOT_RETURN_VALS,
     MX_JIT_SLOT_PROBE,
     MX_JIT_SLOT_PROBE_INT,
+    MX_JIT_SLOT_PROBE_FLOAT,
     MX_JIT_SLOT_STRCAT,
     MX_JIT_SLOT_CHAIN,
     MX_JIT_SLOT_RET_WAYS,
@@ -95,6 +114,7 @@ enum {
     MX_JIT_SLOT_NEXT,
     MX_JIT_SLOT_LOOKUP,
     MX_JIT_SLOT_LOOKUP_REF,
+    MX_JIT_SLOT_PROBE_REF,
     MX_JIT_SLOT_T_FFI,
     MX_JIT_SLOT_T_FFI_AFTER,
     MX_JIT_SLOT_T_CALL_LUA,
@@ -110,10 +130,28 @@ enum {
     MX_JIT_SLOT_CORO,
     MX_JIT_SLOT_T_CORO,
     MX_JIT_SLOT_RETUNE,
+    MX_JIT_SLOT_WIDEN,
     MX_JIT_SLOT_META,
     MX_JIT_SLOT_T_META,
     MX_JIT_SLOT_UNDEFER,
     MX_JIT_SLOT_T_UNDEFER,
+    MX_JIT_SLOT_OPT_MISS,
+    MX_JIT_SLOT_OPT_SIDE,
+    MX_JIT_SLOT_OPT_ENTRY,
+    MX_JIT_SLOT_OPT_HEAT,
+    MX_JIT_SLOT_OPT_GROW,
+    MX_JIT_SLOT_T_OPT_GROW,
+    MX_JIT_SLOT_OPT_BARRIER,
+    MX_JIT_SLOT_T_OPT_BARRIER,
+    MX_JIT_SLOT_OPT_FAR,
+    MX_JIT_SLOT_T_OPT_FAR,
+    MX_JIT_SLOT_UPVAL,
+    MX_JIT_SLOT_T_UPVAL,
+    MX_JIT_SLOT_T_CLOSE,
+    MX_JIT_SLOT_NOTE_SEEN,
+    MX_JIT_SLOT_T_PROTECT,
+    MX_JIT_SLOT_T_PACK,
+    MX_JIT_SLOT_T_PACK_N,
     MX_JIT_SLOT_COUNT,
 };
 
@@ -134,12 +172,6 @@ enum {
     MX_JIT_FORM_RR,
     MX_JIT_FORM_RI,
     MX_JIT_FORM_IR,
-};
-
-typedef uint8_t mx_jit_proof_t;
-enum {
-    MX_JIT_PROOF_NONE,
-    MX_JIT_PROOF_PLAIN,
 };
 
 typedef uint8_t mx_jit_lend_t;
@@ -176,7 +208,6 @@ typedef struct mx_jit_cache_t mx_jit_cache_t;
 typedef struct mx_jit_cc_t mx_jit_cc_t;
 typedef struct mx_jit_opnd_t mx_jit_opnd_t;
 typedef struct mx_jit_home_t mx_jit_home_t;
-typedef struct mx_jit_homes_t mx_jit_homes_t;
 typedef struct mx_jit_move_t mx_jit_move_t;
 typedef struct mx_jit_inline_t mx_jit_inline_t;
 typedef struct mx_jit_way_t mx_jit_way_t;
@@ -192,6 +223,7 @@ typedef struct mx_jit_fold_t mx_jit_fold_t;
 typedef struct mx_jit_want_t mx_jit_want_t;
 typedef struct mx_jit_reach_t mx_jit_reach_t;
 typedef struct mx_jit_mul_t mx_jit_mul_t;
+typedef struct mx_jit_pick_t mx_jit_pick_t;
 typedef struct mx_jit_inner_t mx_jit_inner_t;
 typedef struct mx_jit_held_t mx_jit_held_t;
 typedef struct mx_jit_span_t mx_jit_span_t;
@@ -234,6 +266,15 @@ struct mx_jit_mul_t {
     uint32_t b;
 };
 
+struct mx_jit_pick_t {
+    uint64_t imm;
+    uint32_t out;
+    uint32_t src;
+    bool is_reg: 1;
+    bool is_add: 1;
+    bool is_valid: 1;
+};
+
 struct mx_jit_held_t {
     uint64_t key;
     uint32_t table;
@@ -271,7 +312,6 @@ struct mx_jit_cache_t {
     uint32_t lent;
     uint32_t limit;
     mx_kind_t kind;
-    mx_jit_proof_t proof;
     mx_jit_lend_t lend;
     mx_jit_range_t range;
     bool is_used: 1;
@@ -287,16 +327,10 @@ struct mx_jit_home_t {
     uint32_t limit;
     mx_kind_t kind;
     uint8_t phys;
-    mx_jit_proof_t proof;
     mx_jit_lend_t lend;
     mx_jit_range_t range;
     bool is_dirty: 1;
     bool is_const: 1;
-};
-
-struct mx_jit_homes_t {
-    mx_jit_home_t at[MX_JIT_NHOME];
-    uint32_t n;
 };
 
 struct mx_jit_move_t {
@@ -329,15 +363,16 @@ struct mx_jit_sink_t {
 };
 
 struct mx_jit_defer_t {
-    uint64_t keys[MX_TABLE_HASH_MIN_CAP];
-    mx_kind_t kinds[MX_TABLE_HASH_MIN_CAP];
+    uint64_t keys[MX_TABLE_SNUG_FIELDS];
+    mx_kind_t kinds[MX_TABLE_SNUG_FIELDS];
     uint32_t abs[MX_JIT_DEFER_ALIASES];
     uint32_t n;
     uint32_t used;
+    uint8_t size;
     bool has_meta: 1;
 };
 
-_Static_assert(MX_TABLE_HASH_MIN_CAP + 1 <= MX_JIT_DEFER_WORDS, "deferred fields and the metatable fit their slots");
+_Static_assert(MX_TABLE_SNUG_FIELDS + 1 <= MX_JIT_DEFER_WORDS, "deferred fields and the metatable fit their slots");
 
 struct mx_jit_undefer_t {
     mx_jit_defer_t defer;
@@ -348,7 +383,8 @@ struct mx_jit_undefer_t {
 struct mx_jit_snug_t {
     uint32_t abs;
     uint32_t used;
-    uint64_t keys[MX_TABLE_HASH_MIN_CAP];
+    uint8_t size;
+    uint64_t keys[MX_TABLE_SNUG_CAP];
 };
 
 struct mx_jit_fold_t {
@@ -385,6 +421,8 @@ struct mx_jit_pend_t {
     uint8_t *from;
     uint8_t *call_ip;
     uint64_t call_key;
+    mx_resume_t *back;
+    uint32_t back_by;
     uint8_t *site;
     mx_version_t *rb;
     uint8_t *tail;
@@ -398,6 +436,7 @@ struct mx_jit_pend_t {
     uint32_t nhome;
     uint32_t val_out;
     uint32_t calm;
+    uint32_t lazy;
     mx_kind_t val_kind;
     bool has_val: 1;
     mx_jit_defer_t defers[MX_JIT_DEFER_MAX];
@@ -419,6 +458,8 @@ struct mx_jit_cc_t {
     uint8_t *first_tail;
     uint8_t *fact_label;
     uint8_t *head_label;
+    uint8_t *count_at;
+    size_t count_len;
     mx_jit_label_t *labels;
     mx_jit_pend_t *pend;
     mx_x64_t hot;
@@ -471,6 +512,7 @@ struct mx_jit_cc_t {
     mx_jit_home_t snap[MX_JIT_NHOME];
     mx_jit_home_t seen[MX_JIT_NGPR];
     mx_jit_inline_t stack[MX_JIT_INLINE_DEPTH];
+    mx_resume_t *tail_rec;
 };
 
 struct mx_jit_opnd_t {
@@ -487,8 +529,10 @@ static inline uint32_t mx_jit_key_len(uint64_t key) {
 static inline mx_kind_t mx_jit_key_kind(uint64_t key, uint32_t n, uint32_t i) {
     if (n <= 3) {
         return (mx_kind_t)(key >> (16 * i));
-    } else {
+    } else if (n <= 6) {
         return (mx_kind_t)((key >> (8 * i)) & 0xff);
+    } else {
+        return (mx_kind_t)key;
     }
 }
 

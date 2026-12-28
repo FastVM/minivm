@@ -1,6 +1,7 @@
 
 #include "unit.h"
 #include "../jit/jit.h"
+#include "../value/table.h"
 #include "../vm/gc.h"
 
 mx_unit_t *mx_unit_new(mx_t *vm) {
@@ -171,6 +172,47 @@ void mx_unit_release_pins(mx_unit_t *owner) {
     owner->pins.len = 0;
 }
 
+void mx_unit_sweep_onlys(mx_t *vm, mx_unit_t *unit) {
+    mx_ir_func_t **link = &unit->onlys;
+    while (*link != NULL) {
+        mx_ir_func_t *func = *link;
+        mx_gc_fate_t fate = mx_gc_slot_fate(vm->gc, mx_obj_of_closure(func->only));
+        if (fate.is_dead) {
+            func->only = (mx_obj_closure_t *)&mx_obj_no_closure;
+            func->closures = MX_IR_CLOSURES_MANY;
+            *link = func->next_only;
+        } else {
+            func->only = mx_obj_get_closure(fate.slot);
+            unit->has_young_ref = unit->has_young_ref || !func->only->head.is_old;
+            link = &func->next_only;
+        }
+    }
+}
+
+mx_unit_ref_t *mx_unit_ref_new(mx_unit_t *unit, mx_obj_table_t *tbl) {
+    mx_unit_ref_t *ref = mx_arena_alloc(&unit->code, sizeof(mx_unit_ref_t));
+    *ref = (mx_unit_ref_t) { .ptr = tbl, .next = unit->refs };
+    unit->refs = ref;
+    unit->has_young_ref = true;
+    return ref;
+}
+
+void mx_unit_sweep_refs(mx_t *vm, mx_unit_t *unit) {
+    mx_unit_ref_t **link = &unit->refs;
+    while (*link != NULL) {
+        mx_unit_ref_t *ref = *link;
+        mx_gc_fate_t fate = mx_gc_slot_fate(vm->gc, mx_obj_of_table(ref->ptr));
+        if (fate.is_dead) {
+            ref->ptr = (mx_obj_table_t *)&mx_table_none;
+            *link = ref->next;
+        } else {
+            ref->ptr = mx_obj_get_table(fate.slot);
+            unit->has_young_ref = unit->has_young_ref || !ref->ptr->head.is_old;
+            link = &ref->next;
+        }
+    }
+}
+
 void mx_unit_sweep(mx_t *vm, uint8_t mark, bool is_minor) {
     bool has_doomed = false;
     for (mx_unit_t *unit = vm->units; unit != NULL; unit = unit->next) {
@@ -179,6 +221,11 @@ void mx_unit_sweep(mx_t *vm, uint8_t mark, bool is_minor) {
         }
         unit->is_doomed = unit->pin_count == 0 && !unit->has_old && unit->mark != mark;
         has_doomed = has_doomed || unit->is_doomed;
+        if (!unit->is_doomed && (!is_minor || unit->has_young_ref)) {
+            unit->has_young_ref = false;
+            mx_unit_sweep_onlys(vm, unit);
+            mx_unit_sweep_refs(vm, unit);
+        }
     }
     if (has_doomed) {
         for (size_t i = 0; i < MX_VM_WHERE_CACHE; i++) {
