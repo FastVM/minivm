@@ -36,7 +36,6 @@ struct mx_lower_t {
     uint8_t *end;
     uint8_t *last_at;
     const mx_kind_t *snap;
-    mx_arena_mark_t mark;
     mx_lower_recs_t recs;
     mx_lower_fixups_t refs;
     uint32_t nvisited;
@@ -53,7 +52,7 @@ struct mx_lower_t {
 
 void mx_lower_reserve(mx_lower_t *l, size_t n);
 
-static inline void mx_lower_put(mx_lower_t *l, const void *bytes, size_t n) {
+static inline __attribute__((always_inline)) void mx_lower_put(mx_lower_t *l, const void *bytes, size_t n) {
     if (l->w + n > l->end) {
         mx_lower_reserve(l, n);
     }
@@ -61,12 +60,9 @@ static inline void mx_lower_put(mx_lower_t *l, const void *bytes, size_t n) {
     l->w += n;
 }
 
-static inline void mx_lower_op(mx_lower_t *l, const void *op, size_t n) {
-    if (l->w + n > l->end) {
-        mx_lower_reserve(l, n);
-    }
-    l->last_at = l->w;
+static inline __attribute__((always_inline)) void mx_lower_op(mx_lower_t *l, const void *op, size_t n) {
     mx_lower_put(l, op, n);
+    l->last_at = l->w - n;
 }
 
 void *mx_lower_label(mx_lower_t *l, mx_hop_t hop);
@@ -76,11 +72,10 @@ mx_code_hot_t mx_lower_hot(void);
 void mx_lower_move_i(mx_lower_t *l, uint32_t out, mx_obj_t v);
 void mx_lower_write(mx_lower_t *l, uint32_t out, mx_kind_t kind);
 mx_lower_snap_t mx_lower_snapshot(mx_lower_t *l);
-mx_resume_t *mx_lower_rec(mx_lower_t *l, mx_resume_t init);
+mx_resume_t *mx_lower_rec(mx_lower_t *l, const mx_resume_t *init);
 bool mx_lower_has_cell(mx_lower_t *l, uint32_t out, uint32_t count);
-uint32_t mx_lower_rec_index(const mx_lower_t *l, const mx_resume_t *rec);
 void mx_lower_fixup_push(mx_lower_fixups_t *fixups, uint32_t rec, size_t at);
-void mx_lower_rec_at(mx_lower_t *l, mx_resume_t *rec, size_t off);
+void mx_lower_rec_at(mx_lower_t *l, const mx_resume_t *rec, size_t off);
 mx_code_void_t mx_lower_void(mx_lower_t *l);
 uint32_t mx_lower_unknown_reg(mx_lower_t *l, mx_ir_arg_t *args, uint32_t n);
 void mx_lower_cell(mx_lower_t *l, uint32_t reg);

@@ -6227,6 +6227,35 @@ local function closing(n)
 end
 assert(closing(400) == 80200 and closed == 200)
 assert(not pcall(function() for _ in next, {}, nil, {} do end end))
+
+local quarters, least = {}, {n = 0.25}
+for i = 1, 8 do
+    quarters[i] = i / 4
+end
+local function least_of(n, is_long)
+    local c, f = 1, 1.5
+    for j = 0, n do
+        for k = 1, is_long and n or 0 do
+            c = c + k
+        end
+        for k = 1, j & 7 do
+            c = c + k
+            if quarters[j] and quarters[j] < f then
+                f = quarters[j]
+            end
+        end
+        for k = 1, n do
+            c = c + k
+            least.n = least.n + 0.5
+        end
+    end
+    return c, f
+end
+for i = 1, 400 do
+    local c, f = least_of(8, i % 2 == 0)
+    assert(f == 0.25 and c == (i % 2 == 0 and 733 or 409))
+end
+assert(least.n == 0.25 + 400 * 36)
 end)()
 
 print("ok")

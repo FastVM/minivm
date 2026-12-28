@@ -116,6 +116,14 @@ const mx_lex_class_t mx_lex_classes[256] = {
     ['Y'] = MX_LEX_CLASS_NAME_START, ['Z'] = MX_LEX_CLASS_NAME_START,
 };
 
+const mx_lex_type_t mx_lex_singles[256] = {
+    ['+'] = MX_LEX_TYPE_PLUS, ['*'] = MX_LEX_TYPE_STAR, ['%'] = MX_LEX_TYPE_PERCENT,
+    ['^'] = MX_LEX_TYPE_CARET, ['#'] = MX_LEX_TYPE_HASH, ['&'] = MX_LEX_TYPE_AMP,
+    ['|'] = MX_LEX_TYPE_PIPE, ['('] = MX_LEX_TYPE_LPAREN, [')'] = MX_LEX_TYPE_RPAREN,
+    ['{'] = MX_LEX_TYPE_LBRACE, ['}'] = MX_LEX_TYPE_RBRACE, [']'] = MX_LEX_TYPE_RBRACKET,
+    [';'] = MX_LEX_TYPE_SEMI, [','] = MX_LEX_TYPE_COMMA,
+};
+
 bool mx_lex_byte_is_name_start(uint8_t c) {
     return (mx_lex_classes[c] & MX_LEX_CLASS_NAME_START) != 0;
 }
@@ -449,8 +457,18 @@ mx_lex_scan_t mx_lex_short_string(mx_lex_t *lex) {
     uint32_t start = lex->pos;
     uint8_t quote = mx_lex_at(lex, lex->pos);
     lex->pos += 1;
+    uint32_t plain = lex->pos;
+    while (plain < lex->len && (uint8_t)lex->src[plain] != quote && lex->src[plain] != '\\' && lex->src[plain] != '\n' && lex->src[plain] != '\r') {
+        plain += 1;
+    }
     mx_str_t *buf = lex->scratch;
     buf->len = 0;
+    if (plain < lex->len && (uint8_t)lex->src[plain] == quote) {
+        lex->pos = plain + 1;
+        return mx_lex_scan_value(MX_LEX_TYPE_STRING, start, lex->pos, mx_obj_intern_strn(lex->vm, &lex->src[start + 1], plain - start - 1));
+    }
+    mx_str_append(buf, &lex->src[lex->pos], plain - lex->pos);
+    lex->pos = plain;
     while (true) {
         uint8_t c = mx_lex_at(lex, lex->pos);
         if (lex->pos >= lex->len) {
@@ -837,16 +855,8 @@ mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
     mx_lex_type_t type;
     uint8_t next = mx_lex_at(lex, start + 1);
     switch (c) {
-        case '+': {
-            type = MX_LEX_TYPE_PLUS;
-            break;
-        }
         case '-': {
             type = MX_LEX_TYPE_MINUS;
-            break;
-        }
-        case '*': {
-            type = MX_LEX_TYPE_STAR;
             break;
         }
         case '/': {
@@ -857,32 +867,12 @@ mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
             }
             break;
         }
-        case '%': {
-            type = MX_LEX_TYPE_PERCENT;
-            break;
-        }
-        case '^': {
-            type = MX_LEX_TYPE_CARET;
-            break;
-        }
-        case '#': {
-            type = MX_LEX_TYPE_HASH;
-            break;
-        }
-        case '&': {
-            type = MX_LEX_TYPE_AMP;
-            break;
-        }
         case '~': {
             if (next == '=') {
                 type = MX_LEX_TYPE_NE;
             } else {
                 type = MX_LEX_TYPE_TILDE;
             }
-            break;
-        }
-        case '|': {
-            type = MX_LEX_TYPE_PIPE;
             break;
         }
         case '<': {
@@ -913,40 +903,12 @@ mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
             }
             break;
         }
-        case '(': {
-            type = MX_LEX_TYPE_LPAREN;
-            break;
-        }
-        case ')': {
-            type = MX_LEX_TYPE_RPAREN;
-            break;
-        }
-        case '{': {
-            type = MX_LEX_TYPE_LBRACE;
-            break;
-        }
-        case '}': {
-            type = MX_LEX_TYPE_RBRACE;
-            break;
-        }
-        case ']': {
-            type = MX_LEX_TYPE_RBRACKET;
-            break;
-        }
-        case ';': {
-            type = MX_LEX_TYPE_SEMI;
-            break;
-        }
         case ':': {
             if (next == ':') {
                 type = MX_LEX_TYPE_LABEL;
             } else {
                 type = MX_LEX_TYPE_COLON;
             }
-            break;
-        }
-        case ',': {
-            type = MX_LEX_TYPE_COMMA;
             break;
         }
         case '.': {
@@ -960,7 +922,11 @@ mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
             break;
         }
         default: {
-            type = MX_LEX_TYPE_OTHER;
+            if (mx_lex_singles[c] != MX_LEX_TYPE_EOF) {
+                type = mx_lex_singles[c];
+            } else {
+                type = MX_LEX_TYPE_OTHER;
+            }
             break;
         }
     }
@@ -995,6 +961,18 @@ mx_error_t *mx_lex_next(mx_lex_t *lex) {
     }
 }
 
+uint32_t mx_lex_digits_len(const uint8_t *src) {
+    uint32_t n = 0;
+    while (mx_lex_byte_is_digit(src[n])) {
+        n += 1;
+    }
+    if (n > MX_LEX_INT_DIGITS || src[n] == '.' || mx_lex_byte_is_name(src[n])) {
+        return 0;
+    } else {
+        return n;
+    }
+}
+
 mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
     const uint8_t *src = (const uint8_t *)lex->src;
     uint32_t start = lex->pos;
@@ -1017,6 +995,23 @@ mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
         } else {
             lex->tok.name = NULL;
         }
+        return NULL;
+    } else if (start < lex->len && mx_lex_singles[src[start]] != MX_LEX_TYPE_EOF) {
+        lex->pos = start + 1;
+        lex->tok.start = start;
+        lex->tok.stop = start + 1;
+        lex->tok.kind = MX_KIND_NIL;
+        lex->tok.type = mx_lex_singles[src[start]];
+        lex->tok.name = NULL;
+        return NULL;
+    } else if (start < lex->len && mx_lex_digits_len(&src[start]) != 0) {
+        uint32_t stop = start + mx_lex_digits_len(&src[start]);
+        lex->pos = stop;
+        lex->tok.start = start;
+        lex->tok.stop = stop;
+        lex->tok.kind = MX_KIND_INT;
+        lex->tok.type = MX_LEX_TYPE_NUMBER;
+        lex->tok.val = mx_obj_of_int(mx_lex_decimal(lex->src, start, stop).value).val;
         return NULL;
     } else if (start < lex->len && mx_lex_is_operator_at(lex, start)) {
         mx_lex_type_t type = mx_lex_operator_type(lex, start, src[start]);
@@ -1144,13 +1139,9 @@ mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src) {
         .source = source,
         .src = src,
         .len = source->len,
-        .scratch = mx_str_new(),
+        .scratch = vm->scratch->text,
         .tok = (mx_lex_token_t) {
             .type = MX_LEX_TYPE_EOF,
         },
     };
-}
-
-void mx_lex_free(mx_lex_t *lex) {
-    mx_str_free(lex->scratch);
 }

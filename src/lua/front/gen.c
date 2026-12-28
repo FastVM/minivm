@@ -4,15 +4,13 @@
 #include "../../value/num.h"
 #include "../../value/obj.h"
 
-const char *mx_gen_name(mx_parse_t *d, const char *name) {
+const char *mx_gen_name_slow(mx_parse_t *d, const char *name) {
     mx_scratch_name_t *info = mx_scratch_name_of(name);
-    if (info->kept == NULL) {
-        char *kept = mx_ir_alloc_bytes(d->vm, info->len + 1);
-        memcpy(kept, name, info->len + 1);
-        d->vm->arenas.ir.names += info->len + 1;
-        info->kept = kept;
-    }
-    return info->kept;
+    char *kept = mx_ir_alloc_bytes(d->vm, info->len + 1);
+    memcpy(kept, name, info->len + 1);
+    d->vm->arenas.ir.names += info->len + 1;
+    info->kept = kept;
+    return kept;
 }
 
 mx_ir_arg_t mx_gen_name_lit(mx_parse_t *d, const char *name) {
@@ -63,7 +61,7 @@ mx_ir_arg_t mx_gen_upval_get(mx_parse_t *d, uint32_t index) {
     args[0] = mx_gen_int((int64_t)index);
     mx_gen_link(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_UPVAL_GET,
             .out = mx_gen_reg_arg(reg),
             .args = args,
@@ -181,13 +179,13 @@ void mx_gen_free_arg(mx_parse_t *d, mx_ir_arg_t arg) {
 uint32_t mx_gen_instr(mx_parse_t *d, mx_ir_instr_opcode_t op, mx_ir_arg_t out, mx_ir_arg_t *args, mx_location_range_t range) {
     mx_parse_fn_t *fn = d->fn;
     mx_ir_block_t *block = mx_gen_cur(d);
-    mx_ir_keep_lits(d->vm, args);
     mx_ir_instr_t instr = (mx_ir_instr_t) {
         .op = op,
         .out = out,
         .args = args,
         .range = range,
     };
+    fn->last_kills = block->kills;
     uint32_t at = mx_ir_block_emit(d->vm, block, &instr);
     fn->last_block = block;
     fn->last_at = at;
@@ -207,13 +205,8 @@ void mx_gen_move(mx_parse_t *d, uint32_t reg, mx_ir_arg_t value) {
     }
 }
 
-void mx_gen_branch(mx_parse_t *d, mx_ir_branch_t branch) {
-    mx_gen_branch_at(d, &branch);
-}
-
-void mx_gen_branch_at(mx_parse_t *d, const mx_ir_branch_t *branch) {
+void mx_gen_branch(mx_parse_t *d, const mx_ir_branch_t *branch) {
     mx_ir_block_t *block = mx_gen_cur(d);
-    mx_ir_keep_lits(d->vm, branch->args);
     mx_ir_block_set_branch(d->vm, block, branch);
     d->fn->cur = NULL;
 }
@@ -221,7 +214,7 @@ void mx_gen_branch_at(mx_parse_t *d, const mx_ir_branch_t *branch) {
 void mx_gen_jump(mx_parse_t *d, mx_ir_block_t *target) {
     mx_gen_branch(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_JUMP,
             .targets = {target, NULL},
             .range = mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}),
@@ -243,10 +236,10 @@ void mx_gen_enter(mx_parse_t *d, mx_ir_block_t *block) {
     d->fn->cur = block;
 }
 
-void mx_gen_link(mx_parse_t *d, mx_ir_branch_t branch) {
+void mx_gen_link(mx_parse_t *d, mx_ir_branch_t *branch) {
     mx_ir_block_t *next = mx_gen_block(d);
-    branch.targets[0] = next;
-    mx_gen_branch_at(d, &branch);
+    branch->targets[0] = next;
+    mx_gen_branch(d, branch);
     d->fn->cur = next;
 }
 
@@ -311,7 +304,7 @@ uint32_t mx_gen_jump_hole(mx_parse_t *d, mx_ir_arg_t value) {
     mx_ir_block_t *block = mx_gen_cur(d);
     mx_gen_branch(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_JUMP,
             .range = mx_gen_range(d, mx_gen_here(d), (mx_varname_t) {}, (mx_varname_t) {}),
         }
@@ -325,7 +318,7 @@ void mx_gen_bool_holes(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t tvalue, mx_
     args[0] = e->arg;
     mx_gen_branch(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_BOOL,
             .args = args,
             .range = mx_gen_range(d, mx_gen_here(d), e->name, (mx_varname_t) {}),
@@ -395,7 +388,7 @@ void mx_gen_table_get_into(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx
     args[1] = key;
     mx_gen_link(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_TABLE_GET,
             .out = mx_gen_reg_arg(reg),
             .args = args,
@@ -420,7 +413,7 @@ void mx_gen_call_into(mx_parse_t *d, mx_parse_exp_t *e, uint32_t reg) {
     mx_gen_call_free(d, call);
     mx_gen_link(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_CALL,
             .out = mx_gen_reg_arg(reg),
             .args = call->args,
@@ -448,7 +441,7 @@ void mx_gen_call(mx_parse_t *d, mx_parse_exp_t *e, uint32_t want) {
     }
     mx_gen_link(
         d,
-        (mx_ir_branch_t) {
+        &(mx_ir_branch_t) {
             .op = MX_IR_BRANCH_OPCODE_CALL,
             .out = out,
             .args = call->args,
@@ -553,7 +546,7 @@ void mx_gen_to_reg(mx_parse_t *d, mx_parse_exp_t *e, uint32_t reg) {
         && fn->last_out == e->arg.reg
         && e->arg.reg >= mx_gen_nactive_regs(d);
     if (is_last) {
-        mx_ir_block_retarget(fn->cur, fn->last_at, reg);
+        mx_ir_block_retarget(fn->cur, fn->last_at, reg, fn->last_kills);
         fn->last_out = reg;
     } else if (e->kind == MX_PARSE_EXP_VALUE) {
         mx_gen_move(d, reg, e->arg);
@@ -584,7 +577,7 @@ void mx_gen_to_any(mx_parse_t *d, mx_parse_exp_t *e) {
     }
 }
 
-void mx_gen_to_arg(mx_parse_t *d, mx_parse_exp_t *e) {
+void mx_gen_to_arg_slow(mx_parse_t *d, mx_parse_exp_t *e) {
     mx_gen_discharge(d, e);
     if (e->kind != MX_PARSE_EXP_VALUE || mx_gen_has_jumps(e)) {
         mx_gen_to_any(d, e);

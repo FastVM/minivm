@@ -286,7 +286,7 @@ int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t val
     for (size_t probe = 0; probe < len; probe++) {
         mx_table_entry_t *e = &tbl->entries[look];
         if (e->key_kind == MX_KIND_NIL) {
-            if ((tbl->used + 1) * MX_TABLE_LOAD_DEN > len * MX_TABLE_LOAD_NUM && len > MX_TABLE_HASH_MIN_CAP) {
+            if (mx_table_hash_is_full(tbl)) {
                 return -1;
             }
             mx_gc_write_barrier(vm, tbl, value);
@@ -321,7 +321,7 @@ bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key, mx_kind_t kind) {
     } else if (!is_array && idx.is_int && kind != MX_KIND_NIL && mx_table_hash_is_full(tbl)) {
         size_t cap = mx_table_hash_cap(tbl);
         return mx_mem_fits(cap * 2 * sizeof(mx_table_entry_t) + (tbl->array_len + cap) * 2 * sizeof(mx_obj_t));
-    } else if (!is_array && kind != MX_KIND_NIL && tbl->entries != NULL && ((size_t)tbl->used + 1) * MX_TABLE_LOAD_DEN > mx_table_hash_cap(tbl) * MX_TABLE_LOAD_NUM) {
+    } else if (!is_array && kind != MX_KIND_NIL && mx_table_hash_is_full(tbl)) {
         return mx_mem_fits(mx_table_hash_cap(tbl) * 2 * sizeof(mx_table_entry_t));
     } else {
         return true;
@@ -1894,8 +1894,7 @@ L_TABLE_SET_SK: {
         }
         size_t cap = mx_table_hash_cap(tbl);
         uint32_t hash = ((mx_str_t *)(uintptr_t)op->key)->hash;
-        bool is_room = (tbl->used + 1) * MX_TABLE_LOAD_DEN <= cap * MX_TABLE_LOAD_NUM || cap <= MX_TABLE_HASH_MIN_CAP;
-        if (e->key_kind == MX_KIND_NIL && tbl->meta == NULL && hash != 0 && (hash & (cap - 1)) == at && is_room) {
+        if (e->key_kind == MX_KIND_NIL && tbl->meta == NULL && hash != 0 && (hash & (cap - 1)) == at && !mx_table_hash_is_full(tbl)) {
             mx_gc_write_barrier(vm, tbl, v);
             mx_table_add_key(tbl, e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
             mx_table_entry_set_val(e, v);

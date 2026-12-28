@@ -17,6 +17,9 @@
 #define MX_TABLE_SNUG_CAP 4
 #define MX_TABLE_LOAD_NUM 3
 #define MX_TABLE_LOAD_DEN 4
+#define MX_TABLE_LARGE_CAP ((size_t)1 << 16)
+#define MX_TABLE_LARGE_NUM 7
+#define MX_TABLE_LARGE_DEN 8
 #define MX_TABLE_TRACK ((mx_kind_t)0x8000)
 #define MX_TABLE_HOLED ((mx_kind_t)0x4000)
 #define MX_TABLE_INDEX_BITS 31
@@ -233,6 +236,22 @@ static inline size_t mx_table_hash_cap(const mx_obj_table_t *tbl) {
     return mx_table_hash_cap_of(tbl->size);
 }
 
+static inline size_t mx_table_hash_room(size_t cap) {
+    if (cap <= MX_TABLE_HASH_MIN_CAP) {
+        return cap;
+    } else {
+        return cap * MX_TABLE_LOAD_NUM / MX_TABLE_LOAD_DEN;
+    }
+}
+
+static inline size_t mx_table_hash_str_room(size_t cap) {
+    if (cap < MX_TABLE_LARGE_CAP) {
+        return mx_table_hash_room(cap);
+    } else {
+        return cap * MX_TABLE_LARGE_NUM / MX_TABLE_LARGE_DEN;
+    }
+}
+
 static inline uint32_t mx_table_index_bin(int64_t key) {
     return 63 - (uint32_t)__builtin_clzll(((uint64_t)key - 1) * 2 + 1);
 }
@@ -241,10 +260,10 @@ static inline bool mx_table_hash_is_full(const mx_obj_table_t *tbl) {
     size_t cap = mx_table_hash_cap(tbl);
     if (tbl->entries == NULL) {
         return false;
-    } else if (cap <= MX_TABLE_HASH_MIN_CAP) {
-        return tbl->used >= cap;
+    } else if (tbl->has_int_hash) {
+        return tbl->used >= mx_table_hash_room(cap);
     } else {
-        return ((size_t)tbl->used + 1) * MX_TABLE_LOAD_DEN > cap * MX_TABLE_LOAD_NUM;
+        return tbl->used >= mx_table_hash_str_room(cap);
     }
 }
 

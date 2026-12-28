@@ -55,6 +55,7 @@ mx_obj_t mx_meta_arith_event(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b);
 mx_obj_t mx_meta_arith(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b);
 mx_obj_t mx_meta_cmp_fail(mx_t *vm, mx_obj_t a, mx_obj_t b);
 mx_obj_t mx_meta_compare(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b);
+mx_obj_t mx_meta_index_error(mx_t *vm, mx_obj_t bad, uint32_t steps);
 mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key);
 mx_obj_t mx_meta_newindex(mx_t *vm, mx_obj_t v, mx_obj_t key, mx_obj_t value);
 mx_obj_t mx_meta_len(mx_t *vm, mx_obj_t v);

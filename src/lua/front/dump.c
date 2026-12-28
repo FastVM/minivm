@@ -297,7 +297,7 @@ void mx_dump_func(mx_dump_writer_t *w, mx_ir_block_t *head) {
             } else {
                 mx_dump_uv(w, 0);
             }
-            uint32_t nargs = mx_ir_args_count(step.instr.args);
+            uint32_t nargs = step.instr.nargs;
             mx_dump_uv(w, nargs);
             for (uint32_t a = 0; a < nargs; a++) {
                 mx_dump_arg(w, step.instr.args[a]);
@@ -744,7 +744,6 @@ void mx_dump_read_block(mx_dump_reader_t *r, mx_ir_block_t **blocks, uint32_t i)
             }
             r->is_bad = r->is_bad || !mx_dump_instr_ok(r, op[0], out != 0, args, (uint32_t)nargs, i == 0 && n == 0) || !mx_dump_kept_instr_ok(func, op[0], &oarg, args, (uint32_t)nargs, i == 0 && n == 0);
             if (!r->is_bad) {
-                mx_ir_keep_lits(vm, args);
                 mx_ir_instr_t instr = (mx_ir_instr_t) { .op = op[0], .range = range, .out = oarg, .args = args };
                 mx_ir_block_emit(vm, block, &instr);
             }
@@ -805,7 +804,6 @@ void mx_dump_read_block(mx_dump_reader_t *r, mx_ir_block_t **blocks, uint32_t i)
                     };
                     r->is_bad = r->is_bad || !mx_dump_branch_ok(r, &br, args, (uint32_t)nargs) || !mx_dump_kept_branch_ok(func, &br, args, (uint32_t)nargs);
                     if (!r->is_bad) {
-                        mx_ir_keep_lits(vm, args);
                         mx_ir_block_set_branch(vm, block, &br);
                     }
                     mx_mem_free(args);

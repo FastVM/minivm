@@ -55,6 +55,9 @@ void mx_jit_hash_short(mx_x64_t *a) {
     mx_x64_patch(empty, a->p);
     mx_x64_imul_rr(a, MX_X64_RCX, MX_X64_RAX);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R8);
+    mx_x64_mov_rr(a, MX_X64_RDX, MX_X64_RCX);
+    mx_x64_shift_i(a, MX_X64_SHIFT_SHR, MX_X64_RDX, 32);
+    mx_x64_alu_rr(a, MX_X64_ALU_XOR, MX_X64_RCX, MX_X64_RDX);
     mx_x64_imul_rr(a, MX_X64_RCX, MX_X64_RAX);
     mx_x64_alu_rr(a, MX_X64_ALU_ADD, MX_X64_RCX, MX_X64_R10);
     mx_x64_imul_rr(a, MX_X64_RCX, MX_X64_RAX);

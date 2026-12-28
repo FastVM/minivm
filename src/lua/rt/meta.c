@@ -388,6 +388,14 @@ mx_obj_t mx_meta_compare(mx_t *vm, mx_op_t op, mx_obj_t a, mx_obj_t b) {
     }
 }
 
+mx_obj_t mx_meta_index_error(mx_t *vm, mx_obj_t bad, uint32_t steps) {
+    if (steps == 0) {
+        return mx_meta_typed_error(vm, "attempt to index a %s value", bad);
+    } else {
+        return mx_error_raw(vm, "attempt to index a %s value", mx_meta_typename(vm, bad));
+    }
+}
+
 mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key) {
     mx_obj_t idx_key = mx_lua_of(vm)->meta_keys[MX_LUA_META_KEY_INDEX];
     mx_obj_t cur = v;
@@ -403,7 +411,7 @@ mx_obj_t mx_meta_index(mx_t *vm, mx_obj_t v, mx_obj_t key) {
             if (mx_obj_is_table(cur) && mx_table_is_plain(vm, mx_obj_get_table(cur))) {
                 return mx_obj_of_nil();
             } else {
-                return mx_meta_typed_error(vm, "attempt to index a %s value", cur);
+                return mx_meta_index_error(vm, cur, steps);
             }
         } else if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
             mx_obj_t *pair = (mx_obj_t[2]) {cur, key};
@@ -431,7 +439,7 @@ mx_obj_t mx_meta_newindex(mx_t *vm, mx_obj_t v, mx_obj_t key, mx_obj_t value) {
             mx_table_set(vm, mx_obj_get_table(cur), key, value);
             return mx_obj_of_nil();
         } else if (mx_obj_is_nil(handler)) {
-            return mx_meta_typed_error(vm, "attempt to index a %s value", cur);
+            return mx_meta_index_error(vm, cur, steps);
         } else if (mx_meta_lua_type(vm, handler) == MX_LUA_TYPE_FUNCTION) {
             mx_obj_t *triple = (mx_obj_t[3]) {cur, key, value};
             return mx_call_meta(vm, handler, 3, triple);

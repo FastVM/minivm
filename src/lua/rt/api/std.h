@@ -280,6 +280,7 @@ struct mx_std_fmt_step_t {
 };
 
 struct mx_std_fmt_spec_t {
+    uint32_t width;
     uint32_t precision;
     uint32_t len;
     char conv;
@@ -383,6 +384,7 @@ mx_obj_t mx_std_str_slice(mx_t *vm, const mx_str_t *s, int64_t first, int64_t la
 bool mx_ffi_string_byte_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_string_char_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_string_rep_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_string_rep_sep(mx_t *vm, mx_obj_t *args);
 void mx_ffi_string_upper(mx_t *vm, size_t nargs, mx_obj_t *args);
 mx_obj_t mx_std_str_mapped(mx_t *vm, const mx_str_t *src, mx_std_str_map_t map);
 bool mx_ffi_string_mapped_fast(mx_t *vm, size_t nargs, mx_obj_t *args, mx_std_str_map_t map);
@@ -707,10 +709,10 @@ mx_std_fmt_step_t mx_std_fmt_badspec(mx_std_state_t *ls, const char *spec);
 void mx_std_fmt_addlenmod(char *spec, const char *mod);
 mx_std_fmt_spec_t mx_std_fmt_spec(const char *at, size_t n);
 uint32_t mx_std_fmt_general(char *tmp, double d, uint32_t precision);
+size_t mx_std_fmt_plain(char *dst, size_t room, mx_std_fmt_spec_t spec, mx_obj_t v);
 mx_std_fmt_put_t mx_std_fmt_put(char *dst, size_t room, mx_std_fmt_spec_t spec, mx_obj_t v);
-bool mx_std_fmt_fixed(mx_std_buf_t *buf, const char *spec, size_t speclen, double d);
+uint32_t mx_std_fmt_fixed(char *dst, double d, uint32_t precision);
 unsigned __int128 mx_std_fmt_scaled(double a, uint32_t precision);
-void mx_std_fmt_fixed_put(mx_std_buf_t *buf, bool is_neg, int64_t q, uint32_t width, uint32_t precision);
 mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const char *p, const char *end, int32_t arg);
 int32_t mx_std_string_gmatch(mx_std_state_t *ls);
 int32_t mx_std_string_gmatch_iter(mx_std_state_t *ls);

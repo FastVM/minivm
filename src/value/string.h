@@ -131,7 +131,9 @@ static inline uint64_t mx_str_mix(const char *at, uint32_t n) {
     } else if (n > 0) {
         a = (uint8_t)at[0] | ((uint64_t)(uint8_t)at[n / 2] << 8) | ((uint64_t)(uint8_t)at[n - 1] << 16);
     }
-    return ((a * MX_VM_HASH_MULT + b) * MX_VM_HASH_MULT + n) * MX_VM_HASH_MULT;
+    uint64_t mix = a * MX_VM_HASH_MULT + b;
+    mix ^= mix >> 32;
+    return (mix * MX_VM_HASH_MULT + n) * MX_VM_HASH_MULT;
 }
 
 static inline uint32_t mx_str_mix_hash(uint64_t mix) {

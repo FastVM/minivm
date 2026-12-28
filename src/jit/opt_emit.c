@@ -1723,7 +1723,8 @@ void mx_opt_emit_move(mx_opt_t *o, const mx_opt_move_t *move) {
     } else if (d->place == MX_OPT_PLACE_X && s->place == MX_OPT_PLACE_REMAT && imm == 0) {
         mx_x64_xorpd(hot, d->at, d->at);
     } else if (d->place == MX_OPT_PLACE_X && s->place == MX_OPT_PLACE_REMAT) {
-        mx_jit_load_lit_x(&o->cc, d->at, imm);
+        mx_x64_mov_ri(hot, MX_X64_RDX, imm);
+        mx_x64_movq_xr(hot, d->at, MX_X64_RDX);
     } else if (d->place == MX_OPT_PLACE_X) {
         mx_x64_movsd_load(hot, d->at, mx_opt_loc_base(s), mx_opt_loc_disp(s));
     } else if (s->place == MX_OPT_PLACE_G) {

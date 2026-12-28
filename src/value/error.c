@@ -51,7 +51,9 @@ const mx_source_t *mx_source_new(mx_t *vm, const char *file, const char *src, ui
     uint32_t nlines = mx_source_scan(src, len, NULL);
     uint32_t *lines = mx_arena_alloc(&vm->unit->ir, sizeof(uint32_t) * nlines);
     lines[0] = 0;
-    mx_source_scan(src, len, lines);
+    if (nlines != 1) {
+        mx_source_scan(src, len, lines);
+    }
     return mx_source_of_lines(vm, file, lines, nlines, len);
 }
 

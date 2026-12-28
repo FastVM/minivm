@@ -11,8 +11,8 @@
 #define MX_KIND_DEAD_KEY ((mx_kind_t)0xfffd)
 #define MX_ARENA_CHUNK_BYTES ((size_t)1 << 20)
 #define MX_UNIT_ARENA_FIRST ((size_t)1 << 10)
-#define MX_ARENA_POOL_CLASSES 3
-#define MX_ARENA_POOL_MAX 1024
+#define MX_ARENA_POOL_CLASSES 9
+#define MX_ARENA_POOL_BYTES ((size_t)4 << 20)
 #define MX_STACK_POOL_MAX 1024
 #define MX_ARENA_ALIGN ((size_t)8)
 #define MX_MEM_RESERVE_BYTES ((size_t)4 << 20)
@@ -104,7 +104,7 @@ typedef struct mx_stack_pool_t mx_stack_pool_t;
 
 struct mx_arena_pool_t {
     mx_arena_chunk_t *free[MX_ARENA_POOL_CLASSES];
-    size_t len;
+    size_t bytes;
     size_t live;
 };
 
@@ -383,7 +383,7 @@ struct mx_lower_fixups_t {
 };
 
 struct mx_lower_recs_t {
-    mx_resume_t **ptr;
+    mx_resume_t *ptr;
     uint32_t len;
     uint32_t cap;
 };
@@ -663,6 +663,7 @@ char *mx_mem_strdup(const char *str);
 mx_arena_t mx_arena_new(bool is_tracking, size_t first_bytes);
 size_t mx_arena_pool_class(const mx_arena_t *arena, size_t bytes);
 mx_arena_chunk_t *mx_arena_chunk_new(mx_arena_t *arena, size_t bytes);
+bool mx_arena_is_huge(const mx_arena_t *arena, size_t bytes);
 void mx_arena_chunk_drop(mx_arena_t *arena, mx_arena_chunk_t *chunk);
 void mx_arena_pool_free(mx_arena_pool_t *pool);
 void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align);

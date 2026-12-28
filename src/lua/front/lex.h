@@ -9,6 +9,8 @@
 #include "../../value/string.h"
 #include "../../vm/vm.h"
 
+#define MX_LEX_INT_DIGITS 18
+
 typedef uint8_t mx_lex_class_t;
 enum {
     MX_LEX_CLASS_SPACE = 1,
@@ -85,6 +87,7 @@ enum {
     MX_LEX_TYPE_CONCAT,
     MX_LEX_TYPE_DOTS,
     MX_LEX_TYPE_OTHER,
+    MX_LEX_TYPE_COUNT,
 };
 
 struct mx_lex_token_t {
@@ -135,6 +138,7 @@ struct mx_lex_name_t {
 
 extern const char *const mx_lex_type_names[];
 extern const mx_lex_class_t mx_lex_classes[256];
+extern const mx_lex_type_t mx_lex_singles[256];
 
 mx_obj_t mx_lex_tok_value(const mx_lex_token_t *tok);
 mx_lex_scan_t mx_lex_scan_value(mx_lex_type_t type, uint32_t start, uint32_t stop, mx_obj_t v);
@@ -167,8 +171,8 @@ mx_lex_scan_t mx_lex_scan_raw(mx_lex_t *lex);
 mx_lex_scan_t mx_lex_scan(mx_lex_t *lex);
 
 mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src);
-void mx_lex_free(mx_lex_t *lex);
 mx_error_t *mx_lex_next(mx_lex_t *lex);
+uint32_t mx_lex_digits_len(const uint8_t *src);
 mx_error_t *mx_lex_next_scan(mx_lex_t *lex);
 mx_lex_type_t mx_lex_peek(mx_lex_t *lex);
 const char *mx_lex_type_name(mx_lex_type_t type);

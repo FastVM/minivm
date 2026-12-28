@@ -76,8 +76,7 @@ MX_RUN_OP void mx_run_op_table_init_sk(mx_t *vm, mx_val_t *base, mx_code_table_i
         mx_table_entry_t *e = &tbl->entries[at];
         size_t cap = mx_table_hash_cap(tbl);
         uint32_t hash = ((mx_str_t *)(uintptr_t)op->key)->hash;
-        bool is_room = (tbl->used + 1) * MX_TABLE_LOAD_DEN <= cap * MX_TABLE_LOAD_NUM || cap <= MX_TABLE_HASH_MIN_CAP;
-        is_fast = e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && is_room;
+        is_fast = e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && !mx_table_hash_is_full(tbl);
         if (is_fast) {
             mx_gc_write_barrier(vm, tbl, v);
             mx_table_add_key(tbl, e,mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);

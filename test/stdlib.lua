@@ -81,6 +81,36 @@ assert(("ab"):rep(3) == "ababab" and ("ab"):rep(3, ",") == "ab,ab,ab")
 assert(("abc"):reverse() == "cba" and ("abc"):byte(2) == 98 and string.char(72, 105) == "Hi")
 assert(string.format("%d %s %5.2f %x %q", 42, "s", 3.14159, 255, "a\nb") == '42 s  3.14 ff "a\\\nb"')
 assert(string.format("%5s|%-5s|", "ab", "cd") == "   ab|cd   |")
+do
+    local function left(s, w)
+        return string.rep(" ", w - #s) .. s
+    end
+    for _, w in ipairs({1, 5, 12, 99}) do
+        for _, v in ipairs({0, -7, 123456, math.mininteger, 1.5, -2.25, 1e300, 1 / 0}) do
+            for _, conv in ipairs({"s", ".3f", "g", ".12g", "f"}) do
+                local got, want = string.format("<%" .. w .. conv .. ">", v), string.format("%-" .. conv, v)
+                assert(got == "<" .. left(want, w) .. ">", got)
+            end
+        end
+        for _, s in ipairs({"", "ab", ("x"):rep(99), ("y"):rep(100), ("z"):rep(300)}) do
+            assert(string.format("%" .. w .. "s", s) == left(s, w) and string.format("%" .. w .. "d", #s) == left(tostring(#s), w))
+        end
+    end
+    assert(string.format("%05d|%05.1f|%+d|%5.3d", 42, 2.5, 3, 7) == "00042|002.5|+3|  007")
+    assert(not pcall(string.format, "%5s", "a\0b") and not pcall(string.format, "%5%") and not pcall(string.format, "%100d", 1))
+    for _, s in ipairs({"", "a", "abc", ("long"):rep(20)}) do
+        for _, sep in ipairs({"", "-", ", ", ("sep"):rep(10)}) do
+            for n = -1, 6 do
+                local parts = {}
+                for i = 1, n do
+                    parts[i] = s
+                end
+                assert(s:rep(n, sep) == table.concat(parts, sep))
+            end
+        end
+    end
+    assert(("x"):rep(3, nil) == "xxx" and ("x"):rep(3, 0) == "x0x0x" and not pcall(string.rep, "x", 1 << 40, "y"))
+end
 local function slow_tostring(x)
     local s = string.format("%-.15g", x)
     if tonumber(s) ~= x then

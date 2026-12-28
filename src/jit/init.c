@@ -129,7 +129,7 @@ void mx_jit_init(mx_t *vm, mx_vm_opts_t opts) {
                 if (cap <= MX_TABLE_HASH_MIN_CAP) {
                     vm->jit.room[s] = UINT32_MAX;
                 } else {
-                    vm->jit.room[s] = cap * MX_TABLE_LOAD_NUM / MX_TABLE_LOAD_DEN;
+                    vm->jit.room[s] = mx_table_hash_str_room(cap);
                 }
             }
             mx_jit_hop_map(vm);

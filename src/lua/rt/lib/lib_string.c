@@ -340,11 +340,18 @@ void mx_std_fmt_addlenmod(char *spec, const char *mod) {
 
 mx_std_fmt_spec_t mx_std_fmt_spec(const char *at, size_t n) {
     mx_std_fmt_spec_t spec = (mx_std_fmt_spec_t) { .precision = MX_STD_FMT_FIXED_DEFAULT };
-    if (n > 0 && at[0] == '.') {
+    if (n > 0 && at[0] != '0') {
+        while (spec.len < n && spec.len < 2 && at[spec.len] >= '0' && at[spec.len] <= '9') {
+            spec.width = spec.width * 10 + (uint32_t)(at[spec.len] - '0');
+            spec.len += 1;
+        }
+    }
+    if (spec.len < n && at[spec.len] == '.') {
         spec.has_precision = true;
         spec.precision = 0;
-        spec.len = 1;
-        while (spec.len < n && spec.len < 3 && at[spec.len] >= '0' && at[spec.len] <= '9') {
+        spec.len += 1;
+        size_t stop = spec.len + 2;
+        while (spec.len < n && spec.len < stop && at[spec.len] >= '0' && at[spec.len] <= '9') {
             spec.precision = spec.precision * 10 + (uint32_t)(at[spec.len] - '0');
             spec.len += 1;
         }
@@ -395,54 +402,86 @@ uint32_t mx_std_fmt_general(char *tmp, double d, uint32_t precision) {
     }
 }
 
-mx_std_fmt_put_t mx_std_fmt_put(char *dst, size_t room, mx_std_fmt_spec_t spec, mx_obj_t v) {
+size_t mx_std_fmt_plain(char *dst, size_t room, mx_std_fmt_spec_t spec, mx_obj_t v) {
     if (spec.conv == 'g' && mx_obj_is_number(v) && room >= MX_STR_FLOAT_CAP) {
-        uint32_t len = mx_std_fmt_general(dst, mx_obj_get_number(v), spec.precision);
-        return (mx_std_fmt_put_t) { .len = len, .is_done = len != 0 };
-    } else if (spec.has_precision) {
-        return (mx_std_fmt_put_t) {};
-    } else if ((spec.conv == 'd' || spec.conv == 's') && mx_obj_is_int(v) && room >= MX_STR_INT_DIGITS) {
+        return mx_std_fmt_general(dst, mx_obj_get_number(v), spec.precision);
+    } else if (spec.conv == 'f' && mx_obj_is_number(v) && room >= MX_STR_FLOAT_CAP) {
+        return mx_std_fmt_fixed(dst, mx_obj_get_number(v), spec.precision);
+    } else if (!spec.has_precision && (spec.conv == 'd' || spec.conv == 's') && mx_obj_is_int(v) && room >= MX_STR_INT_DIGITS) {
         uint32_t len = mx_str_int_len(mx_obj_get_int(v));
         mx_str_int_write(dst, mx_obj_get_int(v), len);
-        return (mx_std_fmt_put_t) { .len = len, .is_done = true };
-    } else if (spec.conv == 's' && mx_obj_is_string(v) && mx_obj_get_string_raw(v)->len <= room) {
-        const mx_str_t *s = mx_obj_get_string(v);
-        mx_str_copy(dst, s->buf, s->len);
-        return (mx_std_fmt_put_t) { .len = s->len, .is_done = true };
+        return len;
     } else {
-        return (mx_std_fmt_put_t) {};
+        return 0;
     }
 }
 
-bool mx_std_fmt_fixed(mx_std_buf_t *buf, const char *spec, size_t speclen, double d) {
-    size_t at = 1;
-    uint32_t width = 0;
-    while (at < speclen && spec[at] >= '0' && spec[at] <= '9') {
-        width = width * 10 + (uint32_t)(spec[at] - '0');
-        at += 1;
-    }
-    uint32_t precision = MX_STD_FMT_FIXED_DEFAULT;
-    if (at < speclen && spec[at] == '.') {
-        precision = 0;
-        at += 1;
-        while (at < speclen && spec[at] >= '0' && spec[at] <= '9') {
-            precision = precision * 10 + (uint32_t)(spec[at] - '0');
-            at += 1;
+mx_std_fmt_put_t mx_std_fmt_put(char *dst, size_t room, mx_std_fmt_spec_t spec, mx_obj_t v) {
+    size_t len;
+    if (spec.width > room) {
+        return (mx_std_fmt_put_t) {};
+    } else if (spec.conv == 's' && !spec.has_precision && mx_obj_is_string(v) && mx_obj_get_string_raw(v)->len <= room) {
+        const mx_str_t *s = mx_obj_get_string(v);
+        if (spec.width != 0 && memchr(s->buf, '\0', s->len) != NULL) {
+            return (mx_std_fmt_put_t) {};
+        }
+        mx_str_copy(dst, s->buf, s->len);
+        len = s->len;
+    } else {
+        len = mx_std_fmt_plain(dst, room, spec, v);
+        if (len == 0) {
+            return (mx_std_fmt_put_t) {};
         }
     }
+    if (len < spec.width) {
+        size_t pad = spec.width - len;
+        memmove(dst + pad, dst, len);
+        memset(dst, ' ', pad);
+        len = spec.width;
+    }
+    return (mx_std_fmt_put_t) { .len = len, .is_done = true };
+}
+
+uint32_t mx_std_fmt_fixed(char *dst, double d, uint32_t precision) {
     int32_t exp = 0;
     frexp(d, &exp);
-    if (at != speclen || spec[1] == '0' || precision > MX_STD_FMT_FIXED_MAX || !isfinite(d) || exp > 52) {
-        return false;
-    } else {
-        unsigned __int128 q = mx_std_fmt_scaled(fabs(d), precision);
-        if (q >= ((unsigned __int128)1 << 63)) {
-            return false;
-        } else {
-            mx_std_fmt_fixed_put(buf, signbit(d) != 0, (int64_t)q, width, precision);
-            return true;
-        }
+    if (precision > MX_STD_FMT_FIXED_MAX || !isfinite(d) || exp > 52) {
+        return 0;
     }
+    unsigned __int128 q = mx_std_fmt_scaled(fabs(d), precision);
+    if (q >= ((unsigned __int128)1 << 63)) {
+        return 0;
+    }
+    _Static_assert(1 + MX_STR_INT_DIGITS + 1 + MX_STD_FMT_FIXED_MAX <= MX_STR_FLOAT_CAP, "a fixed number fits a float's buffer");
+    char digits[MX_STR_INT_DIGITS];
+    uint32_t first = mx_str_int_digits(digits, (int64_t)q);
+    uint32_t ndig = MX_STR_INT_DIGITS - first;
+    uint32_t w = 0;
+    if (signbit(d) != 0) {
+        dst[w] = '-';
+        w += 1;
+    }
+    uint32_t take;
+    if (ndig > precision) {
+        memcpy(dst + w, digits + first, ndig - precision);
+        w += ndig - precision;
+        take = precision;
+    } else {
+        dst[w] = '0';
+        w += 1;
+        take = ndig;
+    }
+    if (precision > 0) {
+        dst[w] = localeconv()->decimal_point[0];
+        w += 1;
+        for (uint32_t i = ndig; i < precision; i++) {
+            dst[w] = '0';
+            w += 1;
+        }
+        memcpy(dst + w, digits + MX_STR_INT_DIGITS - take, take);
+        w += take;
+    }
+    return w;
 }
 
 unsigned __int128 mx_std_fmt_scaled(double a, uint32_t precision) {
@@ -466,57 +505,6 @@ unsigned __int128 mx_std_fmt_scaled(double a, uint32_t precision) {
         } else {
             return q;
         }
-    }
-}
-
-void mx_std_fmt_fixed_put(mx_std_buf_t *buf, bool is_neg, int64_t q, uint32_t width, uint32_t precision) {
-    char digits[MX_STR_INT_DIGITS];
-    uint32_t first = mx_str_int_digits(digits, q);
-    uint32_t ndig = MX_STR_INT_DIGITS - first;
-    uint32_t nint;
-    uint32_t take;
-    if (ndig > precision) {
-        nint = ndig - precision;
-        take = precision;
-    } else {
-        nint = 1;
-        take = ndig;
-    }
-    uint32_t len = (uint32_t)is_neg + nint + precision + (uint32_t)(precision > 0);
-    uint32_t room;
-    if (width > len) {
-        room = width;
-    } else {
-        room = len;
-    }
-    char *dst = mx_std_buf_prep(buf, room);
-    if (dst != NULL) {
-        uint32_t w = 0;
-        while (w + len < width) {
-            dst[w] = ' ';
-            w += 1;
-        }
-        if (is_neg) {
-            dst[w] = '-';
-            w += 1;
-        }
-        if (ndig > precision) {
-            memcpy(dst + w, digits + first, nint);
-        } else {
-            dst[w] = '0';
-        }
-        w += nint;
-        if (precision > 0) {
-            dst[w] = localeconv()->decimal_point[0];
-            w += 1;
-            for (uint32_t i = ndig; i < precision; i++) {
-                dst[w] = '0';
-                w += 1;
-            }
-            memcpy(dst + w, digits + MX_STR_INT_DIGITS - take, take);
-            w += take;
-        }
-        buf->len += w;
     }
 }
 
@@ -600,19 +588,11 @@ mx_std_fmt_step_t mx_std_fmt_one(mx_std_state_t *ls, mx_std_buf_t *buf, const ch
             if (!mx_std_fmt_valid(spec, "-+ #0", true)) {
                 return mx_std_fmt_badspec(ls, spec);
             } else {
-                bool is_done;
-                mx_std_fmt_spec_t plain = mx_std_fmt_spec(spec + 1, speclen);
-                if (conv == 'g' && plain.conv == 'g') {
-                    char tmp[MX_STR_FLOAT_CAP];
-                    uint32_t len = mx_std_fmt_general(tmp, d, plain.precision);
-                    mx_std_buf_addlstring(buf, tmp, len);
-                    is_done = len != 0;
-                } else if (conv == 'f') {
-                    is_done = mx_std_fmt_fixed(buf, spec, speclen, d);
+                char tmp[MX_STR_FORMAT_STAGE];
+                mx_std_fmt_put_t put = mx_std_fmt_put(tmp, sizeof(tmp), mx_std_fmt_spec(spec + 1, speclen), mx_obj_of_number(d));
+                if (put.is_done) {
+                    mx_std_buf_addlstring(buf, tmp, put.len);
                 } else {
-                    is_done = false;
-                }
-                if (!is_done) {
                     mx_std_buf_addfmt(buf, spec, d);
                 }
             }
@@ -1204,7 +1184,7 @@ bool mx_ffi_string_format_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
             at += 1;
         } else {
             mx_std_fmt_spec_t spec = mx_std_fmt_spec(fmt->buf + at + 1, fmt->len - at - 1);
-            if (spec.conv == '%' && !spec.has_precision) {
+            if (spec.conv == '%' && spec.len == 1) {
                 out[len] = '%';
                 len += 1;
             } else if (arg < nargs) {
@@ -1482,8 +1462,38 @@ void mx_ffi_string_char(mx_t *vm, size_t nargs, mx_obj_t *args) {
     }
 }
 
+bool mx_ffi_string_rep_sep(mx_t *vm, mx_obj_t *args) {
+    const mx_str_t *s = mx_obj_get_string(args[0]);
+    const mx_str_t *sep = mx_obj_get_string(args[2]);
+    int64_t n = mx_obj_get_int(args[1]);
+    size_t unit = (size_t)s->len + sep->len;
+    if (n <= 0 || unit == 0) {
+        args[0] = mx_std_str_of(vm, "", 0);
+    } else if ((uint64_t)n > MX_STD_MAX_STRING / unit || !mx_mem_fits(sizeof(mx_str_t) + (size_t)n * unit + 1)) {
+        return false;
+    } else {
+        mx_str_t *out = mx_str_new_gc_sized(vm, (uint32_t)((size_t)n * unit - sep->len));
+        mx_str_copy(out->buf, s->buf, s->len);
+        out->len = s->len;
+        for (int64_t i = 1; i < n; i++) {
+            mx_str_copy(out->buf + out->len, sep->buf, sep->len);
+            out->len += sep->len;
+            mx_str_copy(out->buf + out->len, s->buf, s->len);
+            out->len += s->len;
+        }
+        out->buf[out->len] = '\0';
+        args[0] = mx_obj_of_string(out);
+    }
+    vm->rets.len = 1;
+    return true;
+}
+
 bool mx_ffi_string_rep_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
-    if (nargs != 2 || args[0].kind != MX_KIND_STRING || !mx_obj_is_int(args[1])) {
+    if (nargs < 2 || nargs > 3 || args[0].kind != MX_KIND_STRING || !mx_obj_is_int(args[1])) {
+        return false;
+    } else if (nargs == 3 && args[2].kind == MX_KIND_STRING) {
+        return mx_ffi_string_rep_sep(vm, args);
+    } else if (nargs == 3) {
         return false;
     }
     mx_str_t *buf = mx_obj_get_string(args[0]);

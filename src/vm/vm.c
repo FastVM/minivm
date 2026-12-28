@@ -183,13 +183,22 @@ mx_arena_chunk_t *mx_arena_chunk_new(mx_arena_t *arena, size_t bytes) {
     if (cls < MX_ARENA_POOL_CLASSES && arena->pool->free[cls] != NULL) {
         mx_arena_chunk_t *chunk = arena->pool->free[cls];
         arena->pool->free[cls] = chunk->next;
-        arena->pool->len -= 1;
+        arena->pool->bytes -= bytes;
         return chunk;
     } else {
-        mx_arena_chunk_t *chunk = mx_mem_alloc(bytes);
+        mx_arena_chunk_t *chunk;
+        if (mx_arena_is_huge(arena, bytes)) {
+            chunk = (mx_arena_chunk_t *)(void *)mx_gc_map_huge(bytes);
+        } else {
+            chunk = mx_mem_alloc(bytes);
+        }
         chunk->size = bytes;
         return chunk;
     }
+}
+
+bool mx_arena_is_huge(const mx_arena_t *arena, size_t bytes) {
+    return arena->pool != NULL && bytes >= MX_GC_SLAB_BYTES;
 }
 
 void mx_arena_chunk_drop(mx_arena_t *arena, mx_arena_chunk_t *chunk) {
@@ -197,10 +206,12 @@ void mx_arena_chunk_drop(mx_arena_t *arena, mx_arena_chunk_t *chunk) {
     if (arena->pool != NULL) {
         arena->pool->live -= chunk->size;
     }
-    if (cls < MX_ARENA_POOL_CLASSES && arena->pool->len < MX_ARENA_POOL_MAX) {
+    if (cls < MX_ARENA_POOL_CLASSES && arena->pool->bytes + chunk->size <= MX_ARENA_POOL_BYTES) {
         chunk->next = arena->pool->free[cls];
         arena->pool->free[cls] = chunk;
-        arena->pool->len += 1;
+        arena->pool->bytes += chunk->size;
+    } else if (mx_arena_is_huge(arena, chunk->size)) {
+        mx_gc_unmap_huge((uint8_t *)chunk, chunk->size);
     } else {
         mx_mem_free(chunk);
     }
@@ -216,7 +227,7 @@ void mx_arena_pool_free(mx_arena_pool_t *pool) {
         }
         pool->free[cls] = NULL;
     }
-    pool->len = 0;
+    pool->bytes = 0;
 }
 
 void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align) {
@@ -244,6 +255,9 @@ void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align) {
             arena->held_bytes += bytes;
             if (arena->next_bytes < MX_ARENA_CHUNK_BYTES) {
                 arena->next_bytes *= 2;
+            }
+            if (arena->pool != NULL && arena->next_bytes == MX_ARENA_CHUNK_BYTES) {
+                arena->next_bytes = MX_GC_SLAB_BYTES;
             }
         }
         fresh->next = arena->chunks;

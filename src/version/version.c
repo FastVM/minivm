@@ -262,11 +262,18 @@ void mx_version_key_free(mx_version_key_t *key) {
 }
 
 void mx_version_key_copy(mx_version_key_t *key, const mx_kind_t *kinds, uint32_t nkinds, bool is_resumed) {
-    for (uint32_t i = 0; i < key->nkinds && i < nkinds; i++) {
-        if (is_resumed && mx_kind_is_open(kinds[i])) {
+    uint32_t n;
+    if (nkinds < key->nkinds) {
+        n = nkinds;
+    } else {
+        n = key->nkinds;
+    }
+    if (n != 0) {
+        memcpy(key->kinds, kinds, sizeof(mx_kind_t) * n);
+    }
+    for (uint32_t i = 0; i < n && is_resumed; i++) {
+        if (mx_kind_is_open(kinds[i])) {
             key->kinds[i] = MX_KIND_CELL_ANY;
-        } else {
-            key->kinds[i] = kinds[i];
         }
     }
 }
@@ -276,9 +283,17 @@ void mx_version_key_live(mx_t *vm, mx_version_key_t *key, mx_ir_block_t *target)
         mx_ir_liveness(vm, mx_ir_func_head(target));
     }
     const uint64_t *live = mx_ir_block_live(target);
-    for (uint32_t i = 0; i < key->nkinds; i++) {
-        if (!mx_kind_is_cell(key->kinds[i]) && !mx_ir_live_test(live, i)) {
-            key->kinds[i] = MX_KIND_NIL;
+    for (uint32_t from = 0; from < key->nkinds; from += 64) {
+        uint64_t dead = ~live[from >> 6];
+        if (key->nkinds - from < 64) {
+            dead &= (UINT64_C(1) << (key->nkinds - from)) - 1;
+        }
+        while (dead != 0) {
+            mx_kind_t *kind = &key->kinds[from + (uint32_t)__builtin_ctzll(dead)];
+            if (!mx_kind_is_cell(*kind)) {
+                *kind = MX_KIND_NIL;
+            }
+            dead &= dead - 1;
         }
     }
 }

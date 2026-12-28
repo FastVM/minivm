@@ -352,14 +352,7 @@ void mx_table_hash_reserve(mx_t *vm, mx_obj_table_t *restrict tbl, uint32_t coun
         uint8_t nsize = 0;
         bool fits = false;
         while (!fits) {
-            size_t cap = mx_table_hash_cap_of(nsize);
-            size_t allowed;
-            if (cap <= MX_TABLE_HASH_MIN_CAP) {
-                allowed = cap;
-            } else {
-                allowed = cap * MX_TABLE_LOAD_NUM / MX_TABLE_LOAD_DEN;
-            }
-            fits = allowed >= (size_t)count;
+            fits = mx_table_hash_room(mx_table_hash_cap_of(nsize)) >= (size_t)count;
             if (!fits) {
                 nsize += 1;
             }
@@ -497,9 +490,7 @@ int32_t mx_table_hash_set(mx_t *vm, mx_obj_table_t *restrict tbl, mx_obj_t raw, 
     size_t slot;
     if (mx_obj_is_nil(value)) {
         return -1;
-    } else if (((tbl->used + 1) * MX_TABLE_LOAD_DEN > len * MX_TABLE_LOAD_NUM
-            && len > MX_TABLE_HASH_MIN_CAP)
-        || tbl->entries[look].key_kind != MX_KIND_NIL) {
+    } else if (mx_table_hash_is_full(tbl) || tbl->entries[look].key_kind != MX_KIND_NIL) {
         mx_table_hash_grow(vm, tbl);
         size_t cap = mx_table_hash_cap(tbl);
         size_t at = hash & (cap - 1);
