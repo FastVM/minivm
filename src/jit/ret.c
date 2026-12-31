@@ -245,7 +245,7 @@ uint32_t mx_jit_return_inline(mx_jit_cc_t *cc, const mx_code_arg_t *arg) {
                 mx_jit_defer_make_all(cc);
                 mx_jit_flush(cc);
             }
-            const uint64_t *live = mx_jit_live(cc, rec->target);
+            const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
             mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
             mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);
             return 0;
@@ -300,9 +300,9 @@ uint32_t mx_jit_branch_to(mx_jit_cc_t *cc, mx_ir_block_t *block, uint8_t *code) 
 
 uint32_t mx_jit_return_branch(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t kind, mx_x64_reg_t r, bool is_lit, uint64_t lit) {
     if (kind == MX_KIND_NIL || (kind == MX_KIND_BOOLEAN && is_lit && lit == 0)) {
-        return mx_jit_branch_to(cc, rec->target2, mx_jit_branch_code(cc, rec, false));
+        return mx_jit_branch_to(cc, mx_resume_side(rec, false), mx_jit_branch_code(cc, rec, false));
     } else if (kind != MX_KIND_BOOLEAN || is_lit) {
-        return mx_jit_branch_to(cc, rec->target, mx_jit_branch_code(cc, rec, true));
+        return mx_jit_branch_to(cc, mx_resume_target(rec), mx_jit_branch_code(cc, rec, true));
     } else {
         uint8_t *yes = mx_jit_branch_code(cc, rec, true);
         uint8_t *no = mx_jit_branch_code(cc, rec, false);
@@ -311,8 +311,8 @@ uint32_t mx_jit_return_branch(mx_jit_cc_t *cc, const mx_resume_t *rec, mx_kind_t
         mx_jit_unpin(cc);
         mx_x64_test_rr(&cc->hot, MX_X64_RCX, MX_X64_RCX);
         uint8_t *site = mx_jit_label(&cc->hot, MX_X64_CC_NE);
-        mx_jit_away(cc, site, rec->target, yes);
-        return mx_jit_branch_to(cc, rec->target2, no);
+        mx_jit_away(cc, site, mx_resume_target(rec), yes);
+        return mx_jit_branch_to(cc, mx_resume_side(rec, false), no);
     }
 }
 

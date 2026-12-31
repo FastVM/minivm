@@ -169,7 +169,7 @@ bool mx_opt_is_mixed(const mx_opt_t *o, uint32_t t) {
         val = mx_opt_at(o, o->states[o->blocks[val->block].pre].regs[val->imm]);
     }
     bool is_entry = val->op == MX_OPT_OP_PARAM || (val->op == MX_OPT_OP_PHI && val->block == 1);
-    return is_entry && val->imm < 64 && ((o->rb->opt_mixed >> val->imm) & 1) != 0;
+    return is_entry && val->imm < 64 && ((o->rb->tier->opt_mixed >> val->imm) & 1) != 0;
 }
 
 mx_code_array_t *mx_opt_array_at(uint8_t *ip, mx_hop_t hop) {
@@ -447,7 +447,7 @@ mx_opt_place_of_t mx_opt_entry(mx_opt_t *o, uint32_t t, uint32_t slot, uint32_t 
         }
     }
     if (has_alt && !o->is_alt) {
-        o->rb->has_opt_alt = true;
+        mx_version_tier(o->rb)->has_opt_alt = true;
     }
     if (has_alt && o->is_alt) {
         uint32_t lo = slot;

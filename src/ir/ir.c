@@ -3,19 +3,18 @@
 #include "../value/string.h"
 
 void *mx_ir_alloc(mx_t *vm, size_t size) {
-    return mx_arena_alloc(&vm->unit->ir, size);
+    return mx_arena_alloc(&vm->unit->arena, size);
 }
 
 void *mx_ir_alloc_bytes(mx_t *vm, size_t size) {
-    return mx_arena_alloc_bytes(&vm->unit->ir, size);
+    return mx_arena_alloc_bytes(&vm->unit->arena, size);
 }
 
 const char *mx_ir_strdup(mx_t *vm, const char *str) {
-    return mx_arena_strdup(&vm->unit->ir, str);
+    return mx_arena_strdup(&vm->unit->arena, str);
 }
 
-mx_ir_block_t *mx_ir_block_new(mx_t *vm, mx_ir_func_t *func) {
-    mx_ir_block_t *block = mx_arena_alloc(&func->unit->ir, sizeof(mx_ir_block_t));
+void mx_ir_block_init(mx_t *vm, mx_ir_block_t *block, mx_ir_func_t *func) {
     *block = (mx_ir_block_t) {
         .func = func,
         .uses = 1,
@@ -23,11 +22,10 @@ mx_ir_block_t *mx_ir_block_new(mx_t *vm, mx_ir_func_t *func) {
     };
     func->nblocks += 1;
     vm->next_block_id += 1;
-    return block;
 }
 
 mx_ir_func_t *mx_ir_func_new(mx_unit_t *unit, const mx_source_t *source) {
-    mx_ir_func_t *func = mx_arena_alloc(&unit->ir, sizeof(mx_ir_func_t));
+    mx_ir_func_t *func = mx_arena_alloc(&unit->arena, sizeof(mx_ir_func_t));
     *func = (mx_ir_func_t) { .unit = unit, .source = source };
     return func;
 }
@@ -90,91 +88,69 @@ uint64_t mx_ir_zigzag(int64_t v) {
     return ((uint64_t)v << 1) ^ (uint64_t)(v >> 63);
 }
 
-uint8_t mx_ir_range_flags(const mx_location_range_t *range) {
-    uint8_t flags = 0;
-    for (uint32_t i = 0; i < 2; i++) {
-        if (range->names[i].kind != MX_VARHINT_NONE) {
-            flags |= (uint8_t)(1 << i);
-        }
-    }
-    return flags;
+uint8_t mx_ir_range_flags(const mx_ir_pos_t *range) {
+    return (uint8_t)(((uint32_t)range->names != 0) | ((range->names >> 32 != 0) << 1));
 }
 
-uint8_t *mx_ir_range_write(uint8_t *p, const mx_location_range_t *range, uint8_t flags) {
-    uint8_t *at = mx_ir_put_uv(p, range->start);
-    for (uint32_t i = 0; i < 2; i++) {
-        if ((flags & (1 << i)) != 0) {
-            at[0] = range->names[i].kind;
-            at = mx_ir_put_u64(at + 1, (uint64_t)(uintptr_t)range->names[i].name);
-        }
+uint8_t *mx_ir_range_write(uint8_t *p, const mx_ir_pos_t *range, uint8_t flags) {
+    uint32_t start = (uint32_t)range->start;
+    uint64_t names = range->names;
+    if ((flags & 1) == 0) {
+        names >>= 32;
     }
-    return at;
+    memcpy(p, &start, sizeof(start));
+    memcpy(p + sizeof(start), &names, sizeof(names));
+    return (uint8_t *)mx_ir_range_skip(p, flags);
 }
 
-mx_ir_range_read_t mx_ir_range_read(const uint8_t *p, uint8_t flags, const mx_source_t *source) {
-    mx_ir_uv_t start = mx_ir_get_uv(p);
+mx_ir_range_read_t mx_ir_range_read(const uint8_t *p, uint8_t flags, const mx_ir_func_t *func) {
+    uint32_t start;
+    memcpy(&start, p, sizeof(start));
     mx_ir_range_read_t got = (mx_ir_range_read_t) {
         .range = (mx_location_range_t) {
-            .source = source,
-            .start = (uint32_t)start.value,
+            .source = func->source,
+            .start = start,
         },
-        .next = start.next,
+        .next = p + sizeof(start),
     };
     for (uint32_t i = 0; i < 2; i++) {
         if ((flags & (1 << i)) != 0) {
+            uint32_t name;
+            memcpy(&name, got.next, sizeof(name));
             got.range.names[i] = (mx_varname_t) {
-                .name = (const char *)(uintptr_t)mx_ir_get_u64(got.next + 1),
-                .kind = got.next[0],
+                .name = (const char *)(uintptr_t)func->unit->words[name >> MX_IR_NAME_KIND_BITS],
+                .kind = name & MX_IR_NAME_KIND_MASK,
             };
-            got.next += 1 + 8;
+            got.next += sizeof(name);
         }
     }
     return got;
 }
 
-mx_ir_arg_read_t mx_ir_arg_read(const uint8_t *p) {
+const uint8_t *mx_ir_arg_read(mx_ir_arg_t *out, const uint8_t *p, const uint64_t *words) {
     switch (p[0]) {
+        case MX_IR_ENC_WORD: {
+            mx_ir_uv_t got = mx_ir_get_uv(p + 1);
+            *out = mx_ir_arg_of(mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = words[got.value] }));
+            return got.next;
+        }
         case MX_IR_ENC_INT: {
             mx_ir_uv_t got = mx_ir_get_uv(p + 1);
-            return (mx_ir_arg_read_t) {
-                .next = got.next,
-                .arg = (mx_ir_arg_t) {
-                    .type = MX_IR_ARG_TYPE_LIT,
-                    .lit = mx_obj_of_int(mx_ir_unzigzag(got.value)),
-                },
-            };
+            *out = mx_ir_arg_of(mx_obj_of_int(mx_ir_unzigzag(got.value)));
+            return got.next;
         }
         case MX_IR_ARG_TYPE_REG: {
             mx_ir_uv_t got = mx_ir_get_uv(p + 1);
-            return (mx_ir_arg_read_t) {
-                .next = got.next,
-                .arg = (mx_ir_arg_t) {
-                    .type = MX_IR_ARG_TYPE_REG,
-                    .reg = got.value,
-                },
-            };
+            *out = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_REG, .reg = got.value };
+            return got.next;
         }
         case MX_IR_ARG_TYPE_LIT: {
-            return (mx_ir_arg_read_t) {
-                .next = p + 11,
-                .arg = (mx_ir_arg_t) {
-                    .type = MX_IR_ARG_TYPE_LIT,
-                    .lit = (mx_obj_t) {
-                        .kind = mx_ir_get_u16(p + 1),
-                        .val = (mx_val_t) {
-                            .bits = mx_ir_get_u64(p + 3),
-                        },
-                    },
-                },
-            };
+            *out = mx_ir_arg_of(mx_obj_of_raw(mx_ir_get_u16(p + 1), (mx_val_t) { .bits = mx_ir_get_u64(p + 3) }));
+            return p + 11;
         }
         default: {
-            return (mx_ir_arg_read_t) {
-                .next = p + 1,
-                .arg = (mx_ir_arg_t) {
-                    .type = p[0],
-                },
-            };
+            *out = (mx_ir_arg_t) { .head = (uint64_t)p[0] << 16 };
+            return p + 1;
         }
     }
 }
@@ -183,6 +159,9 @@ uint8_t *mx_ir_arg_write(uint8_t *p, mx_ir_arg_t arg) {
     if (arg.type == MX_IR_ARG_TYPE_LIT && mx_obj_is_int(arg.lit)) {
         p[0] = MX_IR_ENC_INT;
         return mx_ir_put_uv(p + 1, mx_ir_zigzag(mx_obj_get_int(arg.lit)));
+    } else if (arg.type == MX_IR_ARG_TYPE_LIT && arg.word != 0) {
+        p[0] = MX_IR_ENC_WORD;
+        return mx_ir_put_uv(p + 1, arg.word);
     }
     p[0] = arg.type;
     switch (arg.type) {
@@ -199,7 +178,7 @@ uint8_t *mx_ir_arg_write(uint8_t *p, mx_ir_arg_t arg) {
 }
 
 void mx_ir_block_grow_slow(mx_t *vm, mx_ir_block_t *block, size_t need) {
-    uint8_t log2 = 6;
+    uint8_t log2 = MX_IR_BLOCK_FIRST_LOG2;
     while ((size_t)1 << log2 < need) {
         log2 += 1;
     }
@@ -283,8 +262,8 @@ void mx_ir_block_retarget(mx_ir_block_t *block, uint32_t at, uint32_t reg, uint6
 
 void mx_ir_block_set_branch(mx_t *vm, mx_ir_block_t *block, const mx_ir_branch_t *branch) {
     block->branch_op = branch->op;
-    block->branch_targets[0] = branch->targets[0];
-    block->branch_targets[1] = branch->targets[1];
+    block->links[0] = mx_ir_block_link(branch->targets[0]);
+    block->links[1] = mx_ir_block_link(branch->targets[1]);
     uint32_t nargs = 0;
     while (branch->args != NULL && branch->args[nargs].type != MX_IR_ARG_TYPE_NONE) {
         nargs += 1;
@@ -315,20 +294,23 @@ void mx_ir_block_set_branch(mx_t *vm, mx_ir_block_t *block, const mx_ir_branch_t
     uint64_t stop = branch->out.reg + 1;
     if (branch->op == MX_IR_BRANCH_OPCODE_CALL) {
         stop = branch->out.reg + branch->want;
+    } else if (branch->op == MX_IR_BRANCH_OPCODE_RETURN) {
+        mx_ir_live_use_range(&block->uses, &block->kills, 1, branch->want, 64);
     }
     for (uint64_t r = branch->out.reg; has_out && r < stop && r < 64; r++) {
         mx_ir_block_kill(block, r);
     }
     uint32_t size = (uint32_t)(p - head);
     vm->arenas.ir.branches += size;
-    block->branch_len = size;
+    block->branch_len = (uint16_t)size;
+    mx_arena_extend(&vm->arenas.scratch, block->code, (size_t)1 << block->cap_log2, (size_t)block->code_len + size);
 }
 
 mx_ir_term_t mx_ir_block_branch(const mx_ir_block_t *block) {
     if (block->branch_len == 0) {
         return (mx_ir_term_t) {
             .op = block->branch_op,
-            .targets = {block->branch_targets[0], block->branch_targets[1]},
+            .targets = {mx_ir_block_target(block, 0), mx_ir_block_target(block, 1)},
             .out = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_NONE },
         };
     }
@@ -361,11 +343,12 @@ mx_ir_term_t mx_ir_block_branch(const mx_ir_block_t *block) {
     mx_ir_uv_t count = mx_ir_get_uv(want_end);
     return (mx_ir_term_t) {
         .op = block->branch_op,
-        .targets = {block->branch_targets[0], block->branch_targets[1]},
+        .targets = {mx_ir_block_target(block, 0), mx_ir_block_target(block, 1)},
         .out = out,
         .want = want,
         .arg_count = (uint16_t)count.value,
         .args_enc = count.next,
+        .words = block->func->unit->words,
     };
 }
 
@@ -384,10 +367,10 @@ const uint8_t *mx_ir_block_branch_args(const mx_ir_block_t *block) {
 mx_location_range_t mx_ir_block_range(const mx_ir_block_t *block, uint32_t at) {
     if (at < block->code_len) {
         const uint8_t *head = &block->code[at];
-        return mx_ir_range_read(head + 2, (uint8_t)((head[1] >> 3) & 3), block->func->source).range;
+        return mx_ir_range_read(head + 2, (uint8_t)((head[1] >> 3) & 3), block->func).range;
     } else if (block->branch_len != 0) {
         const uint8_t *head = block->code + block->code_len;
-        return mx_ir_range_read(head + 1, head[0] & 3, block->func->source).range;
+        return mx_ir_range_read(head + 1, head[0] & 3, block->func).range;
     } else {
         return (mx_location_range_t) { .source = block->func->source };
     }
@@ -397,25 +380,60 @@ void mx_ir_branch_args(const mx_ir_term_t *br, mx_ir_branch_args_t *out) {
     out->n = br->arg_count;
     const uint8_t *p = br->args_enc;
     for (uint16_t i = 0; i < br->arg_count; i++) {
-        p = mx_ir_arg_take(&out->args[i], p);
+        p = mx_ir_arg_take(&out->args[i], p, br->words);
     }
     out->args[br->arg_count] = (mx_ir_arg_t) { .type = MX_IR_ARG_TYPE_NONE };
 }
 
+uint8_t *mx_ir_block_sealed(mx_t *vm, const mx_ir_block_t *block) {
+    size_t size = (size_t)block->code_len + block->branch_len;
+    if (size == 0) {
+        return NULL;
+    } else {
+        uint8_t *code = mx_ir_alloc_bytes(vm, size);
+        vm->arenas.ir.sealed += block->code_len;
+        memcpy(code, block->code, size);
+        return code;
+    }
+}
+
 void mx_ir_blocks_seal(mx_t *vm, mx_ir_blocks_t *blocks, uint32_t from) {
     for (uint32_t i = from; i < blocks->len; i++) {
-        mx_ir_block_t *block = blocks->ptr[i];
-        uint8_t *code = block->code;
-        uint32_t size = block->code_len + block->branch_len;
-        if (size != 0) {
-            block->code = mx_ir_alloc_bytes(vm, size);
-            vm->arenas.ir.sealed += block->code_len;
-            memcpy(block->code, code, size);
-        } else {
-            block->code = NULL;
-        }
+        blocks->ptr[i]->code = mx_ir_block_sealed(vm, blocks->ptr[i]);
     }
     blocks->len = from;
+}
+
+void mx_ir_blocks_place(mx_t *vm, mx_ir_blocks_t *blocks, uint32_t from, mx_ir_func_t *func) {
+    mx_ir_block_t *placed = mx_ir_alloc(vm, sizeof(mx_ir_block_t) * func->nblocks);
+    size_t total = 0;
+    for (uint32_t i = 0; i < func->nblocks; i++) {
+        placed[i] = *blocks->ptr[from + i];
+        total += (size_t)placed[i].code_len + placed[i].branch_len;
+        vm->arenas.ir.sealed += placed[i].code_len;
+    }
+    uint8_t *to = mx_ir_alloc_bytes(vm, total);
+    const uint8_t *run = NULL;
+    size_t len = 0;
+    for (uint32_t i = 0; i < func->nblocks; i++) {
+        const uint8_t *code = placed[i].code;
+        size_t size = (size_t)placed[i].code_len + placed[i].branch_len;
+        if (len == 0) {
+            run = code;
+        } else if (size != 0 && code != run + len) {
+            memcpy(to, run, len);
+            to += len;
+            run = code;
+            len = 0;
+        }
+        placed[i].code = to + len;
+        len += size;
+    }
+    if (len != 0) {
+        memcpy(to, run, len);
+    }
+    blocks->len = from;
+    func->head = placed;
 }
 
 void mx_ir_live_use_arg(uint64_t *uevar, const uint64_t *kill, mx_ir_arg_t arg, uint32_t nregs) {
@@ -437,12 +455,8 @@ const uint8_t *mx_ir_live_arg(uint64_t *uevar, const uint64_t *kill, const uint8
             mx_ir_live_set(uevar, (uint32_t)got.value);
         }
         return got.next;
-    } else if (p[0] == MX_IR_ENC_INT) {
-        const uint8_t *at = p + 1;
-        while ((at[0] & 0x80) != 0) {
-            at += 1;
-        }
-        return at + 1;
+    } else if (p[0] == MX_IR_ENC_INT || p[0] == MX_IR_ENC_WORD) {
+        return mx_ir_uv_skip(p + 1);
     } else if (p[0] == MX_IR_ARG_TYPE_LIT) {
         return p + 11;
     } else {
@@ -531,6 +545,8 @@ void mx_ir_live_local(mx_ir_block_t *block, uint64_t *uevar, uint64_t *kill, uin
         uint64_t stop = out.value + 1;
         if (block->branch_op == MX_IR_BRANCH_OPCODE_CALL) {
             stop = out.value + (uint32_t)want.value;
+        } else if (block->branch_op == MX_IR_BRANCH_OPCODE_RETURN) {
+            mx_ir_live_use_range(uevar, kill, 1, (uint32_t)want.value, nregs);
         }
         for (uint64_t r = out.value; r < stop && r < nregs; r++) {
             mx_ir_live_set(kill, (uint32_t)r);
@@ -540,87 +556,76 @@ void mx_ir_live_local(mx_ir_block_t *block, uint64_t *uevar, uint64_t *kill, uin
 
 void mx_ir_liveness(mx_t *vm, mx_ir_block_t *entry) {
     mx_ir_func_t *func = entry->func;
-    mx_arena_mark_t mark = mx_arena_mark(&vm->arenas.scratch);
-    mx_ir_block_t **blocks = mx_arena_alloc(&vm->arenas.scratch, sizeof(mx_ir_block_t *) * func->nblocks * 2);
-    mx_ir_block_t **by_id = blocks + func->nblocks;
-    memset(by_id, 0, sizeof(mx_ir_block_t *) * func->nblocks);
-    uint32_t nblocks = 1;
-    by_id[entry->id] = entry;
-    blocks[0] = entry;
-    for (uint32_t i = 0; i < nblocks; i++) {
-        for (uint32_t t = 0; t < 2; t++) {
-            mx_ir_block_t *target = blocks[i]->branch_targets[t];
-            if (target != NULL && target->id <= blocks[i]->id) {
-                target->is_head = true;
-            }
-            if (target != NULL && by_id[target->id] == NULL) {
-                by_id[target->id] = target;
-                blocks[nblocks] = target;
-                nblocks += 1;
-            }
-        }
-    }
-    nblocks = 0;
+    uint32_t nlooped = 0;
     for (uint32_t i = 0; i < func->nblocks; i++) {
-        if (by_id[i] != NULL) {
-            blocks[nblocks] = by_id[i];
-            nblocks += 1;
+        for (uint32_t t = 0; t < 2; t++) {
+            mx_ir_block_t *target = mx_ir_block_target(&func->head[i], t);
+            if (target != NULL && target->id <= i) {
+                target->is_head = true;
+                nlooped = i + 1;
+            }
         }
     }
-    size_t words = mx_ir_live_words(func);
-    func->live = mx_arena_alloc(&func->unit->ir, sizeof(uint64_t) * words * func->nblocks);
-    memset(func->live, 0, sizeof(uint64_t) * words * func->nblocks);
-    if (words == 1) {
-        mx_ir_live_flow(func, blocks, nblocks);
+    if (mx_ir_live_words(func) == 1) {
+        mx_ir_live_flow(func, nlooped);
     } else {
-        mx_ir_live_flow_wide(vm, func, blocks, nblocks);
+        mx_ir_live_flow_wide(vm, func);
     }
-    mx_arena_release(&vm->arenas.scratch, mark);
+    for (uint32_t i = 0; i < func->nblocks; i++) {
+        func->head[i].versions = 0;
+    }
+    func->has_live = true;
 }
 
-void mx_ir_live_flow(mx_ir_func_t *func, mx_ir_block_t **blocks, uint32_t nblocks) {
-    uint64_t *live = func->live;
+void mx_ir_live_flow(mx_ir_func_t *func, uint32_t nlooped) {
     bool is_stale = true;
+    uint32_t from = func->nblocks;
     while (is_stale) {
         is_stale = false;
-        for (uint32_t i = nblocks; i > 0; i--) {
-            const mx_ir_block_t *b = blocks[i - 1];
+        for (uint32_t i = from; i > 0; i--) {
+            mx_ir_block_t *b = &func->head[i - 1];
             uint64_t out = 0;
-            if (b->branch_targets[0] != NULL) {
-                out = live[b->branch_targets[0]->id];
+            if (b->links[0] != 0) {
+                out = func->head[b->links[0] - 1].live;
             }
-            if (b->branch_targets[1] != NULL) {
-                out |= live[b->branch_targets[1]->id];
+            if (b->links[1] != 0) {
+                out |= func->head[b->links[1] - 1].live;
             }
-            uint64_t next = b->uses | (out & ~b->kills);
-            is_stale = is_stale || (b->is_head && next != live[b->id]);
-            live[b->id] = next;
+            uint64_t next = b->live | (out & ~b->kills);
+            if (next != b->live) {
+                is_stale = is_stale || b->is_head;
+                b->live = next;
+            }
         }
+        from = nlooped;
     }
 }
 
-void mx_ir_live_flow_wide(mx_t *vm, mx_ir_func_t *func, mx_ir_block_t **blocks, uint32_t nblocks) {
+void mx_ir_live_flow_wide(mx_t *vm, mx_ir_func_t *func) {
+    mx_arena_mark_t mark = mx_arena_mark(&vm->arenas.scratch);
     size_t words = mx_ir_live_words(func);
+    uint32_t nblocks = func->nblocks;
+    func->live = mx_arena_alloc(&func->unit->arena, sizeof(uint64_t) * words * func->nblocks);
+    memset(func->live, 0, sizeof(uint64_t) * words * func->nblocks);
     uint64_t *uevar = mx_arena_alloc(&vm->arenas.scratch, sizeof(uint64_t) * words * nblocks * 2);
     memset(uevar, 0, sizeof(uint64_t) * words * nblocks * 2);
     uint64_t *kill = uevar + words * nblocks;
     for (uint32_t i = 0; i < nblocks; i++) {
-        mx_ir_live_local(blocks[i], &uevar[i * words], &kill[i * words], func->nregs);
+        mx_ir_live_local(&func->head[i], &uevar[i * words], &kill[i * words], func->nregs);
     }
     bool is_stale = true;
     while (is_stale) {
         is_stale = false;
         for (uint32_t i = nblocks; i > 0; i--) {
-            mx_ir_block_t *b = blocks[i - 1];
+            const mx_ir_block_t *b = &func->head[i - 1];
             uint64_t *live = func->live + words * b->id;
             const uint64_t *ue = &uevar[(i - 1) * words];
             const uint64_t *kl = &kill[(i - 1) * words];
             for (size_t w = 0; w < words; w++) {
                 uint64_t out = 0;
                 for (uint32_t t = 0; t < 2; t++) {
-                    mx_ir_block_t *target = b->branch_targets[t];
-                    if (target != NULL) {
-                        out |= func->live[words * target->id + w];
+                    if (b->links[t] != 0) {
+                        out |= func->live[words * (b->links[t] - 1) + w];
                     }
                 }
                 uint64_t next = ue[w] | (out & ~kl[w]);
@@ -631,6 +636,7 @@ void mx_ir_live_flow_wide(mx_t *vm, mx_ir_func_t *func, mx_ir_block_t **blocks, 
             }
         }
     }
+    mx_arena_release(&vm->arenas.scratch, mark);
 }
 
 const char *const mx_ir_branch_names[] = {

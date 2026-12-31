@@ -79,7 +79,7 @@ MX_RUN_OP void mx_run_op_table_init_sk(mx_t *vm, mx_val_t *base, mx_code_table_i
         is_fast = e->key_kind == MX_KIND_NIL && hash != 0 && (hash & (cap - 1)) == at && !mx_table_hash_is_full(tbl);
         if (is_fast) {
             mx_gc_write_barrier(vm, tbl, v);
-            mx_table_add_key(tbl, e,mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
+            mx_table_add_key(vm, tbl, e, mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key }), hash);
             mx_table_entry_set_val(e, v);
         }
     }

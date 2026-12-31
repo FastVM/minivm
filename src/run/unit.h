@@ -26,6 +26,7 @@ void mx_unit_clear_way(mx_code_way_t *way);
 void mx_unit_clear_slot(uintptr_t slot);
 void mx_unit_pin(mx_unit_t *owner, mx_unit_t *unit);
 void mx_unit_release_pins(mx_unit_t *owner);
+void mx_unit_mark_sources(mx_t *vm);
 void mx_unit_sweep_onlys(mx_t *vm, mx_unit_t *unit);
 mx_unit_ref_t *mx_unit_ref_new(mx_unit_t *unit, mx_obj_table_t *tbl);
 void mx_unit_sweep_refs(mx_t *vm, mx_unit_t *unit);

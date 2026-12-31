@@ -3,6 +3,7 @@ CC ?= cc
 
 NO_CROSSJUMPING := ${shell ${CC} -fno-crossjumping -E -x c /dev/null -o /dev/null 2>/dev/null && echo -fno-crossjumping}
 ALIGN_LABELS := ${shell ${CC} -Werror -falign-labels=32 -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-labels=32}
+NO_LANDING_PADS := ${shell ${CC} -Werror -fcf-protection=none -c -x c /dev/null -o /dev/null 2>/dev/null && echo -fcf-protection=none}
 
 LTO ?= -flto=auto -ffat-lto-objects
 
@@ -31,10 +32,10 @@ CMOD_LDFLAGS := ${CMOD_LDFLAGS_${STATIC}}
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-COMMON_CFLAGS := ${DEFINES} ${CMOD_CFLAGS} -fvisibility=hidden ${CFLAGS}
+COMMON_CFLAGS := ${DEFINES} ${CMOD_CFLAGS} -fvisibility=hidden -ffp-contract=off ${NO_LANDING_PADS} ${CFLAGS}
 
 BASE_CFLAGS := ${OPT} ${COMMON_CFLAGS}
-BASE_LDFLAGS := ${OPT} ${LDFLAGS} ${LIBM_FLAGS} ${LIBDL} ${CMOD_LDFLAGS} ${STATIC}
+BASE_LDFLAGS := ${OPT} -ffp-contract=off ${NO_LANDING_PADS} ${LDFLAGS} ${LIBM_FLAGS} ${LIBDL} ${CMOD_LDFLAGS} ${STATIC}
 
 SRCS := ${shell find src -name '*.c'}
 MAIN_OBJS = ${SRCS:%.c=build/obj/%.o}
@@ -69,6 +70,15 @@ all: minivm fuzz bench lib
 minivm: build/bin/minivm${EXE}
 
 lib: build/lib/libminivm.a
+
+PGO_TRAIN := test/bench/real/tlc.lua test/bench/real/fennel.lua test/load.lua test/probe_load.lua test/bench/real/deltablue.lua
+PGO_MAKE = ${MAKE} -B build/bin/minivm${EXE}
+
+pgo: .dummy
+	rm -f ${SRCS:%.c=build/obj/%.gcda}
+	${PGO_MAKE} CFLAGS="${CFLAGS} -fprofile-generate -fprofile-update=single" LDFLAGS="${LDFLAGS} -fprofile-generate"
+	${foreach file,${PGO_TRAIN},build/bin/minivm${EXE} --no-jit ${file} &&} :
+	${PGO_MAKE} CFLAGS="${CFLAGS} -fprofile-use -fprofile-partial-training -Wno-missing-profile -Wno-stringop-overread" LDFLAGS="${LDFLAGS} -fprofile-use"
 
 fuzz: build/bin/minivm-fuzz${EXE}
 

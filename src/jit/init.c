@@ -92,6 +92,12 @@ void mx_jit_hop_map(mx_t *vm) {
             jit->hop_vals[at] = MX_HOP_ADD_I64_RI;
         } else if (hop >= MX_HOP_TO_F64_ADD_F64_RR && hop <= MX_HOP_TO_F64_DIV_F64_IR) {
             jit->hop_vals[at] = MX_HOP_TO_F64;
+        } else if (hop >= MX_HOP_MUL_ADD_F64_A && hop <= MX_HOP_MUL_SUB_F64_B) {
+            jit->hop_vals[at] = MX_HOP_MUL_F64_RR;
+        } else if (hop == MX_HOP_SHL_BOR_I64 || hop == MX_HOP_SHL_BXOR_I64) {
+            jit->hop_vals[at] = MX_HOP_SHL_I64_RI;
+        } else if (hop == MX_HOP_SHR_BOR_I64 || hop == MX_HOP_SHR_BXOR_I64) {
+            jit->hop_vals[at] = MX_HOP_SHR_I64_RI;
         } else if (hop == MX_HOP_CALL_NEXT || hop == MX_HOP_CALL_INEXT || hop == MX_HOP_CALL_TYPE) {
             jit->hop_vals[at] = MX_HOP_CALL_FAST;
         } else if (hop == MX_HOP_CALL_YIELD || hop == MX_HOP_CALL_RESUME) {

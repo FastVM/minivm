@@ -15,11 +15,14 @@ const char *const mx_scratch_fixed_texts[MX_SCRATCH_FIXED_COUNT] = {
     [MX_SCRATCH_FIXED_ITERATOR] = "for iterator",
 };
 
+const mx_scratch_name_t mx_scratch_blank = { .bound = UINT32_MAX };
+
 void mx_scratch_init(mx_t *vm) {
     mx_scratch_t *c = mx_mem_calloc(sizeof(mx_scratch_t));
     c->held = mx_arena_new(false, MX_ARENA_CHUNK_BYTES);
     c->temp = mx_arena_new(false, MX_ARENA_CHUNK_BYTES);
     c->text = mx_str_new();
+    c->first_cap = MX_SCRATCH_INTERN_FIRST;
     for (mx_scratch_fixed_t f = 0; f < MX_SCRATCH_FIXED_COUNT; f++) {
         const char *text = mx_scratch_fixed_texts[f];
         size_t len = strlen(text);
@@ -41,6 +44,7 @@ void mx_scratch_free(mx_t *vm) {
         mx_mem_free(vm->scratch->fixed[f]);
     }
     mx_str_free(vm->scratch->text);
+    mx_mem_free(vm->scratch->words.ptr);
     mx_arena_free(&vm->scratch->held);
     mx_arena_free(&vm->scratch->temp);
     mx_mem_free(vm->scratch);
@@ -48,21 +52,20 @@ void mx_scratch_free(mx_t *vm) {
 }
 
 void mx_scratch_push(mx_t *vm) {
-    mx_scratch_name_t **slots = mx_arena_alloc(&vm->scratch->held, sizeof(mx_scratch_name_t *) * MX_SCRATCH_INTERN_FIRST);
-    memcpy(slots, vm->scratch->first, sizeof(mx_scratch_name_t *) * MX_SCRATCH_INTERN_FIRST);
-    for (mx_scratch_fixed_t f = 0; f < MX_SCRATCH_FIXED_COUNT; f++) {
-        mx_scratch_name_t *name = vm->scratch->fixed[f];
-        name->lit = mx_obj_of_nil();
-        name->kept = NULL;
-        name->bound = UINT32_MAX;
-        name->used_fn = 0;
-        name->used_at = 0;
+    size_t cap = vm->scratch->first_cap;
+    mx_scratch_name_t **slots = mx_arena_alloc(&vm->scratch->held, sizeof(mx_scratch_name_t *) * cap);
+    memcpy(slots, vm->scratch->first, sizeof(mx_scratch_name_t *) * cap);
+    if (vm->scratch->has_recent) {
+        memset(vm->scratch->recent, 0, sizeof(vm->scratch->recent));
+        vm->scratch->has_recent = false;
     }
-    vm->scratch->intern = (mx_scratch_intern_t) {
-        .slots = slots,
-        .used = MX_SCRATCH_FIXED_COUNT,
-        .cap = MX_SCRATCH_INTERN_FIRST,
-    };
+    for (mx_scratch_fixed_t f = 0; f < MX_SCRATCH_FIXED_COUNT; f++) {
+        vm->scratch->fixed[f]->state = mx_scratch_blank.state;
+    }
+    mx_scratch_words_open(vm);
+    vm->scratch->intern.slots = slots;
+    vm->scratch->intern.used = MX_SCRATCH_FIXED_COUNT;
+    vm->scratch->intern.cap = cap;
 }
 
 void mx_scratch_pop(mx_t *vm) {
@@ -72,6 +75,17 @@ void mx_scratch_pop(mx_t *vm) {
     if (mx_str_cap(vm->scratch->text) > MX_SCRATCH_TEXT_MAX) {
         mx_str_free(vm->scratch->text);
         vm->scratch->text = mx_str_new();
+    }
+}
+
+void mx_scratch_trim(mx_t *vm) {
+    mx_scratch_t *c = vm->scratch;
+    c->idle += 1;
+    if (c->is_large && c->idle >= MX_SCRATCH_IDLE_MAX) {
+        mx_arena_trim(&c->held);
+        mx_arena_trim(&c->temp);
+        mx_arena_trim(&vm->arenas.scratch);
+        c->is_large = false;
     }
 }
 
@@ -117,6 +131,52 @@ const char *mx_scratch_intern_range(mx_t *vm, const char *str, size_t len) {
 
 const char *mx_scratch_intern(mx_t *vm, const char *str) {
     return mx_scratch_intern_range(vm, str, strlen(str));
+}
+
+const char *mx_scratch_intern_name(mx_t *vm, const char *str, size_t len) {
+    const mx_scratch_name_t **recent = &vm->scratch->recent[((uint8_t)str[0] ^ (len * 8 - 8)) & (MX_SCRATCH_RECENT - 1)];
+    const mx_scratch_name_t *have = *recent;
+    if (have != NULL && have->len == len && have->text[0] == str[0] && (len == 1 || mx_str_is_same(have->text, str, (uint32_t)len))) {
+        return have->text;
+    } else {
+        const char *text = mx_scratch_intern_range(vm, str, len);
+        *recent = mx_scratch_name_of(text);
+        vm->scratch->has_recent = true;
+        return text;
+    }
+}
+
+void mx_scratch_words_open(mx_t *vm) {
+    vm->scratch->words.len = 0;
+    mx_scratch_word(vm, 0);
+}
+
+uint32_t mx_scratch_word(mx_t *vm, uint64_t bits) {
+    mx_scratch_words_t *words = &vm->scratch->words;
+    if (words->len == words->cap) {
+        words->cap = words->cap * 2 + 64;
+        words->ptr = mx_mem_realloc(words->ptr, sizeof(uint64_t) * words->cap);
+    }
+    words->ptr[words->len] = bits;
+    words->len += 1;
+    return words->len - 1;
+}
+
+void mx_scratch_words_seal(mx_t *vm) {
+    const mx_scratch_words_t *words = &vm->scratch->words;
+    uint64_t *kept = mx_ir_alloc(vm, sizeof(uint64_t) * words->len);
+    memcpy(kept, words->ptr, sizeof(uint64_t) * words->len);
+    vm->unit->words = kept;
+}
+
+const char *mx_scratch_keep(mx_t *vm, const char *text, size_t len) {
+    uint8_t *kept = mx_ir_alloc_bytes(vm, sizeof(uint32_t) + len + 1);
+    char *name = (char *)kept + sizeof(uint32_t);
+    uint32_t word = mx_scratch_word(vm, (uint64_t)(uintptr_t)name);
+    memcpy(kept, &word, sizeof(word));
+    memcpy(name, text, len);
+    name[len] = '\0';
+    return name;
 }
 
 void *mx_scratch_alloc(mx_t *vm, size_t size) {

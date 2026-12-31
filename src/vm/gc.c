@@ -3,6 +3,7 @@
 
 #include "gc.h"
 #include "../ir/ir.h"
+#include "../ir/scratch.h"
 #include "../jit/jit.h"
 #include "../run/thread.h"
 #include "../run/unit.h"
@@ -24,7 +25,7 @@ mx_gc_t *mx_gc_new(void) {
             [MX_GC_PARAM_PAUSE] = 250,
             [MX_GC_PARAM_STEPMUL] = 200,
             [MX_GC_PARAM_STEPSIZE] = 9600,
-            [MX_GC_PARAM_MINORMUL] = 30,
+            [MX_GC_PARAM_MINORMUL] = 45,
             [MX_GC_PARAM_MAJORMINOR] = 50,
             [MX_GC_PARAM_MINORMAJOR] = 50,
         },
@@ -66,7 +67,7 @@ void mx_gc_stat_dump(mx_t *vm) {
     size_t unit_bytes = 0;
     for (const mx_unit_t *u = vm->units; u != NULL; u = u->next) {
         nunits += 1;
-        unit_bytes += mx_gc_stat_arena_bytes(&u->ir) + mx_gc_stat_arena_bytes(&u->code);
+        unit_bytes += mx_gc_stat_arena_bytes(&u->arena);
         for (const mx_version_cache_t *c = u->caches; c != NULL; c = c->next) {
             ncaches += 1;
             list_bytes += sizeof(mx_version_t *) * c->list.cap;
@@ -1646,6 +1647,7 @@ void mx_gc_mark_precise_roots(mx_t *vm) {
         mx_gc_mark_rets(gc, &vm->rets_saved.ptr[i]);
     }
     mx_gc_mark_holds(gc, &vm->holds);
+    mx_unit_mark_sources(vm);
     for (uint32_t i = 0; i < vm->pending.cap && vm->pending.is_set && i < vm->pending.call.nargs; i++) {
         vm->pending.args[i] = mx_gc_mark_slot(gc, vm->pending.args[i]);
     }
@@ -1914,7 +1916,7 @@ void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan) {
                 mx_obj_t key = mx_table_entry_key(e);
                 bool is_key_live;
                 if (!weak_keys || !mx_gc_slot_collectable(gc, key)) {
-                    if (is_key_ref && !mx_gc_mark_flat(gc, key)) {
+                    if (is_key_ref && !mx_gc_mark_key(gc, key)) {
                         e->key = mx_gc_visit_slot(gc, key, is_old_scan).val;
                     }
                     is_key_live = true;
@@ -2622,6 +2624,7 @@ bool mx_gc_tick(mx_t *vm) {
 
 void mx_gc_next_mark(mx_gc_t *gc) {
     gc->dirty.old_base = 0;
+    memset(gc->seen_keys, 0, sizeof(gc->seen_keys));
     gc->evac = (mx_gc_bump_t) {};
     gc->evac_bytes = 0;
     if (gc->mark_value >= MX_GC_MARK_WRAP) {
@@ -2674,7 +2677,7 @@ bool mx_gc_collect(mx_t *vm) {
         || gc->cycle.minors_since_major >= MX_GC_MINORS_PER_MAJOR
         || gc->cycle.old_live_after_major == 0
         || gc->blocks.count > gc->cycle.blocks_after_major * gc->cycle.major_growth_factor + gc->cycle.threshold / MX_GC_BLOCK_SIZE + 64
-        || vm->unit_pool.live > gc->cycle.code_after_major * 2 + MX_GC_INITIAL_THRESHOLD;
+        || vm->unit_pool.live > gc->cycle.code_after_major + old_live;
     gc->is_major_forced = false;
     gc->is_minor = !need_major;
     if (need_major) {
@@ -2713,6 +2716,7 @@ bool mx_gc_finish(mx_t *vm) {
     mx_gc_sweep_large(gc);
     if (!gc->is_minor) {
         mx_gc_release_free(gc);
+        mx_scratch_trim(vm);
     }
     gc->small = (mx_gc_bump_t) {};
     gc->overflow = (mx_gc_bump_t) {};

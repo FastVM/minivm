@@ -391,7 +391,9 @@ int main(int argc, char **argv) {
         mx_mem_free(cmd.steps);
         mx_lua_close(vm);
         bool is_heap_bad = mx_gc_verify_failed(vm);
-        mx_vm_free(vm);
+        if (MX_MAIN_IS_CHECKED) {
+            mx_vm_free(vm);
+        }
         if (is_heap_bad) {
             return MX_MAIN_EXIT_ERROR;
         } else {

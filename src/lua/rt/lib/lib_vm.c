@@ -38,6 +38,14 @@ const char *const mx_std_vm_phases[MX_OPT_PHASE_COUNT] = {
     [MX_OPT_PHASE_EMIT] = "opt_emit_ns",
 };
 
+size_t mx_std_vm_arena_used(const mx_arena_t *arena) {
+    size_t used = 0;
+    for (const mx_arena_chunk_t *chunk = arena->chunks; chunk != NULL; chunk = chunk->next) {
+        used += chunk->used;
+    }
+    return used;
+}
+
 int32_t mx_std_vm_stats(mx_std_state_t *ls) {
     const mx_stats_t *stats = &ls->vm->stats;
     mx_std_newtable(ls);
@@ -69,6 +77,16 @@ int32_t mx_std_vm_stats(mx_std_state_t *ls) {
     mx_std_setfield(ls, -2, "version_bytes");
     mx_std_pushinteger(ls, (int64_t)mx_gc_bytes(ls->vm));
     mx_std_setfield(ls, -2, "heap_bytes");
+    size_t held = 0;
+    size_t used = 0;
+    for (const mx_unit_t *unit = ls->vm->units; unit != NULL; unit = unit->next) {
+        held += mx_unit_bytes(unit);
+        used += mx_std_vm_arena_used(&unit->arena);
+    }
+    mx_std_pushinteger(ls, (int64_t)held);
+    mx_std_setfield(ls, -2, "unit_bytes");
+    mx_std_pushinteger(ls, (int64_t)used);
+    mx_std_setfield(ls, -2, "unit_used");
     return 1;
 }
 

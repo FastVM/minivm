@@ -1250,7 +1250,7 @@ void mx_opt_rt_far(mx_t *vm, const mx_opt_far_t *far);
 void mx_opt_rest(mx_version_t *rb);
 void mx_opt_retry(mx_t *vm, mx_version_t *rb, const mx_val_t *base, bool is_over);
 void mx_opt_rt_entry(mx_t *vm, mx_version_t *rb, const mx_val_t *base);
-mx_opt_site_t mx_opt_site_of(mx_hop_t hop, const uint8_t *ip);
+mx_opt_site_t mx_opt_site_of(mx_t *vm, mx_version_t *rb, mx_hop_t hop, const uint8_t *ip);
 uint8_t *mx_opt_out_code(mx_t *vm, const mx_version_t *rb, const mx_opt_out_t *out, const mx_opt_site_t *site);
 uint8_t *mx_opt_rt_miss(mx_t *vm, mx_version_t *rb, mx_opt_out_t *out);
 void mx_opt_emit_miss_tail(mx_opt_t *o);

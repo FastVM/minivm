@@ -14,7 +14,8 @@ bool mx_trace_is_close_call(const mx_resume_t *site) {
     if (br.op != MX_IR_BRANCH_OPCODE_CALL) {
         return false;
     }
-    mx_ir_arg_t fn = mx_ir_arg_read(br.args_enc).arg;
+    mx_ir_arg_t fn;
+    mx_ir_arg_read(&fn, br.args_enc, br.words);
     return fn.type == MX_IR_ARG_TYPE_LIT && fn.lit.kind == MX_KIND_FFI && mx_obj_get_ffi(fn.lit) == mx_prim_close_call;
 }
 

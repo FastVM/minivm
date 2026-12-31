@@ -199,13 +199,13 @@ bool mx_jit_can_stitch(const mx_jit_cc_t *cc, uint8_t *code) {
     } else {
         const mx_version_t *target = mx_code_version(code);
         const mx_version_t *first = mx_code_version(cc->first);
-        if (target->is_hooked || target->is_opt || target->block->func != cc->rb->block->func) {
+        if (target->is_hooked || target->tier->is_opt || target->block->func != cc->rb->block->func) {
             return false;
         } else if (target->block->id <= cc->rb->block->id && (mx_jit_has_label(cc, code) || cc->off != 0)) {
             return mx_jit_label_of(cc, code) != NULL || mx_jit_label_guarded(cc, code) != NULL;
         } else if (mx_jit_label_of(cc, code) != NULL) {
             return true;
-        } else if (target->is_loop && (target->block == first->block || (first->block->is_func && first->start_at == 0))) {
+        } else if (target->tier->is_loop && (target->block == first->block || (first->block->is_func && first->start_at == 0))) {
             return false;
         } else if (cc->nlabels + (cc->npend - cc->pend_at) >= MX_JIT_STITCH_MAX) {
             return false;
@@ -217,7 +217,7 @@ bool mx_jit_can_stitch(const mx_jit_cc_t *cc, uint8_t *code) {
 }
 
 bool mx_jit_is_warm(const mx_jit_cc_t *cc, uint32_t count) {
-    if (mx_code_version(cc->first)->is_wide) {
+    if (mx_code_version(cc->first)->tier->is_wide) {
         return count != 0;
     } else {
         return (uint64_t)count * MX_JIT_STITCH_SKEW > cc->vm->jit.wait;
@@ -225,7 +225,7 @@ bool mx_jit_is_warm(const mx_jit_cc_t *cc, uint32_t count) {
 }
 
 bool mx_jit_is_shared(const mx_jit_cc_t *cc, uint8_t *code) {
-    if (mx_code_version(cc->first)->is_wide || mx_code_entry(code)->entry == cc->vm->jit.back) {
+    if (mx_code_version(cc->first)->tier->is_wide || mx_code_entry(code)->entry == cc->vm->jit.back) {
         return false;
     } else {
         cc->vm->jit.is_lean = true;
@@ -239,7 +239,7 @@ bool mx_jit_reaches(const mx_ir_block_t *from, const mx_ir_block_t *to, uint32_t
     } else if (from == NULL || depth == 0) {
         return false;
     } else {
-        return mx_jit_reaches(from->branch_targets[0], to, depth - 1) || mx_jit_reaches(from->branch_targets[1], to, depth - 1);
+        return mx_jit_reaches(mx_ir_block_target(from, 0), to, depth - 1) || mx_jit_reaches(mx_ir_block_target(from, 1), to, depth - 1);
     }
 }
 
@@ -546,7 +546,7 @@ void mx_jit_snapshot(mx_jit_cc_t *cc) {
         if (home->range == MX_JIT_RANGE_COVER || home->range == MX_JIT_RANGE_SOFT_LT) {
             home->range = MX_JIT_RANGE_NONE;
         }
-        if (first->has_head_miss || !is_int || home->phys >= MX_JIT_XMM_ID || (home->reg & MX_JIT_FACT) != 0) {
+        if (first->tier->has_head_miss || !is_int || home->phys >= MX_JIT_XMM_ID || (home->reg & MX_JIT_FACT) != 0) {
             home->range = MX_JIT_RANGE_NONE;
         }
     }
@@ -566,7 +566,7 @@ void mx_jit_snapshot(mx_jit_cc_t *cc) {
             }
         }
     }
-    for (uint32_t w = 0; w < cc->nwants && !first->has_head_miss; w++) {
+    for (uint32_t w = 0; w < cc->nwants && !first->tier->has_head_miss; w++) {
         const mx_jit_want_t *want = &cc->wants[w];
         for (uint32_t s = 0; s < cc->nsnap; s++) {
             mx_jit_home_t *home = &cc->snap[s];
@@ -626,7 +626,7 @@ bool mx_jit_head_fact(const mx_jit_cc_t *cc, const mx_jit_cache_t *c, const mx_v
 
 void mx_jit_snapshot_upvals(mx_jit_cc_t *cc) {
     const mx_version_t *first = mx_code_version(cc->first);
-    for (uint32_t i = 0; i < cc->nseen && !first->has_head_miss; i++) {
+    for (uint32_t i = 0; i < cc->nseen && !first->tier->has_head_miss; i++) {
         bool has_owner = !mx_jit_is_upslot(cc->seen[i].reg);
         for (uint32_t s = 0; s < cc->nsnap; s++) {
             has_owner = has_owner || cc->snap[s].reg == mx_jit_upval_fact(0, mx_jit_upslot_index(cc->seen[i].reg));
@@ -911,7 +911,7 @@ uint32_t mx_jit_stitch(mx_jit_cc_t *cc, uint8_t *code) {
 }
 
 const uint64_t *mx_jit_live(mx_jit_cc_t *cc, mx_ir_block_t *block) {
-    if (block->func->live == NULL) {
+    if (!block->func->has_live) {
         mx_ir_liveness(cc->vm, mx_ir_func_head(block));
     }
     return mx_ir_block_live(block);
@@ -1071,8 +1071,8 @@ bool mx_jit_hop_lagless(mx_hop_t hop) {
 
 void mx_jit_unit_count(mx_jit_cc_t *cc) {
     cc->count_at = cc->hot.p;
-    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)mx_code_version(cc->first));
-    mx_x64_alu32_mi8(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, (int32_t)offsetof(mx_version_t, lean_runs), 1);
+    mx_x64_mov_ri(&cc->hot, MX_X64_RAX, (uint64_t)(uintptr_t)mx_version_tier(mx_code_version(cc->first)));
+    mx_x64_alu32_mi8(&cc->hot, MX_X64_ALU_SUB, MX_X64_RAX, (int32_t)offsetof(mx_version_tier_t, lean_runs), 1);
     mx_x64_jcc(&cc->hot, MX_X64_CC_B, cc->cold.p);
     cc->count_len = (size_t)(cc->hot.p - cc->count_at);
     mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
@@ -1095,7 +1095,7 @@ void mx_jit_unit(mx_jit_cc_t *cc) {
     mx_x64_cmp8_mi(&cc->hot, MX_X64_R12, (int32_t)offsetof(mx_t, interrupt), 0);
     mx_x64_jcc(&cc->hot, MX_X64_CC_NE, poll);
     const uint8_t *past = cc->hot.p;
-    if (!mx_code_version(cc->first)->is_wide) {
+    if (!mx_code_version(cc->first)->tier->is_wide) {
         mx_jit_unit_count(cc);
     }
     if (mx_code_version(cc->first)->block->is_func && cc->nhead == 0) {
@@ -1239,15 +1239,16 @@ bool mx_jit_compile(mx_t *vm, mx_version_t *rb) {
         jit->hot = cc.hot.p;
         jit->cold = cc.cold.p;
         mx_jit_chunk_own(vm, rb->block->func->unit);
-        rb->is_loop = cc.nhead != 0;
-        rb->is_lean = jit->is_lean;
-        if (rb->is_lean) {
-            rb->lean_runs = MX_JIT_WIDEN_AFTER;
+        mx_version_tier_t *tier = mx_version_tier(rb);
+        tier->is_loop = cc.nhead != 0;
+        tier->is_lean = jit->is_lean;
+        if (tier->is_lean) {
+            tier->lean_runs = MX_JIT_WIDEN_AFTER;
         } else {
             mx_x64_blank(cc.count_at, cc.count_len);
         }
         mx_code_entry(rb->code)->entry = cc.entry;
-        rb->jit_code = cc.entry;
+        tier->jit_code = cc.entry;
         vm->stats.jit_bytes += (uint64_t)(cc.hot.p - start.hot.p) + (uint64_t)(cc.cold.p - start.cold.p);
         vm->stats.jit_ns += mx_opt_now() - from;
         return true;
@@ -1319,8 +1320,7 @@ void mx_jit_pin_refs(mx_t *vm, mx_unit_t *owner, const uint8_t *hot_from, const 
     mx_jit_spans_t spans = { .lo = UINTPTR_MAX, .hi = 0 };
     for (mx_unit_t *unit = vm->units; unit != NULL; unit = unit->next) {
         if (unit != owner && unit->last_pinner != owner) {
-            mx_jit_spans_add(&spans, unit, unit->ir.chunks);
-            mx_jit_spans_add(&spans, unit, unit->code.chunks);
+            mx_jit_spans_add(&spans, unit, unit->arena.chunks);
         }
     }
     if (spans.len != 0) {
@@ -1345,28 +1345,30 @@ void mx_jit_redirect(const mx_t *vm, uint8_t *old, const uint8_t *to) {
 
 void mx_jit_revert(mx_t *vm, mx_version_t *rb) {
     uint8_t *old = mx_code_entry(rb->code)->entry;
-    if (rb->jit_head == NULL || old == rb->jit_code) {
+    const mx_version_tier_t *tier = rb->tier;
+    if (tier->jit_head == NULL || old == tier->jit_code) {
         mx_jit_recompile(vm, rb);
     } else {
-        memcpy(rb->jit_code, rb->jit_head, MX_JIT_JMP_BYTES);
-        memcpy(rb->jit_code + vm->jit.poll_len, rb->jit_head + MX_JIT_JMP_BYTES, MX_JIT_JMP_BYTES);
-        mx_code_entry(rb->code)->entry = rb->jit_code;
-        mx_jit_redirect(vm, old, rb->jit_code);
+        memcpy(tier->jit_code, tier->jit_head, MX_JIT_JMP_BYTES);
+        memcpy(tier->jit_code + vm->jit.poll_len, tier->jit_head + MX_JIT_JMP_BYTES, MX_JIT_JMP_BYTES);
+        mx_code_entry(rb->code)->entry = tier->jit_code;
+        mx_jit_redirect(vm, old, tier->jit_code);
     }
 }
 
 void mx_jit_save_head(const mx_t *vm, mx_version_t *rb) {
-    if (rb->jit_head == NULL) {
-        rb->jit_head = mx_arena_alloc(&rb->block->func->unit->code, 2 * MX_JIT_JMP_BYTES);
+    mx_version_tier_t *tier = mx_version_tier(rb);
+    if (tier->jit_head == NULL) {
+        tier->jit_head = mx_arena_alloc(&rb->block->func->unit->arena, 2 * MX_JIT_JMP_BYTES);
     }
-    memcpy(rb->jit_head, rb->jit_code, MX_JIT_JMP_BYTES);
-    memcpy(rb->jit_head + MX_JIT_JMP_BYTES, rb->jit_code + vm->jit.poll_len, MX_JIT_JMP_BYTES);
+    memcpy(tier->jit_head, tier->jit_code, MX_JIT_JMP_BYTES);
+    memcpy(tier->jit_head + MX_JIT_JMP_BYTES, tier->jit_code + vm->jit.poll_len, MX_JIT_JMP_BYTES);
 }
 
 void mx_jit_widen(mx_t *vm, mx_version_t *rb) {
     uint8_t *old = mx_code_entry(rb->code)->entry;
-    if (!rb->is_opt) {
-        rb->is_wide = true;
+    if (!rb->tier->is_opt) {
+        mx_version_tier(rb)->is_wide = true;
         vm->stats.jit_again += 1;
         if (mx_jit_compile(vm, rb)) {
             mx_jit_redirect(vm, old, mx_code_entry(rb->code)->entry);
@@ -1376,10 +1378,10 @@ void mx_jit_widen(mx_t *vm, mx_version_t *rb) {
 
 void mx_jit_recompile(mx_t *vm, mx_version_t *rb) {
     uint8_t *old = mx_code_entry(rb->code)->entry;
-    if (rb->is_opt) {
+    if (rb->tier->is_opt) {
         return;
     }
-    rb->recompiles += 1;
+    mx_version_tier(rb)->recompiles += 1;
     vm->stats.jit_again += 1;
     if (mx_jit_compile(vm, rb) && old != vm->jit.back) {
         mx_jit_redirect(vm, old, mx_code_entry(rb->code)->entry);

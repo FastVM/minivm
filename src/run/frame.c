@@ -178,7 +178,7 @@ void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind
     } else {
         kinds[reg] = kind;
     }
-    mx_resume_t *over = mx_arena_alloc(&mx_frame_func(f)->func->unit->ir, sizeof(mx_resume_t));
+    mx_resume_t *over = mx_arena_alloc(&mx_frame_func(f)->func->unit->arena, sizeof(mx_resume_t));
     *over = (mx_resume_t) {
         .cache = (mx_resume_cache_t) {},
         .want = at->want,
@@ -194,8 +194,7 @@ void mx_frame_override_kind(mx_t *vm, const mx_frame_t *f, uint32_t reg, mx_kind
         .rb = at->rb,
         .kinds = mx_version_kinds_intern(vm, kinds, n, mx_version_kinds_hash(kinds, n)),
         .site = at->site,
-        .target = at->target,
-        .target2 = at->target2,
+        .next_ip = at->next_ip,
     };
     mx_mem_free(kinds);
     f->th->slots[f->rec_at].bits = (uintptr_t)over;

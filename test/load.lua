@@ -82,6 +82,29 @@ do
     assert(not ok and msg:find("^%?:%?: "), msg)
 end
 
+do
+    local function text(i, n)
+        return "return " .. i .. string.rep(" ", n) .. "-- end"
+    end
+    for _, n in ipairs({300, 5000, 70000}) do
+        local fns = {}
+        for i = 1, 20 do
+            fns[i] = load(text(i, n))
+            load(text(-i, n), "=named")
+        end
+        for round = 1, 6 do
+            collectgarbage(round % 2 == 0 and "collect" or "step")
+            for i = 1, 200 do
+                fns[0] = string.rep("x", n) .. i
+            end
+        end
+        for i = 1, 20 do
+            assert(fns[i]() == i and debug.getinfo(fns[i], "S").source == text(i, n))
+            assert(load(text(-i, n), "=named")() == -i and load(text(i, n))() == i)
+        end
+    end
+end
+
 local function most_locals(tail)
     local names = {}
     for i = 1, 201 do

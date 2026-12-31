@@ -1,6 +1,7 @@
 
 #include "unit.h"
 #include "../jit/jit.h"
+#include "../value/string.h"
 #include "../value/table.h"
 #include "../vm/gc.h"
 
@@ -13,14 +14,11 @@ mx_unit_t *mx_unit_new(mx_t *vm) {
     } else {
         unit = mx_mem_alloc(sizeof(mx_unit_t));
     }
-    *unit = (mx_unit_t) {
-        .next = vm->units,
-        .ir = mx_arena_new(false, MX_UNIT_ARENA_FIRST),
-        .code = mx_arena_new(false, MX_UNIT_ARENA_FIRST),
-        .mark = vm->gc->mark_value,
-    };
-    unit->ir.pool = &vm->unit_pool;
-    unit->code.pool = &vm->unit_pool;
+    *unit = (mx_unit_t) {};
+    unit->next = vm->units;
+    unit->mark = vm->gc->mark_value;
+    unit->arena.next_bytes = MX_UNIT_ARENA_FIRST;
+    unit->arena.pool = &vm->unit_pool;
     vm->units = unit;
     return unit;
 }
@@ -35,8 +33,8 @@ void mx_unit_clear(mx_unit_t *unit) {
     mx_mem_free(unit->slots.ptr);
     mx_mem_free(unit->pins.ptr);
     mx_mem_free(unit->jit_chunks.ptr);
-    mx_arena_free(&unit->ir);
-    mx_arena_free(&unit->code);
+    mx_mem_free(unit->text);
+    mx_arena_free(&unit->arena);
 }
 
 void mx_unit_recycle(mx_t *vm, mx_unit_t *unit) {
@@ -119,16 +117,20 @@ bool mx_unit_is_doomed_code(const uint8_t *code) {
 }
 
 void mx_unit_clear_cache(mx_resume_cache_t *cache) {
+    uint64_t ncleared = 0;
     if (mx_unit_is_doomed_code(cache->code)) {
         cache->key = 0;
         cache->code = NULL;
+        ncleared += 1;
     }
     if (cache->more != NULL) {
         for (uint32_t i = 0; i < MX_RESUME_WAYS - 1; i++) {
             if (mx_unit_is_doomed_code(cache->more[i].code)) {
                 cache->more[i] = (mx_resume_way_t) {};
+                ncleared += 1;
             }
         }
+        cache->more[MX_RESUME_WAYS - 1].key += ncleared;
     }
 }
 
@@ -172,6 +174,18 @@ void mx_unit_release_pins(mx_unit_t *owner) {
     owner->pins.len = 0;
 }
 
+void mx_unit_mark_sources(mx_t *vm) {
+    if (vm->has_sources) {
+        vm->has_sources = false;
+        for (const mx_unit_t *unit = vm->units; unit != NULL; unit = unit->next) {
+            if (unit->source != NULL) {
+                vm->has_sources = true;
+                mx_gc_mark_obj(vm->gc, &unit->source->head);
+            }
+        }
+    }
+}
+
 void mx_unit_sweep_onlys(mx_t *vm, mx_unit_t *unit) {
     mx_ir_func_t **link = &unit->onlys;
     while (*link != NULL) {
@@ -190,7 +204,7 @@ void mx_unit_sweep_onlys(mx_t *vm, mx_unit_t *unit) {
 }
 
 mx_unit_ref_t *mx_unit_ref_new(mx_unit_t *unit, mx_obj_table_t *tbl) {
-    mx_unit_ref_t *ref = mx_arena_alloc(&unit->code, sizeof(mx_unit_ref_t));
+    mx_unit_ref_t *ref = mx_arena_alloc_back(&unit->arena, sizeof(mx_unit_ref_t));
     *ref = (mx_unit_ref_t) { .ptr = tbl, .next = unit->refs };
     unit->refs = ref;
     unit->has_young_ref = true;
@@ -234,7 +248,6 @@ void mx_unit_sweep(mx_t *vm, uint8_t mark, bool is_minor) {
         for (size_t i = 0; i < MX_VM_CHUNK_CACHE; i++) {
             mx_chunk_cache_t *slot = &vm->chunk_cache[i];
             if (slot->unit != NULL && slot->unit->is_doomed) {
-                mx_mem_free(slot->src);
                 *slot = (mx_chunk_cache_t) {};
             }
         }
@@ -263,5 +276,8 @@ void mx_unit_sweep(mx_t *vm, uint8_t mark, bool is_minor) {
                 link = &unit->next;
             }
         }
+    }
+    if (!is_minor) {
+        mx_arena_pool_trim(&vm->unit_pool);
     }
 }

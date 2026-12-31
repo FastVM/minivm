@@ -27,7 +27,8 @@ void mx_opt_mark_snap(mx_opt_t *o, uint32_t snap) {
 
 bool mx_opt_is_check(mx_opt_op_t op) {
     bool is_kind = op == MX_OPT_OP_UPVAL || op == MX_OPT_OP_GNUM || op == MX_OPT_OP_GSLOT || op == MX_OPT_OP_GCHAIN || op == MX_OPT_OP_GMATH;
-    return is_kind || (mx_opt_is_guard(op) && !mx_opt_has_result(op));
+    bool is_whole = op == MX_OPT_OP_GFLOOR || op == MX_OPT_OP_GWHOLE;
+    return is_kind || is_whole || (mx_opt_is_guard(op) && !mx_opt_has_result(op));
 }
 
 void mx_opt_mark_all(mx_opt_t *o) {

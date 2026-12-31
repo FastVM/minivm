@@ -11,7 +11,7 @@
 #define MX_KIND_DEAD_KEY ((mx_kind_t)0xfffd)
 #define MX_ARENA_CHUNK_BYTES ((size_t)1 << 20)
 #define MX_UNIT_ARENA_FIRST ((size_t)1 << 10)
-#define MX_ARENA_POOL_CLASSES 9
+#define MX_ARENA_POOL_CLASSES 12
 #define MX_ARENA_POOL_BYTES ((size_t)4 << 20)
 #define MX_STACK_POOL_MAX 1024
 #define MX_ARENA_ALIGN ((size_t)8)
@@ -25,7 +25,7 @@
 #define MX_VM_FNV_OFFSET 0x811c9dc5
 #define MX_VM_FNV_PRIME 0x01000193
 #define MX_VM_HASH_MULT UINT64_C(0x9E3779B97F4A7C15)
-#define MX_STATS_HOPS 160
+#define MX_STATS_HOPS 224
 #define MX_JIT_SPILL_WORDS 400
 #define MX_JIT_LANE_WORDS 4
 
@@ -96,8 +96,11 @@ typedef int32_t mx_std_kfn_t(mx_std_state_t *ls, int32_t status, intptr_t ctx);
 struct mx_arena_chunk_t {
     mx_arena_chunk_t *next;
     size_t used;
+    size_t limit;
     size_t size;
 };
+
+#define MX_ARENA_HEADER ((sizeof(mx_arena_chunk_t) + MX_ARENA_ALIGN - 1) & ~(MX_ARENA_ALIGN - 1))
 
 typedef struct mx_arena_pool_t mx_arena_pool_t;
 typedef struct mx_stack_pool_t mx_stack_pool_t;
@@ -106,6 +109,7 @@ struct mx_arena_pool_t {
     mx_arena_chunk_t *free[MX_ARENA_POOL_CLASSES];
     size_t bytes;
     size_t live;
+    size_t idle;
 };
 
 struct mx_stack_pool_t {
@@ -160,7 +164,7 @@ struct mx_rep_cache_t {
 };
 
 struct mx_chunk_cache_t {
-    char *src;
+    const char *src;
     const char *file;
     mx_ir_block_t *entry;
     mx_unit_t *unit;
@@ -237,9 +241,7 @@ typedef struct mx_pending_t mx_pending_t;
 typedef struct mx_hooks_t mx_hooks_t;
 typedef struct mx_arenas_t mx_arenas_t;
 typedef struct mx_code_scratch_t mx_code_scratch_t;
-typedef struct mx_lower_fixup_t mx_lower_fixup_t;
-typedef struct mx_lower_fixups_t mx_lower_fixups_t;
-typedef struct mx_lower_recs_t mx_lower_recs_t;
+typedef struct mx_lower_t mx_lower_t;
 typedef struct mx_lower_scratch_t mx_lower_scratch_t;
 typedef struct mx_rets_t mx_rets_t;
 typedef struct mx_rets_stack_t mx_rets_stack_t;
@@ -349,8 +351,10 @@ struct mx_unit_ref_t {
 
 struct mx_unit_t {
     mx_unit_t *next;
-    mx_arena_t ir;
-    mx_arena_t code;
+    mx_arena_t arena;
+    const uint64_t *words;
+    char *text;
+    mx_str_t *source;
     mx_version_cache_t *caches;
     mx_unit_slots_t slots;
     mx_unit_pins_t pins;
@@ -371,29 +375,11 @@ struct mx_code_scratch_t {
     size_t cap;
 };
 
-struct mx_lower_fixup_t {
-    uint32_t rec;
-    size_t at;
-};
-
-struct mx_lower_fixups_t {
-    mx_lower_fixup_t *ptr;
-    uint32_t len;
-    uint32_t cap;
-};
-
-struct mx_lower_recs_t {
-    mx_resume_t *ptr;
-    uint32_t len;
-    uint32_t cap;
-};
-
 struct mx_lower_scratch_t {
+    mx_lower_t *state;
     mx_kind_t *types;
     bool *fresh;
     uint32_t cap;
-    mx_lower_recs_t recs;
-    mx_lower_fixups_t refs;
 };
 
 struct mx_rets_t {
@@ -636,6 +622,7 @@ struct mx_t {
     bool is_gc_stopped: 1;
     bool is_hooked: 1;
     bool is_mem_low: 1;
+    bool has_sources: 1;
 };
 
 typedef struct mx_vm_opts_t mx_vm_opts_t;
@@ -664,14 +651,19 @@ mx_arena_t mx_arena_new(bool is_tracking, size_t first_bytes);
 size_t mx_arena_pool_class(const mx_arena_t *arena, size_t bytes);
 mx_arena_chunk_t *mx_arena_chunk_new(mx_arena_t *arena, size_t bytes);
 bool mx_arena_is_huge(const mx_arena_t *arena, size_t bytes);
+void mx_arena_chunk_free(mx_arena_chunk_t *chunk, bool is_huge);
 void mx_arena_chunk_drop(mx_arena_t *arena, mx_arena_chunk_t *chunk);
 void mx_arena_pool_free(mx_arena_pool_t *pool);
+size_t mx_arena_pool_max(const mx_arena_pool_t *pool);
+void mx_arena_pool_trim(mx_arena_pool_t *pool);
 void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align);
 const char *mx_arena_strdup(mx_arena_t *arena, const char *str);
 mx_arena_mark_t mx_arena_mark(const mx_arena_t *arena);
 void mx_arena_release(mx_arena_t *arena, mx_arena_mark_t mark);
 void mx_arena_free(mx_arena_t *arena);
 void mx_arena_reset(mx_arena_t *arena);
+void mx_arena_reset_slow(mx_arena_t *arena);
+void mx_arena_trim(mx_arena_t *arena);
 
 bool mx_gc_verify_failed(const mx_t *vm);
 mx_t *mx_vm_new(mx_vm_opts_t opts);
@@ -683,7 +675,7 @@ static inline size_t mx_arena_aligned(const mx_arena_chunk_t *chunk, size_t alig
 
 static inline __attribute__((always_inline)) void *mx_arena_take(mx_arena_t *arena, size_t size, size_t align) {
     mx_arena_chunk_t *cur = arena->chunks;
-    if (cur != NULL && !arena->is_tracking && mx_arena_aligned(cur, align) + size <= cur->size) {
+    if (cur != NULL && !arena->is_tracking && mx_arena_aligned(cur, align) + size <= cur->limit) {
         size_t at = mx_arena_aligned(cur, align);
         cur->used = at + size;
         return (uint8_t *)cur + at;
@@ -700,9 +692,20 @@ static inline void *mx_arena_alloc_bytes(mx_arena_t *arena, size_t size) {
     return mx_arena_take(arena, size, 1);
 }
 
+static inline void *mx_arena_alloc_back(mx_arena_t *arena, size_t size) {
+    mx_arena_chunk_t *cur = arena->chunks;
+    size_t bytes = (size + MX_ARENA_ALIGN - 1) & ~(MX_ARENA_ALIGN - 1);
+    if (cur != NULL && !arena->is_tracking && cur->used + bytes <= cur->limit) {
+        cur->limit -= bytes;
+        return (uint8_t *)cur + cur->limit;
+    } else {
+        return mx_arena_alloc(arena, size);
+    }
+}
+
 static inline bool mx_arena_extend(mx_arena_t *arena, const void *ptr, size_t size, size_t grown) {
     mx_arena_chunk_t *cur = arena->chunks;
-    if (cur != NULL && ptr != NULL && (const uint8_t *)ptr + size == (const uint8_t *)cur + cur->used && cur->used - size + grown <= cur->size) {
+    if (cur != NULL && ptr != NULL && (const uint8_t *)ptr + size == (const uint8_t *)cur + cur->used && cur->used - size + grown <= cur->limit) {
         cur->used += grown - size;
         return true;
     } else {
@@ -711,7 +714,7 @@ static inline bool mx_arena_extend(mx_arena_t *arena, const void *ptr, size_t si
 }
 
 static inline size_t mx_unit_bytes(const mx_unit_t *unit) {
-    return unit->ir.held_bytes + unit->code.held_bytes;
+    return unit->arena.held_bytes;
 }
 
 static inline size_t mx_vm_hash_slot(uint64_t key, size_t cap) {

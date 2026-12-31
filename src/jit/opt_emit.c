@@ -126,7 +126,7 @@ void mx_opt_fail_noted(mx_opt_t *o, const mx_opt_val_t *val, const mx_opt_mem_t 
     } else {
         mx_x64_t *cold = &o->cc.cold;
         mx_x64_reg_t ref = at->base;
-        mx_opt_note_t *note = mx_arena_alloc(&o->rb->block->func->unit->code, sizeof(mx_opt_note_t));
+        mx_opt_note_t *note = mx_arena_alloc(&o->rb->block->func->unit->arena, sizeof(mx_opt_note_t));
         *note = (mx_opt_note_t) { .ip = (uint8_t *)(uintptr_t)val->top, .block = val->site, .path = o->frames[val->frame].path, .key = val->imm, .next = note, .slot = val->extra, .disp = at->disp, .kind = val->kind, .op = val->op };
         const mx_opt_val_t *bound = &o->vals[val->c];
         if (val->op == MX_OPT_OP_GKEY) {
@@ -1465,7 +1465,7 @@ _Static_assert(offsetof(mx_obj_table_t, inline_entries) == offsetof(mx_obj_table
 void mx_opt_emit_near(mx_opt_t *o, const uint8_t *top, mx_x64_reg_t d, mx_x64_reg_t t, int32_t at) {
     mx_x64_t *hot = &o->cc.hot;
     mx_x64_t *cold = &o->cc.cold;
-    mx_opt_far_t *far = mx_arena_alloc(&o->rb->block->func->unit->code, sizeof(mx_opt_far_t));
+    mx_opt_far_t *far = mx_arena_alloc(&o->rb->block->func->unit->arena, sizeof(mx_opt_far_t));
     *far = (mx_opt_far_t) { .site = hot->p, .at = at, .d = d, .t = t };
     mx_x64_lea(hot, d, t, (int32_t)offsetof(mx_obj_table_t, inline_array));
     mx_x64_cmp_mr(hot, t, at, d);
@@ -1789,7 +1789,7 @@ void mx_opt_emit_edge(mx_opt_t *o, uint32_t from, uint32_t i, uint32_t next) {
         mx_opt_leave_at(o, (mx_opt_exit_t) { .site = site, .snap = o->blocks[from].snaps[i], .to = MX_OPT_EXIT });
     } else {
         mx_opt_emit_moves(o, from, to);
-        if (mx_opt_is_back(o, from, to) && to == 1 && o->is_append && o->rb->opt_flips < MX_OPT_FLIPS) {
+        if (mx_opt_is_back(o, from, to) && to == 1 && o->is_append && o->rb->tier->opt_flips < MX_OPT_FLIPS) {
             mx_x64_alu32_mi8(hot, MX_X64_ALU_SUB, MX_X64_R12, (int32_t)offsetof(mx_t, jit.heat), 1);
             uint8_t *site = mx_jit_label(hot, MX_X64_CC_B);
             mx_opt_leave_at(o, (mx_opt_exit_t) { .site = site, .snap = o->blocks[to].poll, .to = MX_OPT_EXIT, .is_heat = true });
@@ -2054,7 +2054,7 @@ void mx_opt_emit_exit(mx_opt_t *o, const mx_opt_exit_t *exit) {
             mx_x64_mov_ri(cold, MX_X64_RDX, (uint64_t)(uintptr_t)snap->rb);
             mx_x64_jmp(cold, o->entry_tail);
         } else {
-            mx_opt_out_t *out = mx_arena_alloc(&o->rb->block->func->unit->code, sizeof(mx_opt_out_t));
+            mx_opt_out_t *out = mx_arena_alloc(&o->rb->block->func->unit->arena, sizeof(mx_opt_out_t));
             *out = (mx_opt_out_t) { .rb = snap->rb, .ip = (uint32_t)ip, .is_hoisted = snap->code != NULL };
             mx_x64_mov_ri(cold, MX_X64_RDX, (uint64_t)(uintptr_t)out);
             mx_x64_jmp(cold, o->miss_tail);

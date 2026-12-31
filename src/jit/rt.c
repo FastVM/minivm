@@ -1,6 +1,7 @@
 
 #include "cc.h"
 #include "../lua/rt/coro.h"
+#include "../version/lower.h"
 #include "../run/op.h"
 #include "../value/num.h"
 #include "../value/obj.h"
@@ -144,10 +145,10 @@ bool mx_jit_rt_cmp(mx_t *vm, mx_val_t *base, const uint8_t *ip, mx_hop_t hop) {
 
 void mx_jit_rt_retune(mx_t *vm, mx_version_t *rb, mx_code_hot_t *hot, mx_kind_t kind, const mx_resume_t *rec) {
     uint8_t *code = mx_run_cache_find(&rec->cache, (UINT64_C(2) << 48) | kind);
-    if (code != NULL && rb->recompiles < MX_JIT_RECOMPILE_MAX) {
+    if (code != NULL && rb->tier->recompiles < MX_JIT_RECOMPILE_MAX) {
         hot->code = code;
         hot->kind = kind;
-        rb->has_head_miss = false;
+        mx_version_tier(rb)->has_head_miss = false;
         mx_jit_recompile(vm, rb);
     }
 }
@@ -785,6 +786,7 @@ mx_jit_exit_t mx_jit_rt_call_lua(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_versi
         code = mx_version_args(vm, block, kinds, total)->code;
         if (is_keyed) {
             mx_run_cache_put(vm, rb->block->func->unit, cache, key, code);
+            mx_run_settle_room(op);
         }
     }
     const mx_version_t *crb = mx_code_version(code);
@@ -888,7 +890,7 @@ mx_jit_exit_t mx_jit_rt_meta(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t
         a = mx_obj_of_raw(vm->kinds.table, base[len->a]);
         b = a;
         nargs = 1;
-        rec = len->rec;
+        rec = mx_lower_late_rec(vm, rb, ip + offsetof(mx_code_rr_rec_t, late));
     } else if (hop == MX_HOP_META_CMP) {
         const mx_code_meta_cmp_t *cmp = (const void *)ip;
         mop = cmp->op;
@@ -1058,10 +1060,11 @@ bool mx_jit_rt_unpack(mx_t *vm, mx_val_t *base, uint8_t *ip) {
 }
 
 void mx_jit_rt_head_miss(mx_t *vm, mx_version_t *rb) {
-    rb->misses += 1;
-    if (rb->misses >= MX_JIT_MISS_RECOMPILE && !rb->has_head_miss) {
-        rb->misses = 0;
-        rb->has_head_miss = true;
+    mx_version_tier_t *tier = mx_version_tier(rb);
+    tier->misses += 1;
+    if (tier->misses >= MX_JIT_MISS_RECOMPILE && !tier->has_head_miss) {
+        tier->misses = 0;
+        tier->has_head_miss = true;
         mx_jit_recompile(vm, rb);
     }
 }
@@ -1146,10 +1149,11 @@ uint8_t *mx_jit_rt_found(mx_t *vm, mx_val_t *base, const mx_resume_t *rec, const
 }
 
 void mx_jit_rt_miss(mx_t *vm, mx_version_t *first) {
-    if (first->recompiles < MX_JIT_RECOMPILE_MAX) {
-        first->misses += 1;
-        if (first->misses >= MX_JIT_MISS_RECOMPILE << first->recompiles) {
-            first->misses = 0;
+    mx_version_tier_t *tier = mx_version_tier(first);
+    if (tier->recompiles < MX_JIT_RECOMPILE_MAX) {
+        tier->misses += 1;
+        if (tier->misses >= MX_JIT_MISS_RECOMPILE << tier->recompiles) {
+            tier->misses = 0;
             mx_jit_recompile(vm, first);
         }
     }
@@ -1170,8 +1174,7 @@ uint8_t *mx_jit_rt_get_sk(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *f
     mx_obj_t key = mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = op->key });
     mx_table_slot_t got = mx_table_get_string_slot(tbl, key);
     if (got.slot >= 0 && op->slot != (uint32_t)got.slot) {
-        op->alt = op->slot;
-        op->slot = (uint32_t)got.slot;
+        mx_code_slot_note(op, (uint32_t)got.slot);
     }
     return mx_jit_rt_field(vm, base, op->rec, tbl, key, &got, first);
 }
@@ -1181,7 +1184,7 @@ uint8_t *mx_jit_rt_get_ir(mx_t *vm, mx_val_t *base, uint8_t *ip, mx_version_t *f
     mx_run_found_t got = mx_run_get(vm, mx_obj_of_table(mx_ref_obj(base[op->t].ref)), mx_obj_of_int(base[op->k].i64));
     uint8_t *code = mx_jit_rt_found(vm, base, op->rec, &got, first);
     if (code != NULL && !op->rec->has_cell_out) {
-        op->hot = (mx_code_hot_t) { .code = code, .kind = got.value.kind };
+        op->hot = (mx_code_hot_t) { .code = code, .kind = got.value.kind, .alt_kind = MX_KIND_MIXED };
     }
     return code;
 }
@@ -1262,14 +1265,15 @@ uint8_t *mx_jit_rt_link(mx_t *vm, mx_code_edge_t *edge, uint32_t site, uint32_t 
         } else {
             mx_x64_patch(vm->jit.mem + site, to);
         }
+        mx_version_tier_t *tier = mx_version_tier(first);
         bool is_ahead = target->block->func == first->block->func && target->block->id > first->block->id;
-        bool is_side = (info & MX_JIT_EDGE_SIDE) != 0 && first->is_loop;
+        bool is_side = (info & MX_JIT_EDGE_SIDE) != 0 && tier->is_loop;
         bool is_closing = is_ahead && mx_jit_reaches(target->block, first->block, 10);
-        if ((is_side || is_closing) && first->recompiles < MX_JIT_RECOMPILE_MAX / 2) {
-            first->links += 1;
-            if (first->links >> first->recompiles != 0) {
-                first->links = 0;
-                first->is_wide = true;
+        if ((is_side || is_closing) && tier->recompiles < MX_JIT_RECOMPILE_MAX / 2) {
+            tier->links += 1;
+            if (tier->links >> tier->recompiles != 0) {
+                tier->links = 0;
+                tier->is_wide = true;
                 mx_jit_recompile(vm, first);
             }
         }

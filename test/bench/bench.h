@@ -39,6 +39,7 @@ struct mx_bench_files_t {
 struct mx_bench_opts_t {
     mx_proc_impls_t impls;
     mx_bench_files_t files;
+    const char *out;
     uint64_t seed;
     int64_t timeout_us;
     size_t reps;

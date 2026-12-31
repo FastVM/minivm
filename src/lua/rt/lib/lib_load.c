@@ -214,6 +214,44 @@ int32_t mx_std_base_load(mx_std_state_t *ls) {
     return mx_std_load_result(ls, status);
 }
 
+void mx_ffi_base_load(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (!mx_ffi_base_load_fast(vm, nargs, args)) {
+        mx_std_dispatch(vm, mx_std_base_load, "load", args, (int32_t)nargs);
+    }
+}
+
+bool mx_ffi_base_load_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
+    if (nargs == 0 || !mx_obj_is_string(args[0]) || (nargs >= 2 && !mx_obj_is_nil(args[1]) && !mx_obj_is_string(args[1])) || (nargs >= 3 && !mx_obj_is_nil(args[2]))) {
+        return false;
+    }
+    mx_str_t *text = mx_obj_get_string(args[0]);
+    if (text->len == 0 || text->buf[0] == MX_DUMP_SIGNATURE[0]) {
+        return false;
+    }
+    const char *name;
+    if (nargs >= 2 && mx_obj_is_string(args[1])) {
+        name = mx_obj_get_string(args[1])->buf;
+    } else {
+        name = text->buf;
+    }
+    mx_obj_t env;
+    if (nargs >= 4) {
+        env = args[3];
+    } else {
+        env = mx_lua_of(vm)->std;
+    }
+    mx_chunk_compiled_t got = mx_chunk_compile_owned(vm, text->buf, text->len, name, text);
+    if (got.error != NULL) {
+        args[0] = mx_obj_of_nil();
+        args[1] = mx_error_payload(mx_obj_of_error(got.error));
+        vm->rets.len = 2;
+    } else {
+        args[0] = mx_std_load_closure(vm, got.entry, env);
+        vm->rets.len = 1;
+    }
+    return true;
+}
+
 int32_t mx_std_base_loadfile(mx_std_state_t *ls) {
     const char *fname = mx_std_optstring(ls, 1, NULL).ptr;
     const char *mode = mx_std_optstring(ls, 2, "bt").ptr;
@@ -584,7 +622,7 @@ const mx_std_reg_t mx_std_package_regs[] = {
 };
 
 const mx_std_reg_t mx_std_load_regs[] = {
-    (mx_std_reg_t) { .name = "load", .fn = mx_std_base_load },
+    (mx_std_reg_t) { .name = "load", .fn = mx_std_base_load, .ffi = mx_ffi_base_load },
     (mx_std_reg_t) { .name = "loadfile", .fn = mx_std_base_loadfile },
     (mx_std_reg_t) { .name = "dofile", .fn = mx_std_base_dofile },
     (mx_std_reg_t) {},

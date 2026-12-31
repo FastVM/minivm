@@ -7,7 +7,9 @@ void mx_bench_files_add(mx_bench_files_t *files, const char *path) {
         files->ptr = mx_proc_grow(files->ptr, sizeof(mx_bench_file_t) * files->cap);
     }
     const char *base = strrchr(path, '/');
-    if (base == NULL) {
+    if (strncmp(path, MX_BENCH_DIR "/", strlen(MX_BENCH_DIR "/")) == 0) {
+        base = path + strlen(MX_BENCH_DIR "/");
+    } else if (base == NULL) {
         base = path;
     } else {
         base += 1;
@@ -200,6 +202,13 @@ char *mx_bench_parse_opts(mx_bench_opts_t *o, int argc, char **argv) {
             } else {
                 at += 3;
             }
+        } else if (strcmp(arg, "--out") == 0) {
+            if (at + 1 >= argc) {
+                return mx_proc_format("'%s' needs a file", arg);
+            } else {
+                o->out = value;
+                at += 2;
+            }
         } else if (strcmp(arg, "--seed") == 0) {
             mx_proc_count_t got = mx_proc_count_of(value);
             if (!got.is_count) {
@@ -234,9 +243,10 @@ char *mx_bench_parse_opts(mx_bench_opts_t *o, int argc, char **argv) {
 void mx_bench_usage(const char *prog) {
     fprintf(
         stderr,
-        "usage: %s [--seed N] [--reps N] [--timeout SECONDS] [--impl NAME COMMAND]... [FILE.lua]...\n"
+        "usage: %s [--seed N] [--reps N] [--timeout SECONDS] [--out FILE] [--impl NAME COMMAND]... [FILE.lua]...\n"
         "runs each file (default %s/*.lua) under each impl and reports cpu time, wall time and peak rss\n"
-        "the first impl is the reference for ratios and the geomean; COMMAND is split on spaces; run from the repo root\n",
+        "the first impl is the reference for ratios and the geomean; COMMAND is split on spaces; run from the repo root\n"
+        "--out appends the report to FILE instead of printing it\n",
         prog,
         MX_BENCH_DIR
     );
@@ -252,6 +262,9 @@ int main(int argc, char **argv) {
     } else if (mx_proc_count_broken(&cli.opts.impls, cli.opts.timeout_us) > 0) {
         return MX_BENCH_EXIT_USAGE;
     } else if (cli.opts.files.len == 0 && !mx_bench_files_scan(&cli.opts.files, MX_BENCH_DIR)) {
+        return MX_BENCH_EXIT_USAGE;
+    } else if (cli.opts.out != NULL && freopen(cli.opts.out, "a", stdout) == NULL) {
+        fprintf(stderr, "cannot open %s: %s\n", cli.opts.out, strerror(errno));
         return MX_BENCH_EXIT_USAGE;
     } else {
         return mx_bench_run(&cli.opts);

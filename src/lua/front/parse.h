@@ -18,6 +18,7 @@
 #define MX_PARSE_INDEX_MAX 255
 #define MX_PARSE_KEY_LEN 40
 #define MX_PARSE_KEY_CONSTS 256
+#define MX_GEN_SPLIT_NEAR 16
 
 typedef uint8_t mx_parse_exp_kind_t;
 enum {
@@ -124,7 +125,7 @@ struct mx_parse_holes_t {
 struct mx_parse_goto_t {
     const char *name;
     mx_ir_block_t *tramp;
-    mx_location_range_t range;
+    mx_ir_pos_t range;
     uint32_t line;
     uint32_t nvars;
 };
@@ -173,7 +174,6 @@ struct mx_parse_scope_t {
 struct mx_parse_fn_t {
     mx_parse_fn_t *prev;
     mx_ir_func_t *func;
-    mx_ir_block_t *head;
     mx_ir_block_t *cur;
     mx_ir_block_t *last_block;
     mx_parse_scope_t *scope;
@@ -206,7 +206,7 @@ struct mx_parse_fn_t {
 
 struct mx_parse_call_t {
     mx_ir_arg_t *args;
-    mx_location_range_t range;
+    mx_ir_pos_t range;
     uint32_t nargs;
 };
 
@@ -336,20 +336,18 @@ void mx_gen_line(mx_parse_t *d, uint32_t at);
 void mx_gen_line_load(mx_parse_t *d, const mx_parse_exp_t *e);
 mx_ir_arg_t mx_gen_upval_get(mx_parse_t *d, uint32_t index);
 mx_varname_t mx_gen_varname(mx_parse_t *d, const char *name, mx_varhint_t kind);
-mx_location_range_t mx_gen_range(mx_parse_t *d, uint32_t start, mx_varname_t a, mx_varname_t b);
 uint32_t mx_gen_here(mx_parse_t *d);
 mx_ir_arg_t mx_gen_reg_arg(uint32_t reg);
 mx_ir_arg_t mx_gen_lit(mx_obj_t value);
 mx_ir_arg_t mx_gen_none(void);
 mx_ir_arg_t mx_gen_int(int64_t v);
 mx_ir_arg_t *mx_gen_args(mx_parse_t *d, uint32_t n);
-void mx_gen_track(mx_parse_t *d, mx_ir_block_t *block);
 mx_ir_block_t *mx_gen_block(mx_parse_t *d);
 mx_ir_block_t *mx_gen_cur(mx_parse_t *d);
 uint32_t mx_gen_reg(mx_parse_t *d);
 uint32_t mx_gen_nactive_regs(mx_parse_t *d);
 void mx_gen_free_arg(mx_parse_t *d, mx_ir_arg_t arg);
-uint32_t mx_gen_instr(mx_parse_t *d, mx_ir_instr_opcode_t op, mx_ir_arg_t out, mx_ir_arg_t *args, mx_location_range_t range);
+uint32_t mx_gen_instr(mx_parse_t *d, mx_ir_instr_opcode_t op, mx_ir_arg_t out, mx_ir_arg_t *args, mx_ir_pos_t range);
 void mx_gen_move(mx_parse_t *d, uint32_t reg, mx_ir_arg_t value);
 void mx_gen_branch(mx_parse_t *d, const mx_ir_branch_t *branch);
 void mx_gen_jump(mx_parse_t *d, mx_ir_block_t *target);
@@ -363,15 +361,14 @@ void mx_gen_patch_here(mx_parse_t *d, uint32_t list);
 void mx_gen_strip_values(mx_parse_t *d, uint32_t list);
 uint32_t mx_gen_jump_hole(mx_parse_t *d, mx_ir_arg_t value);
 void mx_gen_bool_holes(mx_parse_t *d, mx_parse_exp_t *e, mx_ir_arg_t tvalue, mx_ir_arg_t fvalue);
-mx_parse_exp_t mx_gen_exp(mx_parse_exp_kind_t kind, uint32_t start);
-mx_parse_exp_t mx_gen_exp_arg(mx_ir_arg_t arg, uint32_t start);
+void mx_gen_exp_set(mx_parse_exp_t *e, mx_ir_arg_t arg, uint32_t start);
 void mx_gen_exp_init(mx_parse_exp_t *e, mx_parse_exp_kind_t kind, uint32_t start);
 bool mx_gen_has_jumps(const mx_parse_exp_t *e);
 bool mx_gen_is_multi(const mx_parse_exp_t *e);
 bool mx_gen_is_lit(const mx_parse_exp_t *e);
 bool mx_gen_is_numeral(const mx_parse_exp_t *e);
-mx_ir_arg_t mx_gen_table_get(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx_location_range_t range);
-void mx_gen_table_get_into(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx_location_range_t range, uint32_t reg);
+mx_ir_arg_t mx_gen_table_get(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx_ir_pos_t range);
+void mx_gen_table_get_into(mx_parse_t *d, mx_ir_arg_t table, mx_ir_arg_t key, mx_ir_pos_t range, uint32_t reg);
 void mx_gen_call_free(mx_parse_t *d, const mx_parse_call_t *call);
 void mx_gen_call_into(mx_parse_t *d, mx_parse_exp_t *e, uint32_t reg);
 void mx_gen_call(mx_parse_t *d, mx_parse_exp_t *e, uint32_t want);
@@ -430,7 +427,7 @@ void mx_parse_label_push(mx_parse_t *d, mx_parse_label_t label);
 mx_ir_block_t *mx_parse_here_block(mx_parse_t *d);
 mx_error_t *mx_parse_gotos_solve(mx_parse_t *d, mx_parse_scope_t *scope);
 void mx_parse_vars_pop(mx_parse_t *d, uint32_t to);
-mx_error_t *mx_parse_var_push(mx_parse_t *d, mx_parse_var_t var);
+mx_parse_var_t *mx_parse_var_push(mx_parse_t *d, const char *name, uint32_t reg);
 mx_error_t *mx_parse_var_new(mx_parse_t *d, const char *name, uint32_t reg, bool is_const, bool is_close, uint32_t start);
 mx_error_t *mx_parse_var_const(mx_parse_t *d, const char *name, mx_obj_t value);
 mx_error_t *mx_parse_var_global(mx_parse_t *d, const char *name, bool is_const);
@@ -438,7 +435,7 @@ void mx_parse_mark_capture(mx_parse_fn_t *fn, uint32_t index);
 mx_ir_var_t *mx_parse_captured(mx_parse_t *d, mx_parse_var_t *var);
 mx_parse_upval_t mx_parse_upval_new(mx_parse_t *d, mx_parse_fn_t *fn, const char *name, mx_ir_var_t *var, uint32_t index, bool is_local, bool is_const);
 mx_error_t *mx_parse_resolve(mx_parse_t *d, mx_parse_fn_t *fn, const char *name, bool is_base, int64_t *coll, mx_parse_found_t *out);
-mx_error_t *mx_parse_var_exp(mx_parse_t *d, const char *name, uint32_t start, mx_parse_found_t found, mx_parse_exp_t *e);
+mx_error_t *mx_parse_var_exp(mx_parse_t *d, const char *name, uint32_t start, const mx_parse_found_t *found, mx_parse_exp_t *e);
 mx_error_t *mx_parse_env_exp(mx_parse_t *d, const char *name, uint32_t start, mx_parse_exp_t *e);
 mx_error_t *mx_parse_name_exp(mx_parse_t *d, const char *name, uint32_t start, mx_parse_exp_t *e);
 mx_parse_var_t *mx_parse_target_var(mx_parse_t *d, const mx_parse_exp_t *e);
@@ -466,7 +463,7 @@ mx_error_t *mx_parse_binops(mx_parse_t *d, mx_parse_exp_t *e, mx_parse_prio_t li
 mx_error_t *mx_parse_subexpr(mx_parse_t *d, mx_parse_exp_t *e, mx_parse_prio_t limit);
 mx_error_t *mx_parse_expr(mx_parse_t *d, mx_parse_exp_t *e);
 mx_error_t *mx_parse_constructor(mx_parse_t *d, mx_parse_exp_t *e);
-void mx_parse_return(mx_parse_t *d, mx_ir_arg_t *args);
+void mx_parse_return(mx_parse_t *d, mx_ir_arg_t *args, uint32_t keep);
 mx_parse_stopped_t mx_parse_func_body(mx_parse_t *d, mx_parse_fn_t *fn, bool is_method, uint32_t start);
 mx_error_t *mx_parse_body(mx_parse_t *d, mx_parse_exp_t *e, bool is_method, uint32_t self_var, uint32_t line, uint32_t start);
 mx_error_t *mx_parse_block(mx_parse_t *d);

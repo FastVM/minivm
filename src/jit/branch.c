@@ -207,7 +207,7 @@ mx_jit_pick_t mx_jit_pick_of(uint8_t *body, uint8_t *join, uint64_t skew) {
         few = many;
         many = swap;
     }
-    if (!is_flow || block->branch_targets[0] != to->block || from->start_at != 0 || to->start_at != 0 || from->is_hooked || block->func->has_cells || few * skew < many) {
+    if (!is_flow || mx_ir_block_target(block, 0) != to->block || from->start_at != 0 || to->start_at != 0 || from->is_hooked || block->func->has_cells || few * skew < many) {
         return (mx_jit_pick_t) {};
     }
     mx_ir_cursor_t cur = (mx_ir_cursor_t) {};
@@ -461,7 +461,7 @@ uint32_t mx_jit_meta_cmp(mx_jit_cc_t *cc) {
             mx_x64_reg_t b = mx_jit_use_g(cc, (uint32_t)args[1].value);
             mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, a, b);
             uint8_t *equal = mx_jit_label(&cc->hot, MX_X64_CC_E);
-            mx_jit_away(cc, equal, rec->target, mx_jit_branch_code(cc, rec, true));
+            mx_jit_away(cc, equal, mx_resume_target(rec), mx_jit_branch_code(cc, rec, true));
         }
         return mx_jit_meta_inline(cc, code->op, way, args, rec);
     }
@@ -497,7 +497,7 @@ uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc) {
         mx_jit_no_meta_key(cc, ra, MX_JIT_NONE, vm->meta_eq.key.val.bits, helper);
         mx_jit_no_meta_key(cc, rb, ra, vm->meta_eq.key.val.bits, helper);
         if (yes != NULL) {
-            mx_jit_away(cc, equal, rec->target, yes);
+            mx_jit_away(cc, equal, mx_resume_target(rec), yes);
         } else {
             mx_x64_patch(equal, helper);
         }
@@ -507,7 +507,7 @@ uint32_t mx_jit_meta_eq(mx_jit_cc_t *cc) {
         } else if (mx_jit_can_stitch(cc, no)) {
             return mx_jit_continue(cc, no);
         } else {
-            const uint64_t *live = mx_jit_live(cc, rec->target2);
+            const uint64_t *live = mx_jit_live(cc, mx_resume_side(rec, false));
             mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
             mx_jit_edge_jmp(cc, mx_jit_cell(cc, no), 0);
             return 0;
@@ -532,7 +532,7 @@ uint32_t mx_jit_goto_code(mx_jit_cc_t *cc, const mx_resume_t *rec, uint8_t *code
     if (mx_jit_can_stitch(cc, code)) {
         return mx_jit_continue(cc, code);
     } else {
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
         mx_jit_flush_live(cc, &cc->hot, UINT32_MAX, live, live);
         mx_jit_edge_jmp(cc, mx_jit_cell(cc, code), 0);
         return 0;

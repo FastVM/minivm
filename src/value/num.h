@@ -8,7 +8,25 @@
 
 #define MX_NUM_INT_BITS 64
 
+typedef double mx_num_fn_t(double x);
+
 double mx_num_fmod(double a, double b);
+
+static inline double mx_num_fmod_pow2(double a, double b, double inverse) {
+    double q = a * inverse;
+    if (q > -0x1p52 && q < 0x1p52) {
+        double r = a - (double)(int64_t)q * b;
+        if (r > 0) {
+            return r;
+        } else if (r < 0) {
+            return r + b;
+        } else {
+            return copysign(0.0, a);
+        }
+    } else {
+        return mx_num_fmod(a, b);
+    }
+}
 
 static inline int64_t mx_num_add(int64_t a, int64_t b) {
     return (int64_t)((uint64_t)a + (uint64_t)b);

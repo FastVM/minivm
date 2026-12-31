@@ -184,6 +184,9 @@ mx_arena_chunk_t *mx_arena_chunk_new(mx_arena_t *arena, size_t bytes) {
         mx_arena_chunk_t *chunk = arena->pool->free[cls];
         arena->pool->free[cls] = chunk->next;
         arena->pool->bytes -= bytes;
+        if (arena->pool->bytes < arena->pool->idle) {
+            arena->pool->idle = arena->pool->bytes;
+        }
         return chunk;
     } else {
         mx_arena_chunk_t *chunk;
@@ -201,20 +204,48 @@ bool mx_arena_is_huge(const mx_arena_t *arena, size_t bytes) {
     return arena->pool != NULL && bytes >= MX_GC_SLAB_BYTES;
 }
 
+void mx_arena_chunk_free(mx_arena_chunk_t *chunk, bool is_huge) {
+    if (is_huge) {
+        mx_gc_unmap_huge((uint8_t *)chunk, chunk->size);
+    } else {
+        mx_mem_free(chunk);
+    }
+}
+
 void mx_arena_chunk_drop(mx_arena_t *arena, mx_arena_chunk_t *chunk) {
     size_t cls = mx_arena_pool_class(arena, chunk->size);
     if (arena->pool != NULL) {
         arena->pool->live -= chunk->size;
     }
-    if (cls < MX_ARENA_POOL_CLASSES && arena->pool->bytes + chunk->size <= MX_ARENA_POOL_BYTES) {
+    if (cls < MX_ARENA_POOL_CLASSES && arena->pool->bytes + chunk->size <= mx_arena_pool_max(arena->pool)) {
         chunk->next = arena->pool->free[cls];
         arena->pool->free[cls] = chunk;
         arena->pool->bytes += chunk->size;
-    } else if (mx_arena_is_huge(arena, chunk->size)) {
-        mx_gc_unmap_huge((uint8_t *)chunk, chunk->size);
     } else {
-        mx_mem_free(chunk);
+        mx_arena_chunk_free(chunk, mx_arena_is_huge(arena, chunk->size));
     }
+}
+
+size_t mx_arena_pool_max(const mx_arena_pool_t *pool) {
+    if (pool->live > MX_ARENA_POOL_BYTES) {
+        return pool->live;
+    } else {
+        return MX_ARENA_POOL_BYTES;
+    }
+}
+
+void mx_arena_pool_trim(mx_arena_pool_t *pool) {
+    for (size_t cls = MX_ARENA_POOL_CLASSES; cls > 0; cls--) {
+        size_t size = MX_UNIT_ARENA_FIRST << (cls - 1);
+        while (pool->free[cls - 1] != NULL && pool->idle >= size && pool->bytes > MX_ARENA_POOL_BYTES) {
+            mx_arena_chunk_t *chunk = pool->free[cls - 1];
+            pool->free[cls - 1] = chunk->next;
+            pool->bytes -= size;
+            pool->idle -= size;
+            mx_arena_chunk_free(chunk, size >= MX_GC_SLAB_BYTES);
+        }
+    }
+    pool->idle = pool->bytes;
 }
 
 void mx_arena_pool_free(mx_arena_pool_t *pool) {
@@ -222,7 +253,7 @@ void mx_arena_pool_free(mx_arena_pool_t *pool) {
         mx_arena_chunk_t *chunk = pool->free[cls];
         while (chunk != NULL) {
             mx_arena_chunk_t *next = chunk->next;
-            mx_mem_free(chunk);
+            mx_arena_chunk_free(chunk, chunk->size >= MX_GC_SLAB_BYTES);
             chunk = next;
         }
         pool->free[cls] = NULL;
@@ -231,7 +262,7 @@ void mx_arena_pool_free(mx_arena_pool_t *pool) {
 }
 
 void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align) {
-    size_t header = (sizeof(mx_arena_chunk_t) + MX_ARENA_ALIGN - 1) & ~(MX_ARENA_ALIGN - 1);
+    size_t header = MX_ARENA_HEADER;
     mx_arena_chunk_t *cur = arena->chunks;
     size_t aligned;
     if (cur != NULL) {
@@ -241,7 +272,7 @@ void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align) {
     }
     mx_arena_chunk_t *chunk;
     size_t at;
-    if (cur == NULL || aligned + size > cur->size) {
+    if (cur == NULL || aligned + size > cur->limit) {
         mx_arena_chunk_t *fresh;
         if (arena->spare != NULL && arena->spare->size >= size + header) {
             fresh = arena->spare;
@@ -262,6 +293,7 @@ void *mx_arena_take_slow(mx_arena_t *arena, size_t size, size_t align) {
         }
         fresh->next = arena->chunks;
         fresh->used = header;
+        fresh->limit = fresh->size & ~(MX_ARENA_ALIGN - 1);
         arena->chunks = fresh;
         chunk = fresh;
         at = header;
@@ -318,6 +350,16 @@ void mx_arena_free(mx_arena_t *arena) {
 }
 
 void mx_arena_reset(mx_arena_t *arena) {
+    mx_arena_chunk_t *only = arena->chunks;
+    if (only != NULL && only->next == NULL && arena->spare == NULL && only->size == MX_ARENA_CHUNK_BYTES) {
+        only->used = MX_ARENA_HEADER;
+        only->limit = only->size;
+    } else {
+        mx_arena_reset_slow(arena);
+    }
+}
+
+void mx_arena_reset_slow(mx_arena_t *arena) {
     mx_arena_release(arena, (mx_arena_mark_t) {});
     mx_arena_chunk_t *keep = NULL;
     mx_arena_chunk_t *chunk = arena->spare;
@@ -335,6 +377,23 @@ void mx_arena_reset(mx_arena_t *arena) {
     arena->held_bytes = 0;
     if (keep != NULL) {
         arena->held_bytes = keep->size;
+    }
+}
+
+void mx_arena_trim(mx_arena_t *arena) {
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    mx_arena_chunk_t *empty;
+    if (arena->chunks == NULL) {
+        empty = arena->spare;
+    } else if (arena->chunks->next == NULL && arena->chunks->used == MX_ARENA_HEADER) {
+        empty = arena->chunks;
+    } else {
+        empty = NULL;
+    }
+    if (empty != NULL) {
+        uintptr_t from = ((uintptr_t)empty + sizeof(mx_arena_chunk_t) + page - 1) & ~(page - 1);
+        uintptr_t to = ((uintptr_t)empty + empty->size) & ~(page - 1);
+        madvise((void *)from, to - from, MADV_DONTNEED);
     }
 }
 
@@ -372,16 +431,12 @@ void mx_vm_free(mx_t *vm) {
     mx_unit_free_all(vm);
     mx_arena_pool_free(&vm->unit_pool);
     mx_version_kinds_free(vm);
-    for (size_t i = 0; i < MX_VM_CHUNK_CACHE; i++) {
-        mx_mem_free(vm->chunk_cache[i].src);
-    }
     mx_mem_free(vm->interns.slots);
     mx_mem_free(vm->interns.young.ptr);
     mx_mem_free(vm->code_scratch.ptr);
+    mx_mem_free(vm->lower_scratch.state);
     mx_mem_free(vm->lower_scratch.types);
     mx_mem_free(vm->lower_scratch.fresh);
-    mx_mem_free(vm->lower_scratch.recs.ptr);
-    mx_mem_free(vm->lower_scratch.refs.ptr);
     mx_mem_free(vm->tbcs.ptr);
     mx_mem_free(vm->pending.args);
     mx_mem_free(vm->rets.vals);

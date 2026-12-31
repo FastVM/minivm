@@ -148,7 +148,7 @@ const uint8_t *mx_dump_read_bytes(mx_dump_reader_t *r, size_t len);
 void mx_dump_read_limit(mx_dump_reader_t *r, uint64_t n);
 mx_dump_text_t *mx_dump_read_text(mx_dump_reader_t *r);
 const char *mx_dump_read_name(mx_dump_reader_t *r);
-mx_location_range_t mx_dump_read_range(mx_dump_reader_t *r);
+mx_ir_pos_t mx_dump_read_range(mx_dump_reader_t *r);
 mx_obj_t mx_dump_read_lit(mx_dump_reader_t *r, uint8_t tag);
 mx_ir_arg_t mx_dump_read_arg(mx_dump_reader_t *r, uint32_t nregs);
 bool mx_dump_is_lit(mx_ir_arg_t arg, mx_kind_t kind);
@@ -164,7 +164,7 @@ bool mx_dump_is_kept(const mx_ir_func_t *func, uint64_t reg);
 bool mx_dump_uses_kept(const mx_ir_func_t *func, const mx_ir_arg_t *args, uint32_t from, uint32_t nargs);
 bool mx_dump_kept_instr_ok(const mx_ir_func_t *func, mx_ir_instr_opcode_t op, const mx_ir_arg_t *out, const mx_ir_arg_t *args, uint32_t nargs, bool is_entry);
 bool mx_dump_kept_branch_ok(const mx_ir_func_t *func, const mx_ir_branch_t *br, const mx_ir_arg_t *args, uint32_t nargs);
-void mx_dump_read_block(mx_dump_reader_t *r, mx_ir_block_t **blocks, uint32_t i);
+void mx_dump_read_block(mx_dump_reader_t *r, mx_ir_block_t *blocks, uint32_t i);
 mx_ir_block_t *mx_dump_read_func(mx_dump_reader_t *r);
 mx_dump_loaded_t mx_dump_load(mx_t *vm, const char *data, size_t len);
 

@@ -201,6 +201,34 @@ assert(("x=1;yy=22"):gsub("(%w+)=(%w+)", "%2=%1") == "1=x;22=yy")
 assert(("aaac aab"):find("a+b") == 6 and ("xaab"):find("(a+)%1") == 2 and ("abc  de"):find("%a+$") == 6)
 assert(select(2, pcall(string.gsub, "a)b", "(()%)", "<%1>")) == "unfinished capture" and ("a)b"):gsub("(()%)", "<%2>") == "a<2>b")
 
+do
+    local function same(a, b)
+        assert(a.n == b.n)
+        for i = 1, a.n do
+            assert(a[i] == b[i])
+        end
+    end
+    local text = "key = val, x1=22; (nested (parens)) abcdefghijklmnopqrstuvwxyz"
+    local patterns = {"%w+", "^%w+", "^=", "(%w+)%s*=%s*(%w+)", "()%d()", "%b()", "%f[%w]%w+", "x", "", "$", "(.)%1", "[%(", "(a", "%", "zz+", "a)"}
+    for n = 12, 18 do
+        patterns[#patterns + 1] = ("(.)"):rep(n)
+    end
+    for _, p in ipairs(patterns) do
+        for init = -5, #text + 3, 4 do
+            for _, f in ipairs({string.find, string.match}) do
+                same(table.pack(pcall(f, text, p, init)), table.pack(pcall(f, text, p, tostring(init))))
+            end
+        end
+        same(table.pack(pcall(string.find, text, p)), table.pack(pcall(string.find, text, p, "1")))
+        same(table.pack(pcall(string.match, text, p)), table.pack(pcall(string.match, text, p, "1")))
+    end
+    for i = -70, 70, 3 do
+        for j = -70, 70 do
+            same(table.pack(text:byte(i, j)), table.pack(text:byte(tostring(i), j)))
+        end
+    end
+end
+
 local packed = string.pack("<i4", 258)
 assert(#packed == 4 and packed:byte(1) == 2 and packed:byte(2) == 1)
 assert(string.unpack("<i4", packed) == 258)

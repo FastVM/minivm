@@ -16,6 +16,8 @@
 #define MX_RUN_MAX_CHAIN 2000
 #define MX_RUN_C_DEPTH 200
 #define MX_RUN_MSGH_ROOM 20
+#define MX_RUN_WILD 4
+#define MX_RUN_THREAD_MAX 4
 #define MX_RUN_KEY_HOOKED (UINT64_C(1) << 63)
 #define MX_RUN_KEY_RESUMED (UINT64_C(1) << 62)
 #define MX_RUN_SLOT_APPENDED (UINT32_MAX - 1)
@@ -79,6 +81,35 @@ static inline mx_obj_t mx_run_arg(const mx_code_arg_t *arg, const mx_val_t *base
     }
 }
 
+static inline __attribute__((always_inline)) const mx_table_entry_t *mx_run_class_entry(const mx_t *vm, const mx_obj_table_t *meta, const mx_str_t *key) {
+    size_t at = (size_t)meta->hint - 1;
+    if (meta->entries == NULL || at >= mx_table_hash_cap(meta)) {
+        return NULL;
+    }
+    const mx_table_entry_t *index = &meta->entries[at];
+    if (index->key.bits != vm->meta_get.key.val.bits || index->key_kind != MX_KIND_STRING || index->val_kind != vm->kinds.table) {
+        return NULL;
+    }
+    const mx_obj_table_t *class = mx_ref_obj(index->val.ref);
+    if (class->entries == NULL || !mx_table_is_looked(class, key)) {
+        return NULL;
+    } else {
+        return &class->entries[key->look & (mx_table_hash_cap(class) - 1)];
+    }
+}
+
+static inline bool mx_run_is_past(const mx_obj_table_t *tbl, int64_t at) {
+    if ((uint64_t)at < (uint64_t)tbl->array_len) {
+        return mx_table_kind_at(tbl, (size_t)at) == MX_KIND_NIL;
+    } else {
+        return at >= 0 && !tbl->has_index_hash;
+    }
+}
+
+static inline bool mx_run_is_text(const mx_str_t *a, const mx_str_t *b) {
+    return a->len == b->len && memcmp(a->buf, b->buf, a->len) == 0;
+}
+
 static inline uint64_t mx_run_key_flags(mx_t *vm, bool is_resumed) {
     return ((uint64_t)vm->is_hooked * MX_RUN_KEY_HOOKED) | ((uint64_t)is_resumed * MX_RUN_KEY_RESUMED);
 }
@@ -105,6 +136,10 @@ static inline uint8_t *mx_run_cache_find(const mx_resume_cache_t *cache, uint64_
         }
     }
     return NULL;
+}
+
+static inline bool mx_run_cache_is_wild(const mx_resume_cache_t *cache) {
+    return cache->more != NULL && cache->more[MX_RESUME_WAYS - 1].key >= MX_RUN_WILD;
 }
 
 static inline uint8_t *mx_run_cache_take(const mx_resume_cache_t *cache, uint64_t key) {
@@ -166,11 +201,11 @@ mx_code_class_t mx_run_class_of(mx_t *vm, const mx_obj_table_t *tbl);
 mx_run_found_t mx_run_get(mx_t *vm, mx_obj_t t, mx_obj_t key);
 mx_obj_t mx_run_call_handler(mx_t *vm, mx_obj_t fn);
 mx_code_way_t *mx_run_call_refill(mx_t *vm, mx_obj_t fn, mx_code_way_t *ways);
+bool mx_run_is_new_raw(mx_t *vm, const mx_obj_table_t *tbl);
 bool mx_run_set_is_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key);
 int32_t mx_run_set_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value);
 bool mx_run_set_fits(const mx_obj_table_t *tbl, mx_obj_t key, mx_kind_t kind);
 mx_obj_t mx_run_set_raw(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key, mx_obj_t value, uint32_t *slot);
-const mx_resume_t *mx_run_void_rec(mx_t *vm, mx_version_t *rb, mx_code_void_t *desc, uint8_t *next_ip);
 mx_run_eq_t mx_run_eq_raw(mx_t *vm, mx_obj_t a, mx_obj_t b);
 mx_run_meta_call_t mx_run_meta_closure(mx_t *vm, mx_op_t op, const mx_obj_t *args);
 mx_ffi_t *mx_run_std_arith(mx_op_t op);
@@ -186,6 +221,14 @@ void mx_run_meta_way_note(mx_t *vm, const mx_version_t *rb, mx_code_way_t *ways,
 void mx_run_spill(mx_val_t *base, uint32_t frame, const mx_obj_t *extra, uint32_t n);
 bool mx_run_site_is_prim(const mx_resume_t *rec) __attribute__((noinline));
 uint8_t *mx_run_call_code(mx_t *vm, const mx_version_t *rb, mx_code_call_lua_t *op, mx_ir_block_t *block, uint64_t key, uint32_t total) __attribute__((noinline));
+void mx_run_settle_room(mx_code_call_lua_t *op);
+mx_num_fn_t *mx_run_math_of(mx_ffi_fast_t *fast);
+bool mx_run_is_iter_site(const mx_t *vm, const mx_code_call_t *op, const mx_kind_t *kinds);
+void mx_run_settle_call(const mx_t *vm, mx_code_call_t *op, const mx_kind_t *kinds);
+const mx_table_entry_t *mx_run_find_str(mx_t *vm, mx_obj_table_t *tbl, mx_obj_t key) __attribute__((noinline));
+mx_version_t *mx_run_thread(mx_t *vm, mx_version_t *rb) __attribute__((noinline));
+void mx_run_resettle(const mx_t *vm, mx_code_call_t *op) __attribute__((noinline));
+void mx_run_settle(const mx_t *vm, uint8_t *ip, const mx_kind_t *kinds, uint8_t *code) __attribute__((noinline));
 bool mx_run_is_std_index(const mx_t *vm, mx_op_t op, mx_obj_t handler);
 bool mx_run_is_next_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);
 bool mx_run_is_inext_site(const mx_code_call_t *op, mx_ffi_fast_t *fast);

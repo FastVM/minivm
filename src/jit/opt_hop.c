@@ -320,7 +320,7 @@ bool mx_opt_is_live_past(mx_opt_t *o, mx_hop_t hop, uint8_t *ip, uint32_t reg) {
     } else if (hop == MX_HOP_RETURN) {
         return ret->is_spread || ret->n > MX_OPT_RETS;
     } else if (rec != NULL) {
-        return rec->kind != MX_RESUME_VALUES || (reg != rec->out && mx_ir_live_test(mx_jit_live(&o->cc, rec->target), reg));
+        return rec->kind != MX_RESUME_VALUES || (reg != rec->out && mx_ir_live_test(mx_jit_live(&o->cc, mx_resume_target(rec)), reg));
     } else if (hop < MX_HOP_GOTO || hop > MX_HOP_BR_EQ_RAW) {
         return true;
     }

@@ -10,7 +10,7 @@ mx_obj_table_t *mx_jit_rt_snug(mx_t *vm, uint8_t size, const uint64_t *keys, con
         while (tbl->entries[slot].key_kind != MX_KIND_NIL) {
             slot = (slot + 1) & mask;
         }
-        mx_table_add_key(tbl, &tbl->entries[slot], mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = keys[i] }), hash);
+        mx_table_add_key(vm, tbl, &tbl->entries[slot], mx_obj_of_raw(MX_KIND_STRING, (mx_val_t) { .bits = keys[i] }), hash);
         mx_table_entry_set_val(&tbl->entries[slot], mx_obj_of_raw(kinds[i], (mx_val_t) { .bits = vals[i] }));
     }
     return tbl;
@@ -163,7 +163,7 @@ bool mx_jit_defer_is_live(const mx_jit_cc_t *cc, uint32_t index, const uint64_t 
 }
 
 void mx_jit_defer_rebuild(const mx_jit_cc_t *cc, mx_x64_t *a, uint32_t index) {
-    mx_jit_undefer_t *desc = mx_arena_alloc(&mx_code_version(cc->first)->block->func->unit->code, sizeof(mx_jit_undefer_t));
+    mx_jit_undefer_t *desc = mx_arena_alloc(&mx_code_version(cc->first)->block->func->unit->arena, sizeof(mx_jit_undefer_t));
     *desc = (mx_jit_undefer_t) { .defer = cc->defers[index], .off = cc->off, .index = index };
     mx_x64_settle(a);
     mx_x64_push(a, MX_X64_RAX);

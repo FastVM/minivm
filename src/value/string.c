@@ -763,6 +763,22 @@ mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first)
     }
 }
 
+mx_str_t *mx_str_concat_around(mx_t *vm, const mx_str_t *l, int64_t v, const mx_str_t *r) {
+    uint32_t n = mx_str_int_len(v);
+    uint64_t total = (uint64_t)l->len + n + r->len;
+    if (l->is_rope || r->is_rope || total > MX_STR_FLAT_CONCAT_MAX) {
+        return NULL;
+    } else {
+        mx_str_t *ret = mx_str_new_gc_sized(vm, (uint32_t)total);
+        mx_str_copy(ret->buf, l->buf, l->len);
+        mx_str_int_write(ret->buf + l->len, v, n);
+        mx_str_copy(ret->buf + l->len + n, r->buf, r->len);
+        ret->len = (uint32_t)total;
+        ret->buf[total] = '\0';
+        return ret;
+    }
+}
+
 mx_str_t *mx_str_new_rope_gc(mx_t *vm, mx_str_t *l, mx_str_t *r) {
     uint64_t total = (uint64_t)l->len + (uint64_t)r->len;
     if (!l->is_rope && !r->is_rope && total <= MX_STR_FLAT_CONCAT_MAX) {

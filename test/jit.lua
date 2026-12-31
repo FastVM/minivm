@@ -6256,6 +6256,17 @@ for i = 1, 400 do
     assert(f == 0.25 and c == (i % 2 == 0 and 733 or 409))
 end
 assert(least.n == 0.25 + 400 * 36)
+local held = 1.0
+for k = 1, 3 do
+    local function whole()
+        if (math.floor(held) >> 70) >= math.mininteger then
+            error(tostring(math.min(2, k)), 0)
+        end
+    end
+    local _, got = pcall(whole)
+    assert((k == 1 and got == "1") or (k > 1 and got:find("number has no integer representation", 1, true)))
+    held = 0 / 0
+end
 end)()
 
 print("ok")

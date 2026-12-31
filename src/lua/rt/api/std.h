@@ -341,6 +341,8 @@ void mx_ffi_base_inext(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_base_inext_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_ipairs(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_base_ipairs_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
+void mx_ffi_base_load(mx_t *vm, size_t nargs, mx_obj_t *args);
+bool mx_ffi_base_load_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_next(mx_t *vm, size_t nargs, mx_obj_t *args);
 bool mx_ffi_base_next_fast(mx_t *vm, size_t nargs, mx_obj_t *args);
 void mx_ffi_base_pairs(mx_t *vm, size_t nargs, mx_obj_t *args);
@@ -677,6 +679,7 @@ extern const char *const mx_std_vm_phases[MX_OPT_PHASE_COUNT];
 
 int32_t mx_std_vm_setop(mx_std_state_t *ls);
 int32_t mx_std_vm_typename(mx_std_state_t *ls);
+size_t mx_std_vm_arena_used(const mx_arena_t *arena);
 int32_t mx_std_vm_stats(mx_std_state_t *ls);
 int32_t mx_std_vm_gc(mx_std_state_t *ls);
 int32_t mx_std_vm_version(mx_std_state_t *ls);
@@ -694,6 +697,8 @@ bool mx_std_gsub_add_value(mx_std_state_t *ls, mx_std_buf_t *buf, const char *s,
 bool mx_std_gsub_is_reentrant(mx_lua_type_t tr);
 void mx_std_str_addquoted(mx_std_buf_t *buf, const char *s, size_t len);
 void mx_std_str_addliteral(mx_std_state_t *ls, mx_std_buf_t *buf, int32_t arg);
+void mx_std_pat_put_captures(mx_t *vm, mx_obj_t *out, const char *s, const mx_pattern_match_t *m);
+int64_t mx_std_pat_init(size_t nargs, const mx_obj_t *args, size_t len);
 int32_t mx_std_str_find_aux(mx_std_state_t *ls, bool find);
 int32_t mx_std_string_byte(mx_std_state_t *ls);
 int32_t mx_std_string_char(mx_std_state_t *ls);

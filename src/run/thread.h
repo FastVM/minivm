@@ -173,4 +173,12 @@ static inline bool mx_thread_reserve(mx_t *vm, mx_thread_t *th, uint32_t need) {
 static inline mx_obj_t mx_upval_get(const mx_obj_upval_t *uv) {
     return mx_obj_of_raw((mx_kind_t)uv->kind_ptr->bits, *uv->val_ptr);
 }
+
+static inline bool mx_upval_is_truthy(const mx_obj_upval_t *uv) {
+    mx_kind_t kind = (mx_kind_t)uv->kind_ptr->bits;
+    return kind > MX_KIND_BOOLEAN || (kind == MX_KIND_BOOLEAN && uv->val_ptr->bits != 0);
+}
+
+_Static_assert(MX_KIND_NIL == 0 && MX_KIND_BOOLEAN == 1, "only the first two kinds can be false");
+
 #endif

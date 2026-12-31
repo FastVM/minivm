@@ -216,6 +216,7 @@ mx_str_t *mx_str_new_rope_gc(mx_t *vm, mx_str_t *l, mx_str_t *r);
 mx_str_t *mx_str_int_new(mx_t *vm, int64_t v);
 mx_str_t *mx_str_of_int(mx_t *vm, int64_t v);
 mx_str_t *mx_str_concat_int(mx_t *vm, mx_str_t *s, int64_t v, bool is_int_first);
+mx_str_t *mx_str_concat_around(mx_t *vm, const mx_str_t *l, int64_t v, const mx_str_t *r);
 bool mx_str_can_join_slow(uint32_t a, uint32_t b);
 
 static inline mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t len) {
@@ -227,6 +228,10 @@ static inline mx_str_t *mx_str_cache_get(mx_t *vm, const char *bytes, uint32_t l
     } else {
         return mx_str_cache_add(vm, mix, bytes, len);
     }
+}
+
+static inline void mx_str_cache_adopt(mx_t *vm, mx_str_t *own) {
+    vm->str_cache[own->hash & (MX_VM_STR_CACHE - 1)] = mx_str_cache_tag((uint64_t)own->hash << 32) | (uint64_t)(uintptr_t)own;
 }
 
 static inline bool mx_str_can_join(uint32_t a, uint32_t b) {

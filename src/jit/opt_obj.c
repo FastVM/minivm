@@ -113,7 +113,7 @@ void mx_opt_meta_learn(mx_opt_t *o, const mx_opt_obj_t *obj, uint64_t bits) {
 }
 
 mx_opt_field_t *mx_opt_field_find(const mx_version_t *rb, const mx_ir_block_t *block, uint64_t path) {
-    mx_opt_fields_t *fields = rb->opt_fields;
+    mx_opt_fields_t *fields = rb->tier->opt_fields;
     for (uint32_t i = 0; fields != NULL && i < fields->len; i++) {
         if (fields->ptr[i].block == block && fields->ptr[i].path == path) {
             return &fields->ptr[i];
@@ -123,11 +123,12 @@ mx_opt_field_t *mx_opt_field_find(const mx_version_t *rb, const mx_ir_block_t *b
 }
 
 mx_opt_field_t *mx_opt_field_add(mx_version_t *rb, const mx_ir_block_t *block, uint64_t path) {
-    if (rb->opt_fields == NULL) {
-        rb->opt_fields = mx_arena_alloc(&rb->block->func->unit->code, sizeof(mx_opt_fields_t));
-        rb->opt_fields->len = 0;
+    mx_version_tier_t *tier = mx_version_tier(rb);
+    if (tier->opt_fields == NULL) {
+        tier->opt_fields = mx_arena_alloc(&rb->block->func->unit->arena, sizeof(mx_opt_fields_t));
+        tier->opt_fields->len = 0;
     }
-    mx_opt_fields_t *fields = rb->opt_fields;
+    mx_opt_fields_t *fields = tier->opt_fields;
     if (fields->len == MX_OPT_FIELDS) {
         return NULL;
     } else {
@@ -584,7 +585,7 @@ void mx_opt_image_fill(const mx_t *vm, mx_opt_image_t *image, const mx_opt_make_
 void mx_opt_emit_makes(mx_opt_t *o, const mx_opt_snap_t *snap) {
     mx_x64_t *cold = &o->cc.cold;
     for (uint32_t m = 0; m < snap->nmakes; m++) {
-        mx_opt_image_t *image = mx_arena_alloc(&o->rb->block->func->unit->code, sizeof(mx_opt_image_t));
+        mx_opt_image_t *image = mx_arena_alloc(&o->rb->block->func->unit->arena, sizeof(mx_opt_image_t));
         mx_opt_image_fill(o->vm, image, &o->makes[snap->make + m]);
         mx_x64_mov_rr(cold, MX_X64_RDI, MX_X64_R12);
         mx_x64_mov_rr(cold, MX_X64_RSI, MX_X64_RBX);

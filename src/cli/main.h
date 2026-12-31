@@ -4,10 +4,17 @@
 #if !defined(MX_HEADER_CLI_MAIN)
 #define MX_HEADER_CLI_MAIN
 
+#include "../vm/gc.h"
 #include "../vm/vm.h"
 
 #define MX_MAIN_BANNER "MiniVM " MX_VERSION " for Lua 5.5.1"
 #define MX_MAIN_CHUNK_COMMAND "=(command line)"
+
+#if defined(NDEBUG)
+#define MX_MAIN_IS_CHECKED (MX_GC_STAT != 0 || MX_GC_VERIFY != 0)
+#else
+#define MX_MAIN_IS_CHECKED true
+#endif
 
 typedef uint8_t mx_main_exit_t;
 enum {

@@ -21,7 +21,7 @@ uint32_t mx_jit_finish_get(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out
         }
         return mx_jit_continue(cc, code);
     } else {
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
         mx_jit_frames_flush(cc);
         mx_x64_load(&cc->hot, MX_X64_RAX, src, disp);
         mx_jit_flush_live(cc, &cc->hot, out, live, live);
@@ -43,7 +43,7 @@ uint32_t mx_jit_finish_get_x(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t o
         mx_x64_mov_rr(&cc->hot, d, MX_X64_RAX);
         return mx_jit_continue(cc, code);
     } else {
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
         mx_x64_load_x(&cc->hot, MX_X64_RAX, base, index, disp);
         mx_jit_flush_live(cc, &cc->hot, out, live, live);
         mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(out), MX_X64_RAX);
@@ -64,7 +64,7 @@ uint32_t mx_jit_finish_rax(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out
         }
         return mx_jit_continue(cc, code);
     } else {
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
         mx_jit_flush_live(cc, &cc->hot, out, live, live);
         mx_x64_store(&cc->hot, MX_X64_RBX, mx_jit_disp(out), MX_X64_RAX);
         mx_jit_edge_jmp(cc, edge, 0);
@@ -139,7 +139,7 @@ void mx_jit_cold_nil(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uint
         p->val_out = out;
         p->val_kind = MX_KIND_NIL;
     } else {
-        const uint64_t *live = mx_jit_live(cc, rec->target);
+        const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
         mx_jit_flush_live(cc, &cc->cold, out, live, live);
         mx_x64_store_i32(&cc->cold, MX_X64_RBX, mx_jit_disp(out), 0);
         uint8_t *site = mx_jit_label_jmp(&cc->cold);
@@ -691,12 +691,12 @@ bool mx_jit_slot_reused(const mx_ir_block_t *block, uint32_t t, uint32_t k, uint
     bool is_reused = false;
     if (block->branch_op == MX_IR_BRANCH_OPCODE_TABLE_GET) {
         mx_ir_term_t br = mx_ir_block_branch(block);
-        mx_ir_arg_read_t a0 = mx_ir_arg_read(br.args_enc);
-        mx_ir_arg_read_t a1 = mx_ir_arg_read(a0.next);
-        is_reused = mx_jit_arg_is(a0.arg, t) && mx_jit_arg_is(a1.arg, k);
+        mx_ir_arg_t args[2];
+        mx_ir_arg_read(&args[1], mx_ir_arg_read(&args[0], br.args_enc, br.words), br.words);
+        is_reused = mx_jit_arg_is(args[0], t) && mx_jit_arg_is(args[1], k);
     }
     for (uint32_t i = 0; i < 2 && depth != 0 && !is_reused; i++) {
-        is_reused = block->branch_targets[i] != NULL && mx_jit_slot_reused(block->branch_targets[i], t, k, depth - 1);
+        is_reused = block->links[i] != 0 && mx_jit_slot_reused(mx_ir_block_target(block, i), t, k, depth - 1);
     }
     return is_reused;
 }
@@ -724,7 +724,7 @@ uint8_t *mx_jit_elem_ways(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out,
         return stub;
     }
     uint32_t *count = mx_arena_alloc(&cc->vm->arenas.code, sizeof(uint32_t));
-    *count = MX_JIT_RETUNE_AFTER << mx_code_version(cc->first)->recompiles;
+    *count = MX_JIT_RETUNE_AFTER << mx_code_version(cc->first)->tier->recompiles;
     uint8_t *retune = cc->cold.p;
     mx_jit_spill(cc, &cc->cold);
     mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
@@ -951,7 +951,7 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
                     mx_x64_cmp16_mi(&cc->cold, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val_kind), kind);
                     uint8_t *other = mx_jit_label(&cc->cold, MX_X64_CC_NE);
                     mx_x64_load(&cc->cold, MX_X64_RAX, MX_X64_RCX, (int32_t)offsetof(mx_table_entry_t, val));
-                    const uint64_t *live = mx_jit_live(cc, rec->target);
+                    const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
                     mx_jit_flush_live(cc, &cc->cold, out, live, live);
                     mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_disp(out), MX_X64_RAX);
                     uint8_t *leave = mx_jit_label_jmp(&cc->cold);
@@ -984,7 +984,7 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
                         mx_x64_alu_rr(&cc->hot, MX_X64_ALU_CMP, MX_X64_RAX, MX_X64_RCX);
                         mx_x64_jcc(&cc->hot, MX_X64_CC_AE, past);
                     }
-                    bool is_kept = out != treg && out != ir->k && mx_jit_slot_reused(rec->target, treg, ir->k, 0);
+                    bool is_kept = out != treg && out != ir->k && mx_jit_slot_reused(mx_resume_target(rec), treg, ir->k, 0);
                     if (cc->g[t].kind == kind && !is_kept) {
                         mx_x64_reg_t base = mx_jit_use_base(cc, t);
                         if (base == MX_JIT_NONE) {
@@ -999,7 +999,7 @@ uint32_t mx_jit_get_int(mx_jit_cc_t *cc, mx_hop_t hop) {
                     mx_x64_jcc(&cc->hot, MX_X64_CC_BE, past);
                     disp = mx_jit_elem_mixed(cc, rec, out, t, at, kind, hot, stub);
                 }
-                if (hop == MX_HOP_TABLE_GET_IR && out != treg && out != ir->k && mx_jit_slot_reused(rec->target, treg, ir->k, 0)) {
+                if (hop == MX_HOP_TABLE_GET_IR && out != treg && out != ir->k && mx_jit_slot_reused(mx_resume_target(rec), treg, ir->k, 0)) {
                     mx_jit_make_array(cc, cc->off + treg, cc->off + ir->k, kind, MX_X64_RAX, disp);
                 }
                 return mx_jit_finish_get(cc, rec, out, edge, kind, MX_X64_RAX, disp);
@@ -1134,7 +1134,7 @@ uint32_t mx_jit_get_var(mx_jit_cc_t *cc) {
         uint64_t entry = MX_JIT_ENTRY_KEY | (cc->off + (uint32_t)op->k.value);
         bool is_apart = out != (uint32_t)op->t.value && out != (uint32_t)op->k.value;
         bool is_walked = mx_jit_array_of(cc, tabs, UINT64_MAX) != MX_JIT_NONE;
-        bool is_kept = is_apart && !is_walked && way.code != NULL && mx_jit_slot_reused(rec->target, (uint32_t)op->t.value, (uint32_t)op->k.value, MX_JIT_REUSE_DEPTH);
+        bool is_kept = is_apart && !is_walked && way.code != NULL && mx_jit_slot_reused(mx_resume_target(rec), (uint32_t)op->t.value, (uint32_t)op->k.value, MX_JIT_REUSE_DEPTH);
         int32_t val_at = (int32_t)offsetof(mx_table_entry_t, val);
         mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)op->t.value);
         mx_x64_reg_t k = mx_jit_use_g(cc, (uint32_t)op->k.value);

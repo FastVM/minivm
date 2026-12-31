@@ -795,7 +795,7 @@ bool mx_ffi_base_next_fast(mx_t *vm, size_t nargs, mx_obj_t *args) {
         for (size_t i = tbl->hint; i < cap; i++) {
             const mx_table_entry_t *e = &tbl->entries[i];
             if (e->key_kind != MX_KIND_NIL && e->val_kind != MX_KIND_NIL) {
-                tbl->hint = (uint32_t)i + 1;
+                mx_table_set_hint(tbl, (uint32_t)i + 1);
                 args[0] = mx_table_entry_key(e);
                 args[1] = mx_table_entry_val(e);
                 vm->rets.len = 2;

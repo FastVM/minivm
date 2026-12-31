@@ -20,7 +20,7 @@
 #endif
 
 #if !defined(MX_GC_NURSERY)
-#define MX_GC_NURSERY (2048 * 1024)
+#define MX_GC_NURSERY (8192 * 1024)
 #endif
 
 #if !defined(MX_GC_NURSERY_MIN)
@@ -64,10 +64,11 @@
 #define MX_GC_SCAN_AHEAD 8
 #define MX_GC_POOL_CLASSES 47
 #define MX_GC_POOL_MIN_SHIFT 5
-#define MX_GC_POOL_SLAB_CLASSES 7
+#define MX_GC_POOL_SLAB_CLASSES 13
 #define MX_GC_POOL_SLAB_BYTES ((size_t)64 * 1024)
 #define MX_GC_POOL_SLAB_HEADER 16
 #define MX_GC_OWNED_CACHE_SLOTS 1024
+#define MX_GC_SEEN_KEYS 32
 #define MX_GC_MARK_WRAP 250
 #define MX_GC_MARK_OLD 254
 #define MX_GC_MARK_STALE 255
@@ -282,6 +283,7 @@ struct mx_gc_t {
     mx_gc_slabs_t slabs;
     mx_gc_index_t block_index;
     uintptr_t owned_cache[MX_GC_OWNED_CACHE_SLOTS];
+    uintptr_t seen_keys[MX_GC_SEEN_KEYS];
     mx_gc_larges_t larges;
     mx_gc_roots_t roots;
     mx_gc_bump_t small;
@@ -541,6 +543,19 @@ static inline __attribute__((always_inline)) mx_obj_t mx_gc_visit_slot(mx_gc_t *
 }
 
 bool mx_gc_mark_flat(mx_gc_t *gc, mx_obj_t slot);
+
+static inline bool mx_gc_mark_key(mx_gc_t *gc, mx_obj_t key) {
+    uintptr_t *seen = &gc->seen_keys[(key.val.bits / 8) % MX_GC_SEEN_KEYS];
+    if (*seen == key.val.bits && !gc->is_scanning_dirty) {
+        return true;
+    } else if (mx_gc_mark_flat(gc, key)) {
+        *seen = key.val.bits;
+        return true;
+    } else {
+        return false;
+    }
+}
+
 mx_gc_weak_t mx_gc_table_weak_mode(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_weak_note(mx_gc_t *gc, mx_obj_table_t *table);
 void mx_gc_scan_table(mx_gc_t *gc, mx_obj_table_t *table, bool is_old_scan);

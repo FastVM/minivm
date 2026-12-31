@@ -135,7 +135,7 @@ bool mx_jit_can_leave(const mx_jit_cc_t *cc, const mx_resume_t *rec) {
 }
 
 void mx_jit_leave_way(mx_jit_cc_t *cc, const mx_resume_t *rec, uint32_t out, uint8_t *code) {
-    const uint64_t *live = mx_jit_live(cc, rec->target);
+    const uint64_t *live = mx_jit_live(cc, mx_resume_target(rec));
     mx_jit_flush_live(cc, &cc->cold, out, live, live);
     mx_x64_store(&cc->cold, MX_X64_RBX, mx_jit_disp(out), MX_X64_RAX);
     uint8_t *site = mx_jit_label_jmp(&cc->cold);
@@ -530,7 +530,7 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
     uint64_t key = op->cache.key;
     uint8_t *code = op->cache.code;
     bool is_spread = op->is_spread;
-    if ((is_spread && (key >> 48) == 0) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || (is_spread && mx_code_version(code)->is_vararg && (key >> 48) != MX_JIT_KEY_REST) || mx_code_version(code)->nparams > 32) {
+    if ((is_spread && (key >> 48) == 0) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || (is_spread && mx_code_version(code)->is_vararg && (key >> 48) != MX_JIT_KEY_REST) || mx_code_version(code)->nparams > 32 || mx_jit_call_ways(cc, &op->cache, is_spread).n == 0) {
         mx_jit_call_frame(cc, MX_JIT_SLOT_CALL_LUA);
         return 0;
     } else {
@@ -545,11 +545,11 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
             uint8_t *stub = cc->cold.p;
             mx_jit_frames_cold(cc, &cc->cold);
             mx_jit_spill(cc, &cc->cold);
-            mx_jit_call_miss(cc, 1);
+            mx_jit_call_miss(cc, cache, 1);
             mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
             return mx_jit_call_inline(cc, fn, key, code, stub);
         } else {
-            mx_jit_ways_t ways = mx_jit_call_ways(cache, is_spread);
+            mx_jit_ways_t ways = mx_jit_call_ways(cc, cache, is_spread);
             bool is_poly = !is_spread && ways.n >= 2 && cc->nlabels + (cc->npend - cc->pend_at) + ways.n < MX_JIT_STITCH_MAX && cc->npend + ways.n < MX_JIT_STITCH_MAX && cc->inlined + ways.n <= MX_JIT_INLINE_MAX;
             for (uint32_t i = 0; i < ways.n && is_poly; i++) {
                 is_poly = mx_jit_can_inline(cc, rec, ways.codes[i]);
@@ -557,7 +557,7 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
             if (is_poly) {
                 uint8_t *helper = cc->cold.p;
                 mx_jit_spill(cc, &cc->cold);
-                mx_jit_call_miss(cc, ways.n);
+                mx_jit_call_miss(cc, cache, ways.n);
                 mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
                 uint8_t *chain = cc->cold.p;
                 for (uint32_t i = 1; i < ways.n; i++) {
@@ -575,7 +575,7 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
             } else {
                 mx_jit_flush(cc);
                 uint8_t *helper = cc->cold.p;
-                mx_jit_call_miss(cc, ways.n);
+                mx_jit_call_miss(cc, cache, ways.n);
                 mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_CALL_LUA);
                 for (uint32_t i = 0; i < ways.n; i++) {
                     if (i + 1 < ways.n) {
@@ -593,15 +593,17 @@ uint32_t mx_jit_call_lua(mx_jit_cc_t *cc) {
     }
 }
 
-void mx_jit_call_miss(mx_jit_cc_t *cc, uint32_t nways) {
-    if (nways < MX_RESUME_WAYS) {
+void mx_jit_call_miss(mx_jit_cc_t *cc, const mx_resume_cache_t *cache, uint32_t nways) {
+    if (nways < MX_RESUME_WAYS && !mx_run_cache_is_wild(cache)) {
         mx_x64_mov_rr(&cc->cold, MX_X64_RDI, MX_X64_R12);
         mx_x64_mov_ri(&cc->cold, MX_X64_RSI, (uint64_t)(uintptr_t)mx_code_version(cc->first));
         mx_x64_call_rip(&cc->cold, &cc->vm->jit.slots[MX_JIT_SLOT_MISS]);
     }
 }
 
-mx_jit_ways_t mx_jit_call_ways(const mx_resume_cache_t *cache, bool is_spread) {
+mx_jit_ways_t mx_jit_call_ways(const mx_jit_cc_t *cc, const mx_resume_cache_t *cache, bool is_spread) {
+    const mx_unit_t *unit = mx_code_version(cc->first)->block->func->unit;
+    bool is_wild = mx_run_cache_is_wild(cache);
     mx_jit_ways_t ways = {};
     uint64_t key = cache->key;
     uint8_t *code = cache->code;
@@ -612,7 +614,8 @@ mx_jit_ways_t mx_jit_call_ways(const mx_resume_cache_t *cache, bool is_spread) {
         } else {
             crb = NULL;
         }
-        if (crb != NULL && key != 0 && (key & 1) == 0 && ((key >> 48) != 0) == is_spread && (!is_spread || !crb->is_vararg || (key >> 48) == MX_JIT_KEY_REST) && crb->nparams <= 32) {
+        bool is_kept = crb != NULL && (!is_wild || crb->block->func->unit == unit);
+        if (is_kept && key != 0 && (key & 1) == 0 && ((key >> 48) != 0) == is_spread && (!is_spread || !crb->is_vararg || (key >> 48) == MX_JIT_KEY_REST) && crb->nparams <= 32) {
             ways.keys[ways.n] = key;
             ways.codes[ways.n] = code;
             ways.n += 1;
@@ -641,7 +644,7 @@ bool mx_jit_can_back(const mx_jit_cc_t *cc, const mx_version_t *caller, const mx
 }
 
 mx_resume_t *mx_jit_own_rec(const mx_version_t *caller, const mx_resume_t *rec) {
-    mx_resume_t *own = mx_arena_alloc(&caller->block->func->unit->code, sizeof(mx_resume_t));
+    mx_resume_t *own = mx_arena_alloc(&caller->block->func->unit->arena, sizeof(mx_resume_t));
     *own = *rec;
     own->cache.more = NULL;
     return own;
@@ -863,13 +866,13 @@ uint32_t mx_jit_tailcall_lua(mx_jit_cc_t *cc) {
     uint64_t key = op->cache.key;
     uint8_t *code = op->cache.code;
     bool is_spread = op->is_spread;
-    if ((is_spread && ((key >> 48) == 0 || (key >> 48) == MX_JIT_KEY_REST)) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || mx_code_version(code)->is_vararg || mx_code_version(code)->nparams > 32) {
+    if ((is_spread && ((key >> 48) == 0 || (key >> 48) == MX_JIT_KEY_REST)) || n > 32 || key == 0 || (key & 1) != 0 || code == NULL || mx_code_version(code)->is_vararg || mx_code_version(code)->nparams > 32 || mx_jit_call_ways(cc, &op->cache, is_spread).n == 0) {
         mx_jit_call_frame(cc, MX_JIT_SLOT_TAILCALL_LUA);
         mx_jit_tail_resume(cc);
         return 0;
     } else {
         mx_x64_reg_t fn = mx_jit_use_g(cc, op->fn);
-        mx_jit_ways_t ways = mx_jit_call_ways(&op->cache, is_spread);
+        mx_jit_ways_t ways = mx_jit_call_ways(cc, &op->cache, is_spread);
         bool is_single = ways.n == 1 && op->cache.more == NULL;
         bool is_inline = mx_jit_is_tail_inline(cc);
         bool is_stitch = is_single && !is_inline && mx_jit_can_tail_stitch(cc, ways.codes[0]);
@@ -881,7 +884,7 @@ uint32_t mx_jit_tailcall_lua(mx_jit_cc_t *cc) {
         }
         uint8_t *helper = cc->cold.p;
         mx_jit_spill(cc, &cc->cold);
-        mx_jit_call_miss(cc, ways.n);
+        mx_jit_call_miss(cc, &op->cache, ways.n);
         mx_jit_frame_seq(cc, &cc->cold, MX_JIT_SLOT_TAILCALL_LUA);
         if (is_inline) {
             return mx_jit_tail_inline(cc, fn, ways.keys[0], ways.codes[0], helper);
@@ -911,7 +914,7 @@ bool mx_jit_is_tail_inline(const mx_jit_cc_t *cc) {
     if (code == NULL || op->cache.more != NULL || op->n > 32 || key == 0 || (key & 1) != 0 || mx_code_version(code)->nparams > 32) {
         return false;
     } else {
-        mx_jit_ways_t ways = mx_jit_call_ways(&op->cache, op->is_spread);
+        mx_jit_ways_t ways = mx_jit_call_ways(cc, &op->cache, op->is_spread);
         return ways.n == 1 && mx_jit_can_tail_inline(cc, ways.codes[0]);
     }
 }

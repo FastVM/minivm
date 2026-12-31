@@ -37,7 +37,7 @@ bool mx_opt_note_store(mx_opt_t *o, mx_opt_block_t *block, mx_hop_t hop, uint8_t
             if (is_append && o->is_append) {
                 block->stores |= UINT32_C(1) << mx_opt_class_add(o, MX_OPT_OP_ABASE, 0);
             } else if (is_append) {
-                o->rb->has_opt_append = true;
+                mx_version_tier(o->rb)->has_opt_append = true;
             }
             return true;
         }
@@ -54,6 +54,9 @@ const mx_ir_func_t *mx_opt_frame_func(const mx_opt_t *o, uint32_t f) {
 
 mx_opt_targets_t mx_opt_targets_of(const mx_resume_cache_t *cache) {
     mx_opt_targets_t targets = (mx_opt_targets_t) {};
+    if (mx_run_cache_is_wild(cache)) {
+        return targets;
+    }
     for (uint32_t i = 0; i < MX_RESUME_WAYS; i++) {
         uint64_t key = cache->key;
         uint8_t *code = cache->code;
@@ -132,7 +135,7 @@ void mx_opt_frame_live(mx_opt_t *o, mx_opt_frame_t *frame, const mx_version_t *f
             }
         }
     } else {
-        memcpy(frame->live, mx_jit_live(&o->cc, rec->target), sizeof(uint64_t) * mx_ir_live_words(from->block->func));
+        memcpy(frame->live, mx_jit_live(&o->cc, mx_resume_target(rec)), sizeof(uint64_t) * mx_ir_live_words(from->block->func));
     }
     for (uint32_t i = 0; i < mx_opt_want(rec); i++) {
         uint32_t r = rec->out + i;
@@ -209,7 +212,7 @@ void mx_opt_leaves_call(mx_opt_t *o, mx_opt_block_t *block, const mx_opt_call_t 
         o->frames[block->next.at[i].frame].is_only = is_only;
     }
     if (block->next.n == 1 && targets->n == 2) {
-        mx_opt_site_t site = mx_opt_site_of(MX_HOP_CALL_LUA, call->ip);
+        mx_opt_site_t site = mx_opt_site_of(o->vm, block->rb, MX_HOP_CALL_LUA, call->ip);
         block->next.at[1] = (mx_opt_succ_t) { .code = mx_opt_out_code(o->vm, o->rb, &(mx_opt_out_t) {}, &site), .frame = block->frame, .is_out = true };
         block->next.n = 2;
     }
@@ -243,7 +246,7 @@ bool mx_opt_is_bare_return(const mx_ir_block_t *block) {
         } else if (block->branch_op != MX_IR_BRANCH_OPCODE_FALL && block->branch_op != MX_IR_BRANCH_OPCODE_JUMP) {
             return false;
         }
-        block = block->branch_targets[0];
+        block = mx_ir_block_target(block, 0);
     }
     return false;
 }
@@ -255,7 +258,7 @@ bool mx_opt_is_deep(const mx_opt_t *o, uint32_t f, const mx_code_call_lua_t *op,
     if (!is_self || op->is_spread || op->n > MX_OPT_ARGS || rec->kind != MX_RESUME_VALUES || rec->want != 0 || rec->has_cell_out || (o->deep_rec != NULL && o->deep_rec != rec)) {
         return false;
     } else {
-        return mx_opt_is_bare_return(rec->target);
+        return mx_opt_is_bare_return(mx_resume_target(rec));
     }
 }
 
@@ -573,7 +576,7 @@ bool mx_opt_returns(const mx_opt_t *o, mx_ir_block_t *block) {
     }
     for (uint32_t i = 0; i < len; i++) {
         for (uint32_t t = 0; t < 2; t++) {
-            mx_ir_block_t *next = work[i]->branch_targets[t];
+            mx_ir_block_t *next = mx_ir_block_target(work[i], t);
             if (next == head) {
                 return true;
             }

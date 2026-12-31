@@ -130,7 +130,7 @@ void mx_std_debug_activelines(mx_std_state_t *ls, mx_ir_block_t *head) {
             mx_std_debug_activeline(ls, block, block->code_len);
         }
         for (uint32_t t = 0; t < 2; t++) {
-            mx_ir_block_t *target = block->branch_targets[t];
+            mx_ir_block_t *target = mx_ir_block_target(block, t);
             if (target != NULL && !target->is_marked) {
                 target->is_marked = true;
                 if (todo.len == todo.cap) {
@@ -311,7 +311,7 @@ uint32_t mx_std_debug_ntransfer(mx_t *vm, const mx_frame_t *f) {
             return (hook->called_at - f->p - 4) / 2;
         }
         case MX_LUA_TRANSFER_TERM: {
-            mx_ir_term_t br = mx_ir_block_branch(f->at->target);
+            mx_ir_term_t br = mx_ir_block_branch(f->at->site);
             mx_ir_branch_args_t args;
             mx_ir_branch_args(&br, &args);
             if (args.n != 0 && args.args[args.n - 1].type == MX_IR_ARG_TYPE_SPREAD) {
@@ -348,7 +348,7 @@ mx_obj_t mx_std_debug_transferred(mx_t *vm, const mx_frame_t *f, uint32_t i) {
             return mx_thread_objs(f->th, f->p + 4)[i];
         }
         case MX_LUA_TRANSFER_TERM: {
-            mx_ir_term_t br = mx_ir_block_branch(f->at->target);
+            mx_ir_term_t br = mx_ir_block_branch(f->at->site);
             mx_ir_branch_args_t args;
             mx_ir_branch_args(&br, &args);
             if (i < args.n && args.args[i].type == MX_IR_ARG_TYPE_REG) {
@@ -764,7 +764,7 @@ mx_obj_t mx_std_debug_hook_step(mx_t *vm, mx_thread_t *th, const mx_resume_t *at
     mx_lua_hook_t *hook = th->hook;
     mx_frame_t f = mx_frame_at_level(th, 0);
     int64_t line = mx_frame_line(&f);
-    uint64_t pos = ((uint64_t)at->target->id << 32) | at->resume_at;
+    uint64_t pos = ((uint64_t)at->site->id << 32) | at->resume_at;
     bool is_new = f.p != hook->last_frame;
     bool is_back = !hook->is_resumed && pos <= hook->last_at;
     bool is_line = (hook->mask & MX_LUA_HOOK_LINE) != 0 && (is_new || is_back || line != hook->last_line);

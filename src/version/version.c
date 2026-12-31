@@ -8,6 +8,25 @@ mx_location_range_t mx_resume_range(const mx_resume_t *rec) {
     return mx_ir_block_range(rec->site, rec->site_at);
 }
 
+mx_ir_block_t *mx_resume_side(const mx_resume_t *rec, bool is_true) {
+    mx_ir_block_t *target = mx_ir_block_target(rec->site, !is_true);
+    if (rec->rb->is_hooked) {
+        return mx_lower_thread(target);
+    } else {
+        return target;
+    }
+}
+
+mx_ir_block_t *mx_resume_target(const mx_resume_t *rec) {
+    if (rec->kind == MX_RESUME_VALUES) {
+        return mx_ir_block_target(rec->site, 0);
+    } else if (rec->kind == MX_RESUME_BRANCH) {
+        return mx_resume_side(rec, true);
+    } else {
+        return rec->site;
+    }
+}
+
 uint32_t mx_version_kinds_hash(const mx_kind_t *kinds, uint32_t n) {
     uint64_t h = ((uint64_t)n + 1) * MX_VM_HASH_MULT;
     uint32_t i = 0;
@@ -60,7 +79,7 @@ const mx_kind_t *mx_version_kinds_intern(mx_t *vm, const mx_kind_t *kinds, uint3
     uint32_t at = hash & (vm->kind_vecs.cap - 1);
     while (vm->kind_vecs.ptr[at].ptr != NULL) {
         mx_kind_vec_t *e = &vm->kind_vecs.ptr[at];
-        if (e->hash == hash && e->len == n && memcmp(e->ptr, kinds, sizeof(mx_kind_t) * n) == 0) {
+        if (e->hash == hash && e->len == n && mx_version_is_same(e->ptr, kinds, n)) {
             return e->ptr;
         }
         at = (at + 1) & (vm->kind_vecs.cap - 1);
@@ -92,13 +111,10 @@ void mx_version_kinds_free(mx_t *vm) {
 }
 
 uintptr_t *mx_version_slot(mx_t *vm, mx_ir_block_t *block) {
-    mx_ir_func_t *func = block->func;
-    if (func->versions == NULL) {
-        func->versions = mx_arena_alloc(&func->unit->ir, sizeof(uintptr_t) * func->nblocks);
-        memset(func->versions, 0, sizeof(uintptr_t) * func->nblocks);
-        vm->stats.version_bytes += (uint32_t)(sizeof(uintptr_t) * func->nblocks);
+    if (!block->func->has_live) {
+        mx_ir_liveness(vm, mx_ir_func_head(block));
     }
-    return &func->versions[block->id];
+    return &block->versions;
 }
 
 void mx_version_slot_add(mx_t *vm, uintptr_t *slot, mx_version_t *rb) {
@@ -108,7 +124,7 @@ void mx_version_slot_add(mx_t *vm, uintptr_t *slot, mx_version_t *rb) {
         mx_version_cache_t *cache;
         if ((*slot & 1) == 0) {
             mx_unit_t *unit = rb->block->func->unit;
-            cache = mx_arena_alloc(&unit->ir, sizeof(mx_version_cache_t));
+            cache = mx_arena_alloc_back(&unit->arena, sizeof(mx_version_cache_t));
             *cache = (mx_version_cache_t) { .next = unit->caches };
             vm->stats.version_bytes += sizeof(mx_version_cache_t);
             unit->caches = cache;
@@ -161,7 +177,7 @@ bool mx_version_matches(const mx_version_t *rb, const mx_kind_t *kinds, uint32_t
     return rb->nkinds == nkinds
         && rb->start_at == start_at
         && rb->is_hooked == is_hooked
-        && (nkinds == 0 || memcmp(rb->kinds, kinds, sizeof(mx_kind_t) * nkinds) == 0);
+        && mx_version_is_same(rb->kinds, kinds, nkinds);
 }
 
 mx_version_t *mx_version_cache_find(const mx_version_cache_t *cache, uint32_t hash, const mx_kind_t *kinds, uint32_t nkinds, uint32_t start_at, bool is_hooked) {
@@ -185,23 +201,40 @@ mx_version_t *mx_version_cache_find(const mx_version_cache_t *cache, uint32_t ha
     return NULL;
 }
 
-mx_version_t *mx_version_new(mx_t *vm, const mx_version_t *key) {
-    const mx_ir_func_t *func = key->block->func;
-    mx_version_t *rb = mx_arena_alloc(&func->unit->code, sizeof(mx_version_t));
-    *rb = (mx_version_t) {
-        .block = key->block,
-        .kinds = key->kinds,
-        .nkinds = key->nkinds,
-        .start_at = key->start_at,
-        .key_hash = key->key_hash,
-        .frame = mx_ir_func_frame(func),
-        .is_hooked = key->is_hooked,
-        .is_vararg = func->is_vararg,
-        .nparams = (uint16_t)func->nparams,
-    };
+mx_version_t *mx_version_new(mx_t *vm, mx_ir_block_t *block, const mx_kind_t *kinds, uint32_t nkinds, uint32_t start_at, uint32_t key_hash) {
+    const mx_ir_func_t *func = block->func;
+    mx_version_t *rb = mx_arena_alloc_back(&func->unit->arena, sizeof(mx_version_t));
+    rb->code = NULL;
+    rb->block = block;
+    rb->kinds = kinds;
+    rb->out = NULL;
+    rb->tier = &mx_version_tier_none;
+    rb->start_at = start_at;
+    rb->key_hash = key_hash;
+    rb->frame = mx_ir_func_frame(func);
+    rb->code_len = 0;
+    rb->nkinds = (uint16_t)nkinds;
+    rb->nout = 0;
+    rb->nparams = (uint16_t)func->nparams;
+    rb->is_hooked = vm->is_hooked;
+    rb->is_vararg = func->is_vararg;
+    if (func->is_vararg) {
+        rb->nexact = UINT16_MAX;
+    } else {
+        rb->nexact = rb->nparams;
+    }
     vm->stats.versions += 1;
     vm->stats.version_bytes += sizeof(mx_version_t);
     return rb;
+}
+
+const mx_version_tier_t mx_version_tier_none = {};
+
+mx_version_tier_t *mx_version_tier_new(mx_version_t *rb) {
+    mx_version_tier_t *tier = mx_arena_alloc_back(&rb->block->func->unit->arena, sizeof(mx_version_tier_t));
+    *tier = (mx_version_tier_t) {};
+    rb->tier = tier;
+    return tier;
 }
 
 mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t *kinds, uint32_t nkinds, uint32_t start_at) {
@@ -226,7 +259,7 @@ mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t 
     const mx_kind_t *interned = mx_version_kinds_intern(vm, kinds, nkinds, kinds_hash);
     mx_unit_t *unit = block->func->unit;
     size_t before = mx_unit_bytes(unit);
-    mx_version_t *rb = mx_version_new(vm, &(mx_version_t) { .block = block, .kinds = interned, .nkinds = nkinds, .start_at = start_at, .key_hash = hash, .is_hooked = is_hooked });
+    mx_version_t *rb = mx_version_new(vm, block, interned, nkinds, start_at, hash);
     mx_version_slot_add(vm, slot, rb);
     mx_lower_version(vm, rb);
     mx_gc_note_pressure(vm, mx_unit_bytes(unit) - before);
@@ -236,8 +269,9 @@ mx_version_t *mx_version_for_at(mx_t *vm, mx_ir_block_t *block, const mx_kind_t 
 mx_version_t *mx_version_twin(mx_t *vm, const mx_version_t *rb) {
     mx_unit_t *unit = rb->block->func->unit;
     size_t before = mx_unit_bytes(unit);
-    mx_version_t *twin = mx_version_new(vm, rb);
-    twin->is_opt_off = true;
+    mx_version_t *twin = mx_version_new(vm, rb->block, rb->kinds, rb->nkinds, rb->start_at, rb->key_hash);
+    twin->is_hooked = rb->is_hooked;
+    mx_version_tier(twin)->is_opt_off = true;
     mx_lower_version(vm, twin);
     mx_gc_note_pressure(vm, mx_unit_bytes(unit) - before);
     return twin;
@@ -279,17 +313,21 @@ void mx_version_key_copy(mx_version_key_t *key, const mx_kind_t *kinds, uint32_t
 }
 
 void mx_version_key_live(mx_t *vm, mx_version_key_t *key, mx_ir_block_t *target) {
-    if (target->func->live == NULL) {
+    if (!target->func->has_live) {
         mx_ir_liveness(vm, mx_ir_func_head(target));
     }
+    mx_version_kinds_prune(key->kinds, key->nkinds, target);
+}
+
+void mx_version_kinds_prune(mx_kind_t *kinds, uint32_t n, const mx_ir_block_t *target) {
     const uint64_t *live = mx_ir_block_live(target);
-    for (uint32_t from = 0; from < key->nkinds; from += 64) {
+    for (uint32_t from = 0; from < n; from += 64) {
         uint64_t dead = ~live[from >> 6];
-        if (key->nkinds - from < 64) {
-            dead &= (UINT64_C(1) << (key->nkinds - from)) - 1;
+        if (n - from < 64) {
+            dead &= (UINT64_C(1) << (n - from)) - 1;
         }
         while (dead != 0) {
-            mx_kind_t *kind = &key->kinds[from + (uint32_t)__builtin_ctzll(dead)];
+            mx_kind_t *kind = &kinds[from + (uint32_t)__builtin_ctzll(dead)];
             if (!mx_kind_is_cell(*kind)) {
                 *kind = MX_KIND_NIL;
             }
@@ -319,23 +357,19 @@ void mx_version_key_outs(mx_version_key_t *key, uint32_t out, const mx_kind_t *o
 }
 
 mx_version_t *mx_version_values(mx_t *vm, const mx_resume_t *rec, const mx_kind_t *outs, uint32_t nouts, bool is_resumed) {
+    mx_ir_block_t *target = mx_resume_target(rec);
     mx_version_key_t key;
-    mx_version_key_init(&key, rec->target->func->nregs);
+    mx_version_key_init(&key, target->func->nregs);
     mx_version_key_copy(&key, rec->kinds, rec->nkinds, is_resumed);
     mx_version_key_outs(&key, rec->out, outs, nouts);
-    mx_version_key_live(vm, &key, rec->target);
-    mx_version_t *rb = mx_version_for_at(vm, rec->target, key.kinds, key.nkinds, 0);
+    mx_version_key_live(vm, &key, target);
+    mx_version_t *rb = mx_version_for_at(vm, target, key.kinds, key.nkinds, 0);
     mx_version_key_free(&key);
     return rb;
 }
 
 mx_version_t *mx_version_branch(mx_t *vm, const mx_resume_t *rec, bool is_true, bool is_resumed) {
-    mx_ir_block_t *target;
-    if (is_true) {
-        target = rec->target;
-    } else {
-        target = rec->target2;
-    }
+    mx_ir_block_t *target = mx_resume_side(rec, is_true);
     mx_version_key_t key;
     mx_version_key_init(&key, target->func->nregs);
     mx_version_key_copy(&key, rec->kinds, rec->nkinds, is_resumed);
@@ -347,10 +381,10 @@ mx_version_t *mx_version_branch(mx_t *vm, const mx_resume_t *rec, bool is_true, 
 
 mx_version_t *mx_version_at(mx_t *vm, const mx_resume_t *rec, const mx_kind_t *outs, uint32_t nouts, bool is_resumed) {
     mx_version_key_t key;
-    mx_version_key_init(&key, rec->target->func->nregs);
+    mx_version_key_init(&key, rec->site->func->nregs);
     mx_version_key_copy(&key, rec->kinds, rec->nkinds, is_resumed);
     mx_version_key_outs(&key, rec->out, outs, nouts);
-    mx_version_t *rb = mx_version_for_at(vm, rec->target, key.kinds, key.nkinds, rec->resume_at);
+    mx_version_t *rb = mx_version_for_at(vm, rec->site, key.kinds, key.nkinds, rec->resume_at);
     mx_version_key_free(&key);
     return rb;
 }

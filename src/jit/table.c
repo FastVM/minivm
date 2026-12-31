@@ -81,8 +81,8 @@ uint32_t mx_jit_len_table(mx_jit_cc_t *cc) {
     const mx_code_rr_rec_t *op = (const void *)cc->ip;
     mx_code_arg_t self = { .value = op->a, .tag = (uint16_t)(cc->vm->kinds.table << 1) };
     mx_code_arg_t args[2] = { self, self };
-    if (mx_jit_can_meta(cc, MX_OP_LEN, op->ways, args, op->rec)) {
-        return mx_jit_meta_inline(cc, MX_OP_LEN, op->ways, args, op->rec);
+    if (op->late != NULL && mx_jit_can_meta(cc, MX_OP_LEN, op->ways, args, op->late)) {
+        return mx_jit_meta_inline(cc, MX_OP_LEN, op->ways, args, op->late);
     } else {
         mx_jit_len_plain(cc);
         return sizeof(mx_code_rr_rec_t);
@@ -303,8 +303,8 @@ uint32_t mx_jit_newindex(mx_jit_cc_t *cc, mx_hop_t hop) {
         desc = ik->desc;
     }
     args[0].tag = (uint16_t)(cc->vm->kinds.table << 1);
-    bool is_site = desc.rec != NULL && desc.ways != NULL && desc.slot == UINT32_MAX;
-    if (!is_site || desc.rec->is_override || !mx_jit_can_meta(cc, MX_OP_SET, desc.ways, args, desc.rec)) {
+    bool is_site = desc.late != NULL && desc.ways != NULL && desc.slot == UINT32_MAX;
+    if (!is_site || desc.late->is_override || !mx_jit_can_meta(cc, MX_OP_SET, desc.ways, args, desc.late)) {
         return UINT32_MAX;
     } else {
         mx_x64_reg_t t = mx_jit_use_g(cc, (uint32_t)args[0].value);
@@ -322,7 +322,7 @@ uint32_t mx_jit_newindex(mx_jit_cc_t *cc, mx_hop_t hop) {
         }
         cc->fresh = UINT32_MAX;
         cc->snug.abs = UINT32_MAX;
-        return mx_jit_meta_inline(cc, MX_OP_SET, desc.ways, args, desc.rec);
+        return mx_jit_meta_inline(cc, MX_OP_SET, desc.ways, args, desc.late);
     }
 }
 

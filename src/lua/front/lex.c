@@ -840,8 +840,10 @@ uint32_t mx_lex_type_len(mx_lex_type_t type) {
 bool mx_lex_is_operator_at(mx_lex_t *lex, uint32_t at) {
     uint8_t c = (uint8_t)lex->src[at];
     uint8_t next = mx_lex_at(lex, at + 1);
-    if (mx_lex_byte_is_digit(c) || c == '"' || c == '\'' || c == '[') {
+    if (mx_lex_byte_is_digit(c) || c == '"' || c == '\'') {
         return false;
+    } else if (c == '[') {
+        return next != '[' && next != '=';
     } else if (c == '-') {
         return next != '-';
     } else if (c == '.') {
@@ -855,6 +857,10 @@ mx_lex_type_t mx_lex_operator_type(mx_lex_t *lex, uint32_t start, uint8_t c) {
     mx_lex_type_t type;
     uint8_t next = mx_lex_at(lex, start + 1);
     switch (c) {
+        case '[': {
+            type = MX_LEX_TYPE_LBRACKET;
+            break;
+        }
         case '-': {
             type = MX_LEX_TYPE_MINUS;
             break;
@@ -961,41 +967,40 @@ mx_error_t *mx_lex_next(mx_lex_t *lex) {
     }
 }
 
-uint32_t mx_lex_digits_len(const uint8_t *src) {
-    uint32_t n = 0;
-    while (mx_lex_byte_is_digit(src[n])) {
-        n += 1;
+mx_error_t *mx_lex_next_digits(mx_lex_t *lex, uint32_t start) {
+    const uint8_t *src = (const uint8_t *)lex->src;
+    uint32_t stop = start;
+    uint64_t val = 0;
+    while (mx_lex_byte_is_digit(src[stop])) {
+        val = val * 10 + (uint64_t)(src[stop] - '0');
+        stop += 1;
     }
-    if (n > MX_LEX_INT_DIGITS || src[n] == '.' || mx_lex_byte_is_name(src[n])) {
-        return 0;
+    if (stop - start > MX_LEX_INT_DIGITS || src[stop] == '.' || mx_lex_byte_is_name(src[stop])) {
+        return mx_lex_next_slow(lex);
     } else {
-        return n;
+        lex->pos = stop;
+        lex->tok.start = start;
+        lex->tok.stop = stop;
+        lex->tok.kind = MX_KIND_INT;
+        lex->tok.type = MX_LEX_TYPE_NUMBER;
+        lex->tok.val = mx_obj_of_int((int64_t)val).val;
+        return NULL;
     }
 }
 
 mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
     const uint8_t *src = (const uint8_t *)lex->src;
-    uint32_t start = lex->pos;
-    while ((mx_lex_classes[src[start]] & MX_LEX_CLASS_SPACE) != 0) {
-        start += 1;
+    const uint8_t *at = src + lex->pos;
+    while ((mx_lex_classes[at[0]] & MX_LEX_CLASS_SPACE) != 0) {
+        at += 1;
     }
+    uint32_t start = (uint32_t)(at - src);
     if (start < lex->len && mx_lex_byte_is_name_start(src[start])) {
-        uint32_t stop = start + 1;
-        while (mx_lex_byte_is_name(src[stop])) {
-            stop += 1;
+        at += 1;
+        while (mx_lex_byte_is_name(at[0])) {
+            at += 1;
         }
-        lex->pos = stop;
-        mx_lex_type_t type = mx_lex_keyword(lex->src, start, stop);
-        lex->tok.start = start;
-        lex->tok.stop = stop;
-        lex->tok.kind = MX_KIND_NIL;
-        lex->tok.type = type;
-        if (type == MX_LEX_TYPE_NAME) {
-            lex->tok.name = mx_scratch_intern_range(lex->vm, &lex->src[start], stop - start);
-        } else {
-            lex->tok.name = NULL;
-        }
-        return NULL;
+        return mx_lex_next_name(lex, start, (uint32_t)(at - src));
     } else if (start < lex->len && mx_lex_singles[src[start]] != MX_LEX_TYPE_EOF) {
         lex->pos = start + 1;
         lex->tok.start = start;
@@ -1004,17 +1009,44 @@ mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
         lex->tok.type = mx_lex_singles[src[start]];
         lex->tok.name = NULL;
         return NULL;
-    } else if (start < lex->len && mx_lex_digits_len(&src[start]) != 0) {
-        uint32_t stop = start + mx_lex_digits_len(&src[start]);
-        lex->pos = stop;
-        lex->tok.start = start;
-        lex->tok.stop = stop;
-        lex->tok.kind = MX_KIND_INT;
-        lex->tok.type = MX_LEX_TYPE_NUMBER;
-        lex->tok.val = mx_obj_of_int(mx_lex_decimal(lex->src, start, stop).value).val;
+    } else if (start >= lex->len) {
+        lex->pos = start;
+        lex->tok.start = lex->len;
+        lex->tok.stop = lex->len;
+        lex->tok.kind = MX_KIND_NIL;
+        lex->tok.type = MX_LEX_TYPE_EOF;
+        lex->tok.name = NULL;
         return NULL;
-    } else if (start < lex->len && mx_lex_is_operator_at(lex, start)) {
-        mx_lex_type_t type = mx_lex_operator_type(lex, start, src[start]);
+    } else if (mx_lex_byte_is_digit(src[start])) {
+        return mx_lex_next_digits(lex, start);
+    } else {
+        return mx_lex_next_operator(lex, start);
+    }
+}
+
+mx_error_t *mx_lex_next_name(mx_lex_t *lex, uint32_t start, uint32_t stop) {
+    lex->pos = stop;
+    lex->tok.start = start;
+    lex->tok.stop = stop;
+    lex->tok.kind = MX_KIND_NIL;
+    mx_lex_type_t type;
+    if (stop - start == 1) {
+        type = MX_LEX_TYPE_NAME;
+    } else {
+        type = mx_lex_keyword(lex->src, start, stop);
+    }
+    lex->tok.type = type;
+    if (type == MX_LEX_TYPE_NAME) {
+        lex->tok.name = mx_scratch_intern_name(lex->vm, &lex->src[start], stop - start);
+    } else {
+        lex->tok.name = NULL;
+    }
+    return NULL;
+}
+
+mx_error_t *mx_lex_next_operator(mx_lex_t *lex, uint32_t start) {
+    if (mx_lex_is_operator_at(lex, start)) {
+        mx_lex_type_t type = mx_lex_operator_type(lex, start, (uint8_t)lex->src[start]);
         uint32_t stop = start + mx_lex_type_len(type);
         lex->pos = stop;
         lex->tok.start = start;
@@ -1024,12 +1056,16 @@ mx_error_t *mx_lex_next_scan(mx_lex_t *lex) {
         lex->tok.name = NULL;
         return NULL;
     } else {
-        mx_lex_scan_t got = mx_lex_scan(lex);
-        if (got.error == NULL) {
-            lex->tok = got.tok;
-        }
-        return got.error;
+        return mx_lex_next_slow(lex);
     }
+}
+
+mx_error_t *mx_lex_next_slow(mx_lex_t *lex) {
+    mx_lex_scan_t got = mx_lex_scan(lex);
+    if (got.error == NULL) {
+        lex->tok = got.tok;
+    }
+    return got.error;
 }
 
 mx_lex_type_t mx_lex_peek(mx_lex_t *lex) {
@@ -1133,15 +1169,18 @@ bool mx_lex_is_global(mx_lex_t *lex) {
     }
 }
 
-mx_lex_t mx_lex_init(mx_t *vm, const mx_source_t *source, const char *src) {
-    return (mx_lex_t) {
-        .vm = vm,
-        .source = source,
-        .src = src,
-        .len = source->len,
-        .scratch = vm->scratch->text,
-        .tok = (mx_lex_token_t) {
-            .type = MX_LEX_TYPE_EOF,
-        },
-    };
+void mx_lex_init(mx_lex_t *lex, mx_t *vm, const mx_source_t *source, const char *src) {
+    lex->vm = vm;
+    lex->source = source;
+    lex->src = src;
+    lex->len = source->len;
+    lex->pos = 0;
+    lex->last_stop = 0;
+    lex->tok.start = 0;
+    lex->tok.stop = 0;
+    lex->tok.name = NULL;
+    lex->tok.kind = MX_KIND_NIL;
+    lex->tok.type = MX_LEX_TYPE_EOF;
+    lex->scratch = vm->scratch->text;
+    lex->has_ahead = false;
 }
